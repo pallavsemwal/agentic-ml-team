@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Local data and experiment output
+/data/
+/mlruns/
+/mlartifacts/
+mlflow.db
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
