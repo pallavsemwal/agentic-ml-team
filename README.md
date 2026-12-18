@@ -15,7 +15,7 @@ uv run pre-commit install
 ## Development
 
 ```sh
-uv run agentic-ml-team --help   # CLI
+uv run mlteam --help   # CLI
 uv run pytest                   # tests
 uv run ruff check .             # lint
 uv run ruff format .            # format

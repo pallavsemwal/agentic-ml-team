@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
-agentic-ml-team = "agentic_ml_team.cli:app"
+mlteam = "agentic_ml_team.cli:app"
 
 [build-system]
 requires = ["hatchling"]
