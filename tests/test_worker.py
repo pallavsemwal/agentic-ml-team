@@ -102,7 +102,11 @@ def test_memory_limit(
     result = run_step(monkeypatch, data, "x = b'x' * 500_000_000")
 
     assert result.exit_code == 1
-    assert "exceeded the memory limit of 64 MB" in row(db)["status_reason"]
+    # The second is for Docker versions that do not say a job ran out of memory.
+    assert row(db)["status_reason"] in (
+        "exceeded the memory limit of 64 MB",
+        "was killed; it most likely exceeded the memory limit of 64 MB",
+    )
 
 
 def test_time_limit_cannot_be_dodged(

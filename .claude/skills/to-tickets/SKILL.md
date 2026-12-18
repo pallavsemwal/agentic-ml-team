@@ -25,6 +25,9 @@ description: Split a spec issue, a docs file or the current conversation into sm
    numbers can be referenced. Label each `ready-for-agent`, creating the label if
    it is missing. Leave the parent spec issue open and unedited.
 
+Acceptance criteria may add or tighten tests. If a ticket needs an existing test removed or
+loosened, say so in the ticket and get the user's approval first; `CLAUDE.md` has the rule.
+
 ## Ticket template
 
 Title: the behaviour delivered, in glossary terms.
