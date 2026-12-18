@@ -1,15 +1,35 @@
-"""Settings, read from the environment."""
+"""Settings, read from the environment and from ``.env`` in the current folder."""
 
-import os
 from pathlib import Path
 
-# Matches compose.yaml.
-DEFAULT_DATABASE_URL = "postgresql+psycopg://mlteam:mlteam@127.0.0.1:5433/mlteam"
+from pydantic import SecretStr, ValidationError
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-def database_url() -> str:
-    return os.environ.get("MLTEAM_DATABASE_URL", DEFAULT_DATABASE_URL)
+class ConfigError(Exception):
+    """Settings are missing or invalid."""
 
 
-def runs_dir() -> Path:
-    return Path(os.environ.get("MLTEAM_RUNS_DIR", "runs")).resolve()
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="MLTEAM_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+    )
+
+    # No default: it holds a password. SecretStr keeps it out of logs and error messages.
+    database_url: SecretStr
+    runs_dir: Path = Path("runs")
+
+
+def load_settings() -> Settings:
+    try:
+        return Settings()
+    except ValidationError as error:
+        names = ", ".join(f"MLTEAM_{e['loc'][0]}".upper() for e in error.errors())
+        raise ConfigError(
+            f"missing or invalid setting: {names}. "
+            "Copy .env.example to .env and fill it in, or set it in the environment"
+        ) from None

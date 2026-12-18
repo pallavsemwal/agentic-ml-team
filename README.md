@@ -11,7 +11,8 @@ which also installs Python 3.12 if needed.
 ```sh
 uv sync
 uv run pre-commit install
-docker compose up -d --wait     # start Postgres on 127.0.0.1:5433
+cp .env.example .env            # then choose a password in .env
+docker compose up -d --wait     # start Postgres
 uv run alembic upgrade head     # create or update the tables
 ```
 
@@ -25,10 +26,14 @@ This records a run in Postgres and creates its directory, a Git repo with a bran
 run. Nothing is trained yet. Repeating the command with the same data and seed reports the
 existing run; `--retry` starts the next attempt of a failed one.
 
-| Variable | Default |
+Settings come from the environment or from `.env` in the current folder. `.env` is ignored by
+Git; never commit credentials.
+
+| Variable | Purpose |
 | --- | --- |
-| `MLTEAM_DATABASE_URL` | The Postgres in `compose.yaml` |
-| `MLTEAM_RUNS_DIR` | `runs/` in the current folder |
+| `MLTEAM_DATABASE_URL` | Postgres connection. Required |
+| `MLTEAM_RUNS_DIR` | Where run directories go. Default: `runs/` in the current folder |
+| `POSTGRES_*` | User, password, database and port for the local Postgres container |
 
 ## Development
 

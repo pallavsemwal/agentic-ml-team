@@ -173,13 +173,26 @@ def test_bad_budget_is_refused(db: Engine, runs_root: Path, data: Path, budget: 
 def test_unreachable_postgres_is_explained(
     runs_root: Path, data: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql+psycopg://x:x@127.0.0.1:1/x")
+    monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql+psycopg://127.0.0.1:1/x")
 
     result = mlteam_run(data)
 
     assert result.exit_code == 1
     assert "docker compose up" in result.output
     assert not runs_root.exists()
+
+
+def test_missing_database_url_is_explained(
+    data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MLTEAM_DATABASE_URL", raising=False)
+    monkeypatch.chdir(tmp_path)  # no .env here
+
+    result = mlteam_run(data)
+
+    assert result.exit_code == 1
+    assert "MLTEAM_DATABASE_URL" in result.output
+    assert ".env.example" in result.output
 
 
 def test_models_match_migrations(db: Engine) -> None:

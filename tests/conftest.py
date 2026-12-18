@@ -1,4 +1,7 @@
-"""Fixtures. Tests use a real Postgres: ``docker compose up -d --wait``."""
+"""Fixtures. Tests use a real Postgres: ``docker compose up -d --wait``.
+
+The server comes from ``MLTEAM_DATABASE_URL``, in the environment or ``.env``.
+"""
 
 from collections.abc import Iterator
 from pathlib import Path
@@ -9,7 +12,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, make_url, text
 
-from agentic_ml_team.config import database_url
+from agentic_ml_team.config import load_settings
 from agentic_ml_team.store import connect
 
 ROOT = Path(__file__).parent.parent
@@ -18,7 +21,7 @@ ROOT = Path(__file__).parent.parent
 @pytest.fixture(scope="session")
 def migrated_url() -> Iterator[str]:
     """A throwaway database, so tests never touch recorded runs."""
-    server = make_url(database_url())
+    server = make_url(load_settings().database_url.get_secret_value())
     name = f"mlteam_test_{uuid4().hex}"
     url = server.set(database=name).render_as_string(hide_password=False)
     admin = connect(server.render_as_string(hide_password=False)).execution_options(
