@@ -6,7 +6,7 @@
   which is unique in Postgres.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
@@ -17,7 +17,9 @@ from sqlalchemy import (
     Double,
     Engine,
     ForeignKey,
+    Index,
     Numeric,
+    PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
     create_engine,
@@ -95,6 +97,24 @@ class Score(Base):
     metric: Mapped[str] = mapped_column(Text)
     value: Mapped[float] = mapped_column(Double)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Cost(Base):
+    """What one attempt of a run has cost in one calendar month (UTC)."""
+
+    __tablename__ = "costs"
+    __table_args__ = (
+        PrimaryKeyConstraint("run_id", "attempt", "month", "kind", name="pk_costs"),
+        CheckConstraint("kind IN ('compute', 'llm')", name="ck_costs_kind"),
+        CheckConstraint("usd >= 0", name="ck_costs_usd"),
+        Index("ix_costs_month", "month"),
+    )
+
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", name="fk_costs_run_id"))
+    attempt: Mapped[int]
+    month: Mapped[date]
+    kind: Mapped[str] = mapped_column(Text)
+    usd: Mapped[Decimal] = mapped_column(Numeric(12, 6))
 
 
 def connect(url: str) -> Engine:

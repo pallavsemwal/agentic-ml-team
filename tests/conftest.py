@@ -51,7 +51,7 @@ def db(migrated_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
     monkeypatch.setenv("MLTEAM_MLFLOW_URL", "http://127.0.0.1:1")
     engine = connect(migrated_url)
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE runs, scores, evaluation_rules"))
+        connection.execute(text("TRUNCATE runs, scores, evaluation_rules, costs"))
     yield engine
     engine.dispose()
 

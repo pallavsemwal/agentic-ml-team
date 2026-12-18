@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.run_key import RunKey
+from agentic_ml_team.spend import Caps, check_caps
 from agentic_ml_team.store import Run, get_run, insert_run, retry_run
 from agentic_ml_team.workspace import create_workspace
 
@@ -39,7 +40,7 @@ class StartedRun:
     created: bool
 
 
-def start_run(engine: Engine, runs_dir: Path, request: RunRequest) -> StartedRun:
+def start_run(engine: Engine, runs_dir: Path, request: RunRequest, caps: Caps) -> StartedRun:
     """Create the run, or return the existing one with the same run key.
 
     The directory is created before the row is committed, so a recorded run always has one,
@@ -60,6 +61,7 @@ def start_run(engine: Engine, runs_dir: Path, request: RunRequest) -> StartedRun
             if run is None:
                 run = _existing_run(session, request)
                 return StartedRun(run, runs_dir / str(run.id), created=False)
+            check_caps(session, run, caps)
             manifest = {
                 "run_id": str(run_id),
                 "run_key": key,
@@ -76,7 +78,7 @@ def start_run(engine: Engine, runs_dir: Path, request: RunRequest) -> StartedRun
     return StartedRun(run, directory, created=True)
 
 
-def retry_failed_run(engine: Engine, runs_dir: Path, request: RunRequest) -> StartedRun:
+def retry_failed_run(engine: Engine, runs_dir: Path, request: RunRequest, caps: Caps) -> StartedRun:
     """Start a failed or cancelled run's next attempt, keeping its key, ID and directory."""
     key = str(request.key)
     with Session(engine, expire_on_commit=False) as session, session.begin():
@@ -84,6 +86,7 @@ def retry_failed_run(engine: Engine, runs_dir: Path, request: RunRequest) -> Sta
         if run is None:
             raise RunError(f"there is no failed or cancelled run with run key {key}")
         _check_data(run, request)
+        check_caps(session, run, caps)
     return StartedRun(run, runs_dir / str(run.id), created=False)
 
 

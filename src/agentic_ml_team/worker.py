@@ -12,7 +12,7 @@ import os
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
@@ -60,6 +60,7 @@ class JobState(StrEnum):
 class JobStatus:
     state: JobState
     reason: str | None = None
+    runtime_s: float = 0
 
 
 class Worker(Protocol):
@@ -101,11 +102,16 @@ class DockerWorker:
         if container is None:
             return JobStatus(JobState.FAILED, "the job's container no longer exists")
         state = container["State"]
-        if state["Status"] not in ("exited", "dead"):
+        if state["Status"] == "created":
             return JobStatus(JobState.RUNNING)
+        started = datetime.fromisoformat(state["StartedAt"])
+        if state["Status"] not in ("exited", "dead"):
+            runtime_s = (datetime.now(UTC) - started).total_seconds()
+            return JobStatus(JobState.RUNNING, runtime_s=max(runtime_s, 0))
+        runtime_s = (datetime.fromisoformat(state["FinishedAt"]) - started).total_seconds()
         if state["ExitCode"] == 0:
-            return JobStatus(JobState.SUCCEEDED)
-        return JobStatus(JobState.FAILED, _failure_reason(container))
+            return JobStatus(JobState.SUCCEEDED, runtime_s=runtime_s)
+        return JobStatus(JobState.FAILED, _failure_reason(container, runtime_s), runtime_s)
 
     def logs(self, job_id: str) -> str | None:
         if self._inspect(job_id) is None:
@@ -187,16 +193,15 @@ def _user() -> str:
     return "1000:1000"
 
 
-def _failure_reason(container: dict[str, Any]) -> str:
+def _failure_reason(container: dict[str, Any], runtime_s: float) -> str:
     state, labels = container["State"], container["Config"]["Labels"]
     memory_limit = f"exceeded the memory limit of {labels['mlteam.memory_mb']} MB"
     if state["OOMKilled"]:
         return memory_limit
-    started, finished = (datetime.fromisoformat(state[k]) for k in ("StartedAt", "FinishedAt"))
     timeout_s = int(labels["mlteam.timeout_s"])
     # Docker's timestamps can be slightly off the limit measured inside the container.
     if state["ExitCode"] == 137:
-        if (finished - started).total_seconds() > timeout_s - 1:
+        if runtime_s > timeout_s - 1:
             return f"exceeded the time limit of {timeout_s} seconds"
         # Some Docker versions set OOMKilled only when the first process, `timeout`, is killed.
         return f"was killed; it most likely {memory_limit}"

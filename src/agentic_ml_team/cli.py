@@ -19,6 +19,7 @@ from agentic_ml_team.execution import Executor
 from agentic_ml_team.packages import build_package, resolve_package
 from agentic_ml_team.run_key import BASELINE_HYPOTHESIS, Rung, RunKey, dataset_name, hash_data
 from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_run
+from agentic_ml_team.spend import Caps
 from agentic_ml_team.store import ACTIVE, Run, RunStatus, connect, find_run
 from agentic_ml_team.tracking import MlflowTracker
 from agentic_ml_team.worker import DockerWorker, Limits
@@ -77,7 +78,7 @@ def run(
         request = RunRequest(key, data, brief, tuple(refs or ()), budget)
         start = retry_failed_run if retry else start_run
         engine = connect(settings.database_url.get_secret_value())
-        started = start(engine, settings.runs_dir.resolve(), request)
+        started = start(engine, settings.runs_dir.resolve(), request, _caps(settings))
         record = started.run
 
         if started.created:
@@ -93,6 +94,9 @@ def run(
         typer.echo(f"  Branch:    {branch_name(record.run_key)}")
         if not started.created and (record.brief, record.budget_usd) != (brief, budget):
             typer.echo("Note: this run keeps its original brief and budget, not the ones given.")
+
+        if budget > settings.run_cap_usd:
+            typer.echo(f"Note: the run cap of ${settings.run_cap_usd:.2f} applies to this run.")
 
         if record.status in ACTIVE:
             executor = _executor(settings, engine)
@@ -234,6 +238,10 @@ def _open_run(name: str) -> tuple[Executor, Run]:
     return _executor(settings, engine), record
 
 
+def _caps(settings: Settings) -> Caps:
+    return Caps(settings.run_cap_usd, settings.month_cap_usd)
+
+
 def _limits(settings: Settings) -> Limits:
     return Limits(settings.worker_memory_mb, settings.worker_cpus, settings.worker_timeout_s)
 
@@ -244,6 +252,8 @@ def _executor(settings: Settings, engine: Engine) -> Executor:
         DockerWorker(),
         MlflowTracker(settings.mlflow_url),
         settings.runs_dir.resolve(),
+        _caps(settings),
+        settings.docker_usd_per_hour,
         warn=lambda message: typer.echo(f"Warning: {message}", err=True),
     )
 
@@ -251,6 +261,7 @@ def _executor(settings: Settings, engine: Engine) -> Executor:
 def _report(record: Run) -> None:
     reason = f": {record.status_reason}" if record.status_reason else ""
     typer.echo(f"Status: {record.status}{reason} (attempt {record.attempt})")
+    typer.echo(f"Cost: ${record.cost_usd:.2f}")
 
 
 @contextmanager

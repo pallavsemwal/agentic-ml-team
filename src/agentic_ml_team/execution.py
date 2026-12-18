@@ -4,17 +4,21 @@ Each change to a run happens while holding its row lock, so commands working on 
 at the same time submit its job once and record its end once.
 """
 
+import math
 import time
 from collections.abc import Callable
+from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from agentic_ml_team.spend import Caps, cap_reached, charge_compute, check_caps, remaining
 from agentic_ml_team.store import ACTIVE, Run, RunStatus, lock_run
 from agentic_ml_team.tracking import Tracker, TrackingError
-from agentic_ml_team.worker import Job, JobState, Limits, Worker
+from agentic_ml_team.worker import Job, JobState, JobStatus, Limits, Worker
 
 IMAGE = "python:3.12-slim-bookworm"
 
@@ -34,6 +38,9 @@ PLACEHOLDER_STEP = (
     "Path('/output/artifacts/data_files.txt').write_text('\\n'.join(names) + '\\n')\n",
 )
 
+# How far past the caps a job may run if nothing is watching it.
+_UNWATCHED_GRACE_S = 5
+
 
 class Executor:
     def __init__(
@@ -42,29 +49,35 @@ class Executor:
         worker: Worker,
         tracker: Tracker,
         runs_dir: Path,
+        caps: Caps,
+        usd_per_hour: Decimal,
         warn: Callable[[str], None],
     ) -> None:
         self._engine = engine
         self._worker = worker
         self._tracker = tracker
         self._runs_dir = runs_dir
+        self._caps = caps
+        self._usd_per_hour = usd_per_hour
         self._warn = warn
 
     def submit(self, run_id: UUID, data: Path, limits: Limits) -> Run:
         """Start the run's job, unless that already happened."""
 
-        def change(run: Run) -> None:
+        def change(session: Session, run: Run) -> None:
             if run.status != RunStatus.CREATED:
                 return
-            job = Job(_job_name(run), IMAGE, PLACEHOLDER_STEP, data, self._output(run), limits)
+            check_caps(session, run, self._caps)
+            allowed = replace(limits, timeout_s=self._affordable_s(session, run, limits))
+            job = Job(_job_name(run), IMAGE, PLACEHOLDER_STEP, data, self._output(run), allowed)
             run.job_id = self._worker.submit(job)
             run.status = RunStatus.RUNNING
 
         return self._update(run_id, change)
 
     def refresh(self, run_id: UUID) -> Run:
-        """Bring the recorded status up to date with the worker."""
-        return self._update(run_id, self._record_end)
+        """Bring the recorded status and cost up to date, and stop the run at a spend cap."""
+        return self._update(run_id, self._record_progress)
 
     def wait(self, run_id: UUID, poll_s: float = 0.5) -> Run:
         while (run := self.refresh(run_id)).status in ACTIVE:
@@ -74,8 +87,8 @@ class Executor:
     def cancel(self, run_id: UUID) -> Run:
         """Stop the run, unless it has already ended."""
 
-        def change(run: Run) -> None:
-            self._record_end(run)
+        def change(session: Session, run: Run) -> None:
+            self._record_progress(session, run)
             if run.status not in ACTIVE:
                 return
             # Even without a recorded job ID, an interrupted submit may have started the job.
@@ -99,21 +112,41 @@ class Executor:
         """Copy an ended run's results to MLflow."""
         self._tracker.publish(run, self._output(run))
 
-    def _record_end(self, run: Run) -> None:
+    def _record_progress(self, session: Session, run: Run) -> None:
         if run.status != RunStatus.RUNNING:
             return
         job = self._worker.status(_job_ref(run))
+        charge_compute(session, run, self._compute_cost(job))
+        cap = cap_reached(session, run, self._caps)
         if job.state is JobState.RUNNING:
-            return
+            if cap is None:
+                return
+            self._worker.cancel(_job_ref(run))
         self._save_logs(run)
-        run.status = RunStatus(job.state.value)
-        run.status_reason = job.reason
+        if job.state is JobState.SUCCEEDED:
+            run.status, run.status_reason = RunStatus.SUCCEEDED, None
+        else:
+            run.status, run.status_reason = RunStatus.FAILED, cap or job.reason
 
-    def _update(self, run_id: UUID, change: Callable[[Run], None]) -> Run:
+    def _compute_cost(self, job: JobStatus) -> Decimal:
+        hours = Decimal(job.runtime_s) / 3600
+        return (self._usd_per_hour * hours).quantize(Decimal("0.000001"))
+
+    def _affordable_s(self, session: Session, run: Run, limits: Limits) -> int:
+        """Shorten the time limit to what the caps allow.
+
+        Normally ``refresh`` stops the job at a cap. This bounds the spend if mlteam dies.
+        """
+        if self._usd_per_hour == 0:
+            return limits.timeout_s
+        affordable = remaining(session, run, self._caps) / self._usd_per_hour * 3600
+        return min(limits.timeout_s, math.ceil(affordable) + _UNWATCHED_GRACE_S)
+
+    def _update(self, run_id: UUID, change: Callable[[Session, Run], None]) -> Run:
         with Session(self._engine, expire_on_commit=False) as session, session.begin():
             run = lock_run(session, run_id)
             was_active = run.status in ACTIVE
-            change(run)
+            change(session, run)
         # The transaction is committed here. Until then, the job is the only record of its end.
         if was_active and run.status not in ACTIVE:
             self._worker.remove(_job_ref(run))
