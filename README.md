@@ -11,8 +11,8 @@ which also installs Python 3.12 if needed.
 ```sh
 uv sync
 uv run pre-commit install
-cp .env.example .env            # then choose a password in .env
-docker compose up -d --wait     # start Postgres
+cp .env.example .env            # first time only; then choose a password in .env
+docker compose up -d --wait     # start Postgres and MLflow
 uv run alembic upgrade head     # create or update the tables
 ```
 
@@ -42,9 +42,14 @@ Git; never commit credentials.
 | Variable | Purpose |
 | --- | --- |
 | `MLTEAM_DATABASE_URL` | Postgres connection. Required |
+| `MLTEAM_MLFLOW_URL` | MLflow tracking server. Required |
 | `MLTEAM_RUNS_DIR` | Where run directories go. Default: `runs/` in the current folder |
 | `MLTEAM_WORKER_*` | Memory, CPU and time limits for each job. See `.env.example` |
-| `POSTGRES_*` | User, password, database and port for the local Postgres container |
+| `POSTGRES_*`, `MLFLOW_PORT` | Settings for the local containers |
+
+When a run ends, its metrics and artifacts are copied to MLflow, at http://127.0.0.1:5001 by
+default, tagged `mlteam.run_id`. If MLflow is down, the run is still recorded, and
+`uv run mlteam publish <run>` copies the results later.
 
 ## Development
 
@@ -65,6 +70,7 @@ uv run mypy                     # type-check
 | `src/agentic_ml_team/agents.py` | Agents and their tools |
 | `src/agentic_ml_team/execution.py` | Submitting, following and cancelling a run's job |
 | `src/agentic_ml_team/worker.py` | Worker interface and the Docker backend |
+| `src/agentic_ml_team/tracking.py` | Copying results to MLflow |
 | `src/agentic_ml_team/evaluator.py` | Model package scoring |
 | `src/agentic_ml_team/store.py` | Postgres persistence |
 | `migrations/` | Database migrations (Alembic) |

@@ -13,6 +13,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from agentic_ml_team.store import ACTIVE, Run, RunStatus, lock_run
+from agentic_ml_team.tracking import Tracker, TrackingError
 from agentic_ml_team.worker import Job, JobState, Limits, Worker
 
 IMAGE = "python:3.12-slim-bookworm"
@@ -21,18 +22,33 @@ IMAGE = "python:3.12-slim-bookworm"
 PLACEHOLDER_STEP = (
     "python",
     "-c",
+    "import json\n"
     "from pathlib import Path\n"
     "files = [p for p in Path('/data').rglob('*') if p.is_file()]\n"
     "size = sum(p.stat().st_size for p in files)\n"
-    "print(f'Read {len(files)} data file(s), {size} bytes')\n",
+    "print(f'Read {len(files)} data file(s), {size} bytes')\n"
+    "metrics = {'data_files': len(files), 'data_bytes': size}\n"
+    "Path('/output/metrics.json').write_text(json.dumps(metrics))\n"
+    "Path('/output/artifacts').mkdir()\n"
+    "names = sorted(p.relative_to('/data').as_posix() for p in files)\n"
+    "Path('/output/artifacts/data_files.txt').write_text('\\n'.join(names) + '\\n')\n",
 )
 
 
 class Executor:
-    def __init__(self, engine: Engine, worker: Worker, runs_dir: Path) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        worker: Worker,
+        tracker: Tracker,
+        runs_dir: Path,
+        warn: Callable[[str], None],
+    ) -> None:
         self._engine = engine
         self._worker = worker
+        self._tracker = tracker
         self._runs_dir = runs_dir
+        self._warn = warn
 
     def submit(self, run_id: UUID, data: Path, limits: Limits) -> Run:
         """Start the run's job, unless that already happened."""
@@ -40,7 +56,7 @@ class Executor:
         def change(run: Run) -> None:
             if run.status != RunStatus.CREATED:
                 return
-            job = Job(_job_name(run), IMAGE, PLACEHOLDER_STEP, data, limits)
+            job = Job(_job_name(run), IMAGE, PLACEHOLDER_STEP, data, self._output(run), limits)
             run.job_id = self._worker.submit(job)
             run.status = RunStatus.RUNNING
 
@@ -79,6 +95,10 @@ class Executor:
         path = self._log_path(run)
         return path.read_text(encoding="utf-8") if path.exists() else ""
 
+    def publish(self, run: Run) -> None:
+        """Copy an ended run's results to MLflow."""
+        self._tracker.publish(run, self._output(run))
+
     def _record_end(self, run: Run) -> None:
         if run.status != RunStatus.RUNNING:
             return
@@ -97,6 +117,11 @@ class Executor:
         # The transaction is committed here. Until then, the job is the only record of its end.
         if was_active and run.status not in ACTIVE:
             self._worker.remove(_job_ref(run))
+            try:
+                self.publish(run)
+            except TrackingError as error:
+                # The run's end is already recorded, and its results are safe on disk.
+                self._warn(f"{error}. To copy the results later: mlteam publish {run.id}")
         return run
 
     def _save_logs(self, run: Run) -> None:
@@ -106,6 +131,9 @@ class Executor:
         path = self._log_path(run)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(output, encoding="utf-8", newline="\n")
+
+    def _output(self, run: Run) -> Path:
+        return self._runs_dir / str(run.id) / "outputs" / f"attempt-{run.attempt}"
 
     def _log_path(self, run: Run) -> Path:
         return self._runs_dir / str(run.id) / "logs" / f"attempt-{run.attempt}.log"

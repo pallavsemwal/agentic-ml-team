@@ -8,15 +8,17 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import __version__
-from agentic_ml_team.config import ConfigError, load_settings
+from agentic_ml_team.config import ConfigError, Settings, load_settings
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.run_key import BASELINE_HYPOTHESIS, Rung, RunKey, dataset_name, hash_data
 from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_run
 from agentic_ml_team.store import ACTIVE, Run, RunStatus, connect, find_run
+from agentic_ml_team.tracking import MlflowTracker, TrackingError
 from agentic_ml_team.worker import DockerWorker, Limits, WorkerError
 from agentic_ml_team.workspace import branch_name
 
@@ -91,7 +93,7 @@ def run(
             typer.echo("Note: this run keeps its original brief and budget, not the ones given.")
 
         if record.status in ACTIVE:
-            executor = Executor(engine, DockerWorker(), settings.runs_dir.resolve())
+            executor = _executor(settings, engine)
             limits = Limits(
                 settings.worker_memory_mb, settings.worker_cpus, settings.worker_timeout_s
             )
@@ -139,6 +141,17 @@ def cancel(run: RunName) -> None:
         raise _fail("the run had already ended")
 
 
+@app.command()
+def publish(run: RunName) -> None:
+    """Copy an ended run's results to MLflow, if that has not happened yet."""
+    with _explain_errors():
+        executor, record = _open_run(run)
+        if record.status in ACTIVE:
+            raise RunError("the run has not ended yet")
+        executor.publish(record)
+    typer.echo("The run's results are in MLflow")
+
+
 def _open_run(name: str) -> tuple[Executor, Run]:
     settings = load_settings()
     engine = connect(settings.database_url.get_secret_value())
@@ -146,7 +159,17 @@ def _open_run(name: str) -> tuple[Executor, Run]:
         record = find_run(session, name)
     if record is None:
         raise RunError(f"there is no run with run key or run ID {name}")
-    return Executor(engine, DockerWorker(), settings.runs_dir.resolve()), record
+    return _executor(settings, engine), record
+
+
+def _executor(settings: Settings, engine: Engine) -> Executor:
+    return Executor(
+        engine,
+        DockerWorker(),
+        MlflowTracker(settings.mlflow_url),
+        settings.runs_dir.resolve(),
+        warn=lambda message: typer.echo(f"Warning: {message}", err=True),
+    )
 
 
 def _report(record: Run) -> None:
@@ -158,7 +181,7 @@ def _report(record: Run) -> None:
 def _explain_errors() -> Iterator[None]:
     try:
         yield
-    except (ConfigError, RunError, WorkerError, ValueError, OSError) as error:
+    except (ConfigError, RunError, TrackingError, WorkerError, ValueError, OSError) as error:
         raise _fail(str(error)) from error
     except subprocess.CalledProcessError as error:
         raise _fail(f"could not create the run's Git repo: {error.stderr.strip()}") from error

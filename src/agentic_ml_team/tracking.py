@@ -1,0 +1,163 @@
+"""Tracking: copies what a run measured and produced to MLflow.
+
+MLflow holds metrics, parameters and artifacts only. Nothing here is read back to decide
+anything; run status and decisions live in Postgres.
+
+A step reports by writing to its output folder:
+
+- ``metrics.json``: an object of metric names and finite numbers.
+- ``artifacts/``: files to keep.
+
+That folder is written by code we do not trust, so links are never followed.
+"""
+
+import contextlib
+import io
+import json
+import math
+import os
+import stat
+import urllib.error
+import urllib.request
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, Protocol
+
+from agentic_ml_team.store import Run, RunStatus
+
+RUN_ID_TAG = "mlteam.run_id"
+ATTEMPT_TAG = "mlteam.attempt"
+COMPLETE_TAG = "mlteam.complete"
+
+_MAX_METRICS_BYTES = 1_000_000
+_MLFLOW_STATUS = {
+    RunStatus.SUCCEEDED.value: "FINISHED",
+    RunStatus.FAILED.value: "FAILED",
+    RunStatus.CANCELLED.value: "KILLED",
+}
+
+
+class TrackingError(Exception):
+    """A run's results could not be copied to MLflow."""
+
+
+class Tracker(Protocol):
+    def publish(self, run: Run, output: Path) -> None:
+        """Copy the results of the run's current attempt, unless that already happened."""
+
+
+class MlflowTracker:
+    def __init__(self, url: str) -> None:
+        self._url = url.rstrip("/")
+
+    def publish(self, run: Run, output: Path) -> None:
+        metrics = read_metrics(output)
+        self._check_reachable()
+
+        # Imported late because it takes seconds, and most commands do not need it.
+        os.environ.setdefault("MLFLOW_DISABLE_TELEMETRY", "true")
+        os.environ.setdefault("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "2")
+        from mlflow.exceptions import MlflowException
+
+        try:
+            # MLflow prints links with emoji, which some Windows terminals cannot show.
+            with contextlib.redirect_stdout(io.StringIO()):
+                self._publish(run, output, metrics)
+        except (MlflowException, OSError) as error:
+            raise TrackingError(f"MLflow did not accept the results: {error}") from error
+
+    def _publish(self, run: Run, output: Path, metrics: dict[str, float]) -> None:
+        from mlflow import MlflowClient
+        from mlflow.entities import Metric, Param
+
+        client = MlflowClient(tracking_uri=self._url)
+        dataset, hypothesis, seed, rung = run.run_key.split("/")
+        name = dataset.split("@")[0]
+        experiment = client.get_experiment_by_name(name)
+        experiment_id = experiment.experiment_id if experiment else client.create_experiment(name)
+
+        tags = {RUN_ID_TAG: str(run.id), ATTEMPT_TAG: str(run.attempt)}
+        query = " and ".join(f"tags.`{tag}` = '{value}'" for tag, value in tags.items())
+        for earlier in client.search_runs([experiment_id], query):
+            if earlier.data.tags.get(COMPLETE_TAG) == "true":
+                return
+            client.delete_run(earlier.info.run_id)  # Left by an interrupted publish.
+
+        started_ms = int(run.created_at.timestamp() * 1000)
+        created = client.create_run(
+            experiment_id, start_time=started_ms, tags=tags, run_name=str(run.id)
+        )
+        mlflow_id = created.info.run_id
+        params = {
+            "run_key": run.run_key,
+            "dataset": dataset,
+            "hypothesis": hypothesis,
+            "seed": seed.removeprefix("s"),
+            "rung": rung,
+        }
+        client.log_batch(
+            mlflow_id,
+            metrics=[Metric(key, value, started_ms, 0) for key, value in metrics.items()],
+            params=[Param(key, value) for key, value in params.items()],
+        )
+        for path, folder in find_artifacts(output):
+            client.log_artifact(mlflow_id, str(path), folder)
+        client.set_tag(mlflow_id, COMPLETE_TAG, "true")
+        client.set_terminated(mlflow_id, _MLFLOW_STATUS[run.status])
+
+    def _check_reachable(self) -> None:
+        # MLflow's own client retries for a long time before giving up.
+        try:
+            with urllib.request.urlopen(f"{self._url}/health", timeout=5):
+                pass
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            raise TrackingError(f"cannot reach MLflow at {self._url}") from error
+
+
+def read_metrics(output: Path) -> dict[str, float]:
+    path = output / "metrics.json"
+    if not path.exists(follow_symlinks=False):
+        return {}
+    if not _is_plain_file(path) or path.stat().st_size > _MAX_METRICS_BYTES:
+        raise TrackingError("the step's metrics.json is not a regular file under 1 MB")
+    try:
+        content: Any = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as error:
+        raise TrackingError("the step's metrics.json is not valid JSON") from error
+    if not isinstance(content, dict) or not all(_is_number(v) for v in content.values()):
+        raise TrackingError("the step's metrics.json must map metric names to finite numbers")
+    return {name: float(value) for name, value in content.items()}
+
+
+def find_artifacts(output: Path) -> Iterator[tuple[Path, str | None]]:
+    """Yield each artifact file with the folder it belongs in."""
+    root = output / "artifacts"
+    if not root.exists(follow_symlinks=False):
+        return
+    if not stat.S_ISDIR(root.lstat().st_mode) or _is_windows_link(root):
+        return
+    for folder, _, names in os.walk(root, followlinks=False):
+        relative = Path(folder).relative_to(root)
+        for name in sorted(names):
+            path = Path(folder) / name
+            if _is_plain_file(path):
+                yield path, None if relative == Path() else relative.as_posix()
+
+
+def _is_plain_file(path: Path) -> bool:
+    return stat.S_ISREG(path.lstat().st_mode) and not _is_windows_link(path)
+
+
+def _is_windows_link(path: Path) -> bool:
+    # On Windows, links made inside a container otherwise look like regular files.
+    attributes = getattr(path.lstat(), "st_file_attributes", 0)
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _is_number(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False

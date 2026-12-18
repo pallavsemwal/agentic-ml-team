@@ -3,6 +3,9 @@
 The server comes from ``MLTEAM_DATABASE_URL``, in the environment or ``.env``.
 """
 
+import os
+import socket
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from uuid import uuid4
@@ -10,6 +13,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
+from mlflow import MlflowClient
 from sqlalchemy import Engine, make_url, text
 
 from agentic_ml_team.config import load_settings
@@ -43,6 +47,8 @@ def migrated_url() -> Iterator[str]:
 @pytest.fixture
 def db(migrated_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
     monkeypatch.setenv("MLTEAM_DATABASE_URL", migrated_url)
+    # Nothing listens here; tests that need MLflow use the mlflow fixture.
+    monkeypatch.setenv("MLTEAM_MLFLOW_URL", "http://127.0.0.1:1")
     engine = connect(migrated_url)
     with engine.begin() as connection:
         connection.execute(text("TRUNCATE runs"))
@@ -55,3 +61,24 @@ def runs_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "runs"
     monkeypatch.setenv("MLTEAM_RUNS_DIR", str(root))
     return root
+
+
+@pytest.fixture(scope="session")
+def mlflow_server() -> Iterator[str]:
+    """A throwaway MLflow from compose.yaml, so tests never add to the real one."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    compose = ["docker", "compose", "--project-name", f"mlteam-test-{uuid4().hex[:8]}"]
+    env = {**os.environ, "MLFLOW_PORT": str(port)}
+    try:
+        subprocess.run([*compose, "up", "-d", "--wait", "mlflow"], cwd=ROOT, env=env, check=True)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        subprocess.run([*compose, "down", "--volumes"], cwd=ROOT, env=env, check=True)
+
+
+@pytest.fixture
+def mlflow(db: Engine, mlflow_server: str, monkeypatch: pytest.MonkeyPatch) -> MlflowClient:
+    monkeypatch.setenv("MLTEAM_MLFLOW_URL", mlflow_server)
+    return MlflowClient(tracking_uri=mlflow_server)
