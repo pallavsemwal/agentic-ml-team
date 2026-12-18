@@ -53,7 +53,7 @@ def test_creates_row_directory_and_branch(db: Engine, runs_root: Path, data: Pat
     [row] = rows(db)
     assert isinstance(row["id"], UUID)
     assert row["run_key"] == f"titanic-train@{row['data_hash'][:8]}/h000/s42/full"
-    assert (row["attempt"], row["status"], row["cost_usd"]) == (1, "created", 0)
+    assert (row["attempt"], row["status"], row["cost_usd"]) == (1, "succeeded", 0)
     assert (row["brief"], row["budget_usd"]) == ("Predict survival", 2.5)
     assert row["run_key"] in result.output
     assert str(row["id"]) in result.output
@@ -130,7 +130,7 @@ def test_retry_keeps_the_key_and_counts_the_attempt(
     [first] = rows(db)
     refused = mlteam_run(data, "--retry")
     assert refused.exit_code == 1
-    assert "no failed run" in refused.output
+    assert "no failed or cancelled run" in refused.output
 
     set_status(db, "failed")
     result = mlteam_run(data, "--retry")
@@ -138,7 +138,7 @@ def test_retry_keeps_the_key_and_counts_the_attempt(
     assert result.exit_code == 0, result.output
     [row] = rows(db)
     assert (row["id"], row["run_key"]) == (first["id"], first["run_key"])
-    assert (row["attempt"], row["status"]) == (2, "created")
+    assert (row["attempt"], row["status"]) == (2, "succeeded")
     assert "attempt 2" in result.output
 
 

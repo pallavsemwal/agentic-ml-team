@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pydantic import SecretStr, ValidationError
+from pydantic import Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     # No default: it holds a password. SecretStr keeps it out of logs and error messages.
     database_url: SecretStr
     runs_dir: Path = Path("runs")
+
+    # Limits for each job a worker runs.
+    worker_memory_mb: int = Field(default=2048, ge=16)
+    worker_cpus: float = Field(default=2, gt=0)
+    worker_timeout_s: int = Field(default=1800, ge=1)
 
 
 def load_settings() -> Settings:
