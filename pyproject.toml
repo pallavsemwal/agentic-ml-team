@@ -10,6 +10,7 @@ dependencies = [
     "mlflow>=3.18.2",
     "psycopg[binary]>=3.3.10",
     "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
     "sqlalchemy>=2.1.10",
     "typer>=0.29.4",
 ]
@@ -36,6 +37,7 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.mypy]
+plugins = ["pydantic.mypy"]
 strict = true
 files = ["src", "tests"]
 
