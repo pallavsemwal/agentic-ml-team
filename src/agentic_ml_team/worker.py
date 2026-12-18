@@ -167,13 +167,17 @@ def _user() -> str:
 
 def _failure_reason(container: dict[str, Any]) -> str:
     state, labels = container["State"], container["Config"]["Labels"]
+    memory_limit = f"exceeded the memory limit of {labels['mlteam.memory_mb']} MB"
     if state["OOMKilled"]:
-        return f"exceeded the memory limit of {labels['mlteam.memory_mb']} MB"
+        return memory_limit
     started, finished = (datetime.fromisoformat(state[k]) for k in ("StartedAt", "FinishedAt"))
     timeout_s = int(labels["mlteam.timeout_s"])
     # Docker's timestamps can be slightly off the limit measured inside the container.
-    if state["ExitCode"] == 137 and (finished - started).total_seconds() > timeout_s - 1:
-        return f"exceeded the time limit of {timeout_s} seconds"
+    if state["ExitCode"] == 137:
+        if (finished - started).total_seconds() > timeout_s - 1:
+            return f"exceeded the time limit of {timeout_s} seconds"
+        # Some Docker versions set OOMKilled only when the first process, `timeout`, is killed.
+        return f"was killed; it most likely {memory_limit}"
     return f"exited with code {state['ExitCode']}"
 
 

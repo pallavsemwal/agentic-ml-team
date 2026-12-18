@@ -99,7 +99,7 @@ def test_memory_limit(
     result = run_step(monkeypatch, data, "x = b'x' * 500_000_000")
 
     assert result.exit_code == 1
-    assert row(db)["status_reason"] == "exceeded the memory limit of 64 MB"
+    assert "exceeded the memory limit of 64 MB" in row(db)["status_reason"]
 
 
 def test_time_limit_cannot_be_dodged(
