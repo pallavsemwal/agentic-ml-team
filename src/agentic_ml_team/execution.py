@@ -40,8 +40,8 @@ class Executor:
         def change(run: Run) -> None:
             if run.status != RunStatus.CREATED:
                 return
-            name = f"mlteam-{run.id}-{run.attempt}"
-            run.job_id = self._worker.submit(Job(name, IMAGE, PLACEHOLDER_STEP, data, limits))
+            job = Job(_job_name(run), IMAGE, PLACEHOLDER_STEP, data, limits)
+            run.job_id = self._worker.submit(job)
             run.status = RunStatus.RUNNING
 
         return self._update(run_id, change)
@@ -62,9 +62,9 @@ class Executor:
             self._record_end(run)
             if run.status not in ACTIVE:
                 return
-            if run.job_id is not None:
-                self._worker.cancel(run.job_id)
-                self._save_logs(run, run.job_id)
+            # Even without a recorded job ID, an interrupted submit may have started the job.
+            self._worker.cancel(_job_ref(run))
+            self._save_logs(run)
             run.status = RunStatus.CANCELLED
             run.status_reason = "cancelled by the user"
 
@@ -72,18 +72,20 @@ class Executor:
 
     def logs(self, run: Run) -> str:
         """Return the logs of the run's current attempt."""
-        if run.status == RunStatus.RUNNING and run.job_id is not None:
-            return self._worker.logs(run.job_id)
+        if run.status == RunStatus.RUNNING:
+            output = self._worker.logs(_job_ref(run))
+            if output is not None:
+                return output
         path = self._log_path(run)
         return path.read_text(encoding="utf-8") if path.exists() else ""
 
     def _record_end(self, run: Run) -> None:
-        if run.status != RunStatus.RUNNING or run.job_id is None:
+        if run.status != RunStatus.RUNNING:
             return
-        job = self._worker.status(run.job_id)
+        job = self._worker.status(_job_ref(run))
         if job.state is JobState.RUNNING:
             return
-        self._save_logs(run, run.job_id)
+        self._save_logs(run)
         run.status = RunStatus(job.state.value)
         run.status_reason = job.reason
 
@@ -92,15 +94,26 @@ class Executor:
             run = lock_run(session, run_id)
             was_active = run.status in ACTIVE
             change(run)
-        if was_active and run.status not in ACTIVE and run.job_id is not None:
-            # Only after the end is committed; until then the job is the only record of it.
-            self._worker.remove(run.job_id)
+        # The transaction is committed here. Until then, the job is the only record of its end.
+        if was_active and run.status not in ACTIVE:
+            self._worker.remove(_job_ref(run))
         return run
 
-    def _save_logs(self, run: Run, job_id: str) -> None:
+    def _save_logs(self, run: Run) -> None:
+        output = self._worker.logs(_job_ref(run))
+        if output is None:
+            return  # Keep whatever was saved before the job disappeared.
         path = self._log_path(run)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(self._worker.logs(job_id), encoding="utf-8", newline="\n")
+        path.write_text(output, encoding="utf-8", newline="\n")
 
     def _log_path(self, run: Run) -> Path:
         return self._runs_dir / str(run.id) / "logs" / f"attempt-{run.attempt}.log"
+
+
+def _job_name(run: Run) -> str:
+    return f"mlteam-{run.id}-{run.attempt}"
+
+
+def _job_ref(run: Run) -> str:
+    return run.job_id or _job_name(run)

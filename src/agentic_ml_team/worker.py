@@ -58,18 +58,23 @@ class JobStatus:
 
 
 class Worker(Protocol):
+    """A backend. Where a method takes a job ID, the job's name works too, because an
+    interrupted ``submit`` never returns the ID.
+    """
+
     def submit(self, job: Job) -> str:
         """Start the job unless it was already submitted, and return its job ID."""
 
     def status(self, job_id: str) -> JobStatus: ...
 
-    def logs(self, job_id: str) -> str: ...
+    def logs(self, job_id: str) -> str | None:
+        """Return the job's output, or None if the backend no longer has the job."""
 
     def cancel(self, job_id: str) -> None:
-        """Stop the job if it is running."""
+        """Stop the job if it is running. Does nothing if there is no such job."""
 
     def remove(self, job_id: str) -> None:
-        """Free what the backend keeps for a finished job, including its logs."""
+        """Free what the backend keeps for a job, including its logs, if it has any."""
 
 
 class DockerWorker:
@@ -96,19 +101,23 @@ class DockerWorker:
             return JobStatus(JobState.SUCCEEDED)
         return JobStatus(JobState.FAILED, _failure_reason(container))
 
-    def logs(self, job_id: str) -> str:
+    def logs(self, job_id: str) -> str | None:
         if self._inspect(job_id) is None:
-            return ""
+            return None
         return _docker("logs", job_id).stdout
 
     def cancel(self, job_id: str) -> None:
-        # Fails if the container stopped in the meantime, which is the outcome we want.
+        # Fails if the container is missing, not started or already stopped, which is fine.
         _docker("kill", job_id, check=False)
-        if self.status(job_id).state is JobState.RUNNING:
+        container = self._inspect(job_id)
+        if container and container["State"]["Status"] not in ("created", "exited", "dead"):
             raise WorkerError(f"could not stop job {job_id}")
 
     def remove(self, job_id: str) -> None:
-        _docker("rm", "--force", job_id)
+        result = _docker("rm", "--force", job_id, check=False)
+        # Some Docker versions report a missing container as an error, even with --force.
+        if result.returncode != 0 and "no such container" not in result.stdout.lower():
+            raise WorkerError(_message(result.stdout))
 
     def _inspect(self, name: str) -> dict[str, Any] | None:
         result = _docker("container", "inspect", name, check=False)

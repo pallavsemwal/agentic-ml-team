@@ -9,11 +9,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, event, text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 from typer.testing import CliRunner, Result
 
-from agentic_ml_team import execution
+from agentic_ml_team import execution, worker
 from agentic_ml_team.cli import app
+from agentic_ml_team.store import Run
 
 
 @pytest.fixture
@@ -226,3 +229,89 @@ def test_docker_unavailable_leaves_the_run_ready_to_start(
 
     assert mlteam("run", "--data", str(data), "--brief", "b").exit_code == 0
     assert row(db)["attempt"] == 1
+
+
+def test_container_outlives_a_failed_commit(
+    db: Engine, runs_root: Path, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_when_recording_the_end(session: Session) -> None:
+        if any(isinstance(item, Run) and item.status == "succeeded" for item in session.dirty):
+            raise OperationalError("COMMIT", {}, Exception("connection lost"))
+
+    event.listen(Session, "before_commit", fail_when_recording_the_end)
+    try:
+        result = run_step(monkeypatch, data, "print('done')")
+    finally:
+        event.remove(Session, "before_commit", fail_when_recording_the_end)
+    assert result.exit_code == 1
+    assert row(db)["status"] == "running"
+    assert len(containers(db)) == 1
+
+    assert "Status: succeeded" in mlteam("status", row(db)["run_key"]).output
+    assert containers(db) == []
+
+
+@pytest.mark.parametrize("rm_reports_missing", [False, True])
+def test_missing_container_ends_the_run_and_keeps_saved_logs(
+    db: Engine,
+    runs_root: Path,
+    data: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rm_reports_missing: bool,
+) -> None:
+    process = start_step(data, "import time; time.sleep(300)")
+    try:
+        wait_until(lambda: running(db))
+    finally:
+        process.kill()
+        process.wait()
+    log = runs_root / str(row(db)["id"]) / "logs" / "attempt-1.log"
+    log.parent.mkdir()
+    log.write_text("saved earlier\n")
+    subprocess.run(["docker", "rm", "-f", *containers(db)], check=True, capture_output=True)
+    if rm_reports_missing:  # as some Docker versions do, even with --force
+        docker = worker._docker
+
+        def strict_docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            if args[0] != "rm":
+                return docker(*args, check=check)
+            output = f"Error: No such container: {args[-1]}"
+            if check:
+                raise worker.WorkerError(output)
+            return subprocess.CompletedProcess(args, 1, output)
+
+        monkeypatch.setattr(worker, "_docker", strict_docker)
+
+    for _ in range(2):
+        result = mlteam("status", row(db)["run_key"])
+        assert result.exit_code == 0, result.output
+        assert "Status: failed: the job's container no longer exists" in result.output
+    assert mlteam("logs", row(db)["run_key"]).output == "saved earlier\n"
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_cancel_after_an_interrupted_submit_removes_the_container(
+    db: Engine, runs_root: Path, data: Path, monkeypatch: pytest.MonkeyPatch, started: bool
+) -> None:
+    docker = worker._docker
+
+    def interrupted_docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        if args[0] == "start":
+            if started:
+                docker(*args, check=check)
+            raise KeyboardInterrupt
+        return docker(*args, check=check)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "_docker", interrupted_docker)
+        result = run_step(patch, data, "import time; time.sleep(300)")
+    assert result.exit_code == 130
+    assert "mlteam cancel" in result.output
+    assert (row(db)["status"], row(db)["job_id"]) == ("created", None)
+    assert len(containers(db)) == 1
+
+    cancelled = mlteam("cancel", row(db)["run_key"])
+
+    assert cancelled.exit_code == 0, cancelled.output
+    assert row(db)["status"] == "cancelled"
+    assert containers(db) == []
