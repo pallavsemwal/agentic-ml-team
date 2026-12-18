@@ -13,12 +13,13 @@ from uuid import uuid4
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.run_key import RunKey
 from agentic_ml_team.store import Run, get_run, insert_run, retry_run
 from agentic_ml_team.workspace import create_workspace
 
 
-class RunError(Exception):
+class RunError(MlteamError):
     """A run cannot be started, for a reason the user can act on."""
 
 

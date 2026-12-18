@@ -16,14 +16,15 @@ import io
 import json
 import math
 import os
-import stat
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Protocol
 
+from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.store import Run, RunStatus
+from agentic_ml_team.untrusted import is_plain_file, is_plain_folder
 
 RUN_ID_TAG = "mlteam.run_id"
 ATTEMPT_TAG = "mlteam.attempt"
@@ -37,7 +38,7 @@ _MLFLOW_STATUS = {
 }
 
 
-class TrackingError(Exception):
+class TrackingError(MlteamError):
     """A run's results could not be copied to MLflow."""
 
 
@@ -118,7 +119,7 @@ def read_metrics(output: Path) -> dict[str, float]:
     path = output / "metrics.json"
     if not path.exists(follow_symlinks=False):
         return {}
-    if not _is_plain_file(path) or path.stat().st_size > _MAX_METRICS_BYTES:
+    if not is_plain_file(path) or path.stat().st_size > _MAX_METRICS_BYTES:
         raise TrackingError("the step's metrics.json is not a regular file under 1 MB")
     try:
         content: Any = json.loads(path.read_text(encoding="utf-8"))
@@ -132,26 +133,14 @@ def read_metrics(output: Path) -> dict[str, float]:
 def find_artifacts(output: Path) -> Iterator[tuple[Path, str | None]]:
     """Yield each artifact file with the folder it belongs in."""
     root = output / "artifacts"
-    if not root.exists(follow_symlinks=False):
-        return
-    if not stat.S_ISDIR(root.lstat().st_mode) or _is_windows_link(root):
+    if not is_plain_folder(root):
         return
     for folder, _, names in os.walk(root, followlinks=False):
         relative = Path(folder).relative_to(root)
         for name in sorted(names):
             path = Path(folder) / name
-            if _is_plain_file(path):
+            if is_plain_file(path):
                 yield path, None if relative == Path() else relative.as_posix()
-
-
-def _is_plain_file(path: Path) -> bool:
-    return stat.S_ISREG(path.lstat().st_mode) and not _is_windows_link(path)
-
-
-def _is_windows_link(path: Path) -> bool:
-    # On Windows, links made inside a container otherwise look like regular files.
-    attributes = getattr(path.lstat(), "st_file_attributes", 0)
-    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def _is_number(value: object) -> bool:

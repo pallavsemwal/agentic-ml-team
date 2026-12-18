@@ -45,11 +45,28 @@ Git; never commit credentials.
 | `MLTEAM_MLFLOW_URL` | MLflow tracking server. Required |
 | `MLTEAM_RUNS_DIR` | Where run directories go. Default: `runs/` in the current folder |
 | `MLTEAM_WORKER_*` | Memory, CPU and time limits for each job. See `.env.example` |
+| `MLTEAM_EVALUATION_DIR` | Split manifests. Default: `evaluation/` in the current folder |
 | `POSTGRES_*`, `MLFLOW_PORT` | Settings for the local containers |
 
 When a run ends, its metrics and artifacts are copied to MLflow, at http://127.0.0.1:5001 by
 default, tagged `mlteam.run_id`. If MLflow is down, the run is still recorded, and
 `uv run mlteam publish <run>` copies the results later.
+
+### Scoring a model package
+
+A model package is a Docker image that the evaluator runs itself, without network access. Build
+one from a folder holding `predict.py` and a `requirements.txt` with pinned versions:
+
+```sh
+uv run mlteam freeze --data train.csv --target survived --metric accuracy
+uv run mlteam package my-model/ --tag my-model
+uv run mlteam evaluate <run> --data train.csv --package my-model
+```
+
+`freeze` fixes the target, metric and split for that version of the data, once. `predict.py` is
+called with `--input <parquet> --output <parquet>`. The input holds the features and a
+`mlteam_row_id` column, but not the target. The output must hold two columns,
+`mlteam_row_id` and `prediction`, with one row for each input row.
 
 ## Development
 
@@ -71,7 +88,8 @@ uv run mypy                     # type-check
 | `src/agentic_ml_team/execution.py` | Submitting, following and cancelling a run's job |
 | `src/agentic_ml_team/worker.py` | Worker interface and the Docker backend |
 | `src/agentic_ml_team/tracking.py` | Copying results to MLflow |
-| `src/agentic_ml_team/evaluator.py` | Model package scoring |
+| `src/agentic_ml_team/evaluator.py` | Running and scoring model packages |
+| `src/agentic_ml_team/scoring.py` | Frozen evaluation rules and recorded scores |
 | `src/agentic_ml_team/store.py` | Postgres persistence |
 | `migrations/` | Database migrations (Alembic) |
 | `docs/` | Design doc, glossary and ADRs |

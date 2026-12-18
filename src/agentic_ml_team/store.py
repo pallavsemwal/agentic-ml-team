@@ -14,7 +14,9 @@ from uuid import UUID
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    Double,
     Engine,
+    ForeignKey,
     Numeric,
     Text,
     UniqueConstraint,
@@ -63,6 +65,35 @@ class Run(Base):
     status: Mapped[str] = mapped_column(Text, server_default=RunStatus.CREATED.value)
     status_reason: Mapped[str | None] = mapped_column(Text)
     job_id: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class EvaluationRules(Base):
+    """How a dataset version is scored. Never changed once written."""
+
+    __tablename__ = "evaluation_rules"
+
+    data_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    target: Mapped[str] = mapped_column(Text)
+    metric: Mapped[str] = mapped_column(Text)
+    seed: Mapped[int]
+    manifest_hash: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Score(Base):
+    """A run's score on one split. ``package`` is the image ID of the model package."""
+
+    __tablename__ = "scores"
+    __table_args__ = (CheckConstraint("split = 'validation'", name="ck_scores_split"),)
+
+    run_id: Mapped[UUID] = mapped_column(
+        ForeignKey("runs.id", name="fk_scores_run_id"), primary_key=True
+    )
+    split: Mapped[str] = mapped_column(Text, primary_key=True)
+    package: Mapped[str] = mapped_column(Text)
+    metric: Mapped[str] = mapped_column(Text)
+    value: Mapped[float] = mapped_column(Double)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

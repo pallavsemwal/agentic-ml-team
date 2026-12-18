@@ -270,7 +270,7 @@ def test_missing_container_ends_the_run_and_keeps_saved_logs(
     log.write_text("saved earlier\n")
     subprocess.run(["docker", "rm", "-f", *containers(db)], check=True, capture_output=True)
     if rm_reports_missing:  # as some Docker versions do, even with --force
-        docker = worker._docker
+        docker = worker.docker
 
         def strict_docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
             if args[0] != "rm":
@@ -280,7 +280,7 @@ def test_missing_container_ends_the_run_and_keeps_saved_logs(
                 raise worker.WorkerError(output)
             return subprocess.CompletedProcess(args, 1, output)
 
-        monkeypatch.setattr(worker, "_docker", strict_docker)
+        monkeypatch.setattr(worker, "docker", strict_docker)
 
     for _ in range(2):
         result = mlteam("status", row(db)["run_key"])
@@ -293,7 +293,7 @@ def test_missing_container_ends_the_run_and_keeps_saved_logs(
 def test_cancel_after_an_interrupted_submit_removes_the_container(
     db: Engine, runs_root: Path, data: Path, monkeypatch: pytest.MonkeyPatch, started: bool
 ) -> None:
-    docker = worker._docker
+    docker = worker.docker
 
     def interrupted_docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         if args[0] == "start":
@@ -303,7 +303,7 @@ def test_cancel_after_an_interrupted_submit_removes_the_container(
         return docker(*args, check=check)
 
     with monkeypatch.context() as patch:
-        patch.setattr(worker, "_docker", interrupted_docker)
+        patch.setattr(worker, "docker", interrupted_docker)
         result = run_step(patch, data, "import time; time.sleep(300)")
     assert result.exit_code == 130
     assert "mlteam cancel" in result.output

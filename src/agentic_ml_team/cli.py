@@ -13,13 +13,15 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import __version__
-from agentic_ml_team.config import ConfigError, Settings, load_settings
+from agentic_ml_team.config import Settings, load_settings
+from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.execution import Executor
+from agentic_ml_team.packages import build_package, resolve_package
 from agentic_ml_team.run_key import BASELINE_HYPOTHESIS, Rung, RunKey, dataset_name, hash_data
 from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_run
 from agentic_ml_team.store import ACTIVE, Run, RunStatus, connect, find_run
-from agentic_ml_team.tracking import MlflowTracker, TrackingError
-from agentic_ml_team.worker import DockerWorker, Limits, WorkerError
+from agentic_ml_team.tracking import MlflowTracker
+from agentic_ml_team.worker import DockerWorker, Limits
 from agentic_ml_team.workspace import branch_name
 
 app = typer.Typer(
@@ -94,12 +96,9 @@ def run(
 
         if record.status in ACTIVE:
             executor = _executor(settings, engine)
-            limits = Limits(
-                settings.worker_memory_mb, settings.worker_cpus, settings.worker_timeout_s
-            )
             typer.echo("Running...")
             try:
-                executor.submit(record.id, data, limits)
+                executor.submit(record.id, data, _limits(settings))
                 record = executor.wait(record.id)
             except KeyboardInterrupt:
                 typer.echo(f"Stopped waiting. To stop the run: mlteam cancel {record.id}")
@@ -107,6 +106,47 @@ def run(
     _report(record)
     if record.status != RunStatus.SUCCEEDED:
         raise typer.Exit(1)
+
+
+DataFile = Annotated[Path, typer.Option(exists=True, dir_okay=False, resolve_path=True)]
+
+
+@app.command()
+def freeze(
+    data: DataFile,
+    target: Annotated[str, typer.Option(help="Column to predict.")],
+    metric: Annotated[str, typer.Option(help="accuracy, f1_macro, roc_auc, mae or rmse.")],
+    seed: Annotated[int, typer.Option(min=0, help="Seed for the random split.")] = 42,
+) -> None:
+    """Fix the target, metric and split for a dataset. They cannot be changed afterwards."""
+    with _explain_errors():
+        # Imported late because the numeric libraries are slow to load.
+        from agentic_ml_team.scoring import freeze_rules
+
+        settings = load_settings()
+        rules, created = freeze_rules(
+            connect(settings.database_url.get_secret_value()),
+            settings.evaluation_dir.resolve(),
+            data=data,
+            target=target,
+            metric=metric,
+            seed=seed,
+        )
+    typer.echo("Frozen" if created else "This data is already frozen with these rules")
+    typer.echo(f"  Target: {rules.target}")
+    typer.echo(f"  Metric: {rules.metric}")
+    typer.echo(f"  Split:  random, seed {rules.seed}: 60% train, 20% validation, 20% test")
+
+
+@app.command()
+def package(
+    folder: Annotated[Path, typer.Argument(exists=True, file_okay=False, resolve_path=True)],
+    tag: Annotated[str, typer.Option(help="Name for the image.")],
+) -> None:
+    """Build a model package from a folder with predict.py and requirements.txt."""
+    with _explain_errors():
+        image = build_package(folder, tag)
+    typer.echo(f"Built model package {tag} ({image})")
 
 
 RunName = Annotated[str, typer.Argument(metavar="RUN", help="Run key or run ID.")]
@@ -142,6 +182,38 @@ def cancel(run: RunName) -> None:
 
 
 @app.command()
+def evaluate(
+    run: RunName,
+    data: DataFile,
+    package: Annotated[str, typer.Option(help="Image of the run's model package.")],
+) -> None:
+    """Score a run's model package on the validation split."""
+    with _explain_errors():
+        # Imported late because the numeric libraries are slow to load.
+        from agentic_ml_team.evaluator import Evaluator
+        from agentic_ml_team.metrics import METRICS
+        from agentic_ml_team.scoring import score_run
+
+        settings = load_settings()
+        executor, record = _open_run(run)
+        record = executor.refresh(record.id)
+        folder = settings.evaluation_dir.resolve()
+        outcome = score_run(
+            connect(settings.database_url.get_secret_value()),
+            folder,
+            Evaluator(DockerWorker(), folder / "work", _limits(settings)),
+            run=record,
+            data=data,
+            package=resolve_package(package),
+        )
+    score = outcome.score
+    if not outcome.created:
+        typer.echo("This run was already scored with this model package")
+    direction = METRICS[score.metric].direction
+    typer.echo(f"{score.metric} on {score.split}: {score.value:.6g} ({direction} is better)")
+
+
+@app.command()
 def publish(run: RunName) -> None:
     """Copy an ended run's results to MLflow, if that has not happened yet."""
     with _explain_errors():
@@ -160,6 +232,10 @@ def _open_run(name: str) -> tuple[Executor, Run]:
     if record is None:
         raise RunError(f"there is no run with run key or run ID {name}")
     return _executor(settings, engine), record
+
+
+def _limits(settings: Settings) -> Limits:
+    return Limits(settings.worker_memory_mb, settings.worker_cpus, settings.worker_timeout_s)
 
 
 def _executor(settings: Settings, engine: Engine) -> Executor:
@@ -181,7 +257,7 @@ def _report(record: Run) -> None:
 def _explain_errors() -> Iterator[None]:
     try:
         yield
-    except (ConfigError, RunError, TrackingError, WorkerError, ValueError, OSError) as error:
+    except (MlteamError, ValueError, OSError) as error:
         raise _fail(str(error)) from error
     except subprocess.CalledProcessError as error:
         raise _fail(f"could not create the run's Git repo: {error.stderr.strip()}") from error
