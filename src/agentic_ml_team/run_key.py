@@ -1,0 +1,55 @@
+"""Run keys: ``dataset@version_hash/hypothesis_id/seed/rung``."""
+
+import hashlib
+import re
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+BASELINE_HYPOTHESIS = "h000"
+
+
+class Rung(StrEnum):
+    BATCH = "batch"
+    SHORT = "short"
+    FULL = "full"
+
+
+@dataclass(frozen=True)
+class RunKey:
+    dataset: str
+    data_hash: str
+    hypothesis: str
+    seed: int
+    rung: Rung
+
+    def __str__(self) -> str:
+        version = self.data_hash[:8]
+        return f"{self.dataset}@{version}/{self.hypothesis}/s{self.seed}/{self.rung}"
+
+
+def dataset_name(data: Path) -> str:
+    """Name a dataset after its file or folder, using only characters safe in a run key."""
+    stem = data.name if data.is_dir() else data.stem
+    name = re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")
+    if not name:
+        raise ValueError(f"cannot name a dataset after {data.name!r}; use letters or digits")
+    return name
+
+
+def hash_data(data: Path) -> str:
+    """Hash a data file, or every file in a folder together with its relative path."""
+    if data.is_file():
+        return _hash_file(data)
+    files = {p.relative_to(data).as_posix(): p for p in data.rglob("*") if p.is_file()}
+    if not files:
+        raise ValueError(f"no files in {data}")
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        digest.update(f"{_hash_file(files[name])} {name}\0".encode())
+    return digest.hexdigest()
+
+
+def _hash_file(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
