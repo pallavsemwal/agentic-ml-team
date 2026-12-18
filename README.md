@@ -1,7 +1,7 @@
 # Agentic ML Team
 
 A supervised team of agents that proposes, runs and evaluates ML experiments.
-Early days: runs are recorded but not executed.
+Early days: runs execute a placeholder step, and nothing is trained yet.
 
 ## Setup
 
@@ -22,9 +22,19 @@ uv run alembic upgrade head     # create or update the tables
 uv run mlteam run --data train.csv --brief "Predict survival" --budget 5
 ```
 
-This records a run in Postgres and creates its directory, a Git repo with a branch for the
-run. Nothing is trained yet. Repeating the command with the same data and seed reports the
-existing run; `--retry` starts the next attempt of a failed one.
+This records a run in Postgres, creates its directory (a Git repo with a branch for the run),
+then runs a placeholder step in a Docker container and waits for it. The container has no
+network and sees the data read-only.
+
+Repeating the command with the same data and seed reports the existing run, or goes back to
+waiting for it. `--retry` starts the next attempt of a failed or cancelled one. From another
+terminal, using the run key or run ID:
+
+```sh
+uv run mlteam status <run>
+uv run mlteam logs <run>
+uv run mlteam cancel <run>
+```
 
 Settings come from the environment or from `.env` in the current folder. `.env` is ignored by
 Git; never commit credentials.
@@ -33,13 +43,14 @@ Git; never commit credentials.
 | --- | --- |
 | `MLTEAM_DATABASE_URL` | Postgres connection. Required |
 | `MLTEAM_RUNS_DIR` | Where run directories go. Default: `runs/` in the current folder |
+| `MLTEAM_WORKER_*` | Memory, CPU and time limits for each job. See `.env.example` |
 | `POSTGRES_*` | User, password, database and port for the local Postgres container |
 
 ## Development
 
 ```sh
 uv run mlteam --help            # CLI
-uv run pytest                   # tests (Postgres must be running)
+uv run pytest                   # tests (Postgres and Docker must be running)
 uv run ruff check .             # lint
 uv run ruff format .            # format
 uv run mypy                     # type-check
@@ -52,7 +63,8 @@ uv run mypy                     # type-check
 | `src/agentic_ml_team/cli.py` | Command-line entry point |
 | `src/agentic_ml_team/graph.py` | LangGraph supervisor graph |
 | `src/agentic_ml_team/agents.py` | Agents and their tools |
-| `src/agentic_ml_team/worker.py` | Run execution backends |
+| `src/agentic_ml_team/execution.py` | Submitting, following and cancelling a run's job |
+| `src/agentic_ml_team/worker.py` | Worker interface and the Docker backend |
 | `src/agentic_ml_team/evaluator.py` | Model package scoring |
 | `src/agentic_ml_team/store.py` | Postgres persistence |
 | `migrations/` | Database migrations (Alembic) |

@@ -32,6 +32,10 @@ class RunStatus(StrEnum):
     RUNNING = "running"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+ACTIVE = (RunStatus.CREATED, RunStatus.RUNNING)
 
 
 class Base(DeclarativeBase):
@@ -43,7 +47,8 @@ class Run(Base):
     __table_args__ = (
         UniqueConstraint("run_key", name="uq_runs_run_key"),
         CheckConstraint(
-            "status IN ('created', 'running', 'succeeded', 'failed')", name="ck_runs_status"
+            "status IN ('created', 'running', 'succeeded', 'failed', 'cancelled')",
+            name="ck_runs_status",
         ),
         CheckConstraint("attempt >= 1", name="ck_runs_attempt"),
     )
@@ -56,6 +61,8 @@ class Run(Base):
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default="0")
     attempt: Mapped[int] = mapped_column(server_default="1")
     status: Mapped[str] = mapped_column(Text, server_default=RunStatus.CREATED.value)
+    status_reason: Mapped[str | None] = mapped_column(Text)
+    job_id: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -83,12 +90,26 @@ def get_run(session: Session, run_key: str) -> Run:
     return session.scalars(select(Run).where(Run.run_key == run_key)).one()
 
 
+def find_run(session: Session, name: str) -> Run | None:
+    """Find a run by its run key or run ID."""
+    try:
+        run_id = UUID(name)
+    except ValueError:
+        return session.scalars(select(Run).where(Run.run_key == name)).one_or_none()
+    return session.get(Run, run_id)
+
+
+def lock_run(session: Session, run_id: UUID) -> Run:
+    """Load a run and keep others from changing it until the transaction ends."""
+    return session.scalars(select(Run).where(Run.id == run_id).with_for_update()).one()
+
+
 def retry_run(session: Session, run_key: str) -> Run | None:
-    """Start the next attempt of a failed run, or return None if it has not failed."""
+    """Start the next attempt of a failed or cancelled run, or return None if it is neither."""
     statement = (
         update(Run)
-        .where(Run.run_key == run_key, Run.status == RunStatus.FAILED)
-        .values(attempt=Run.attempt + 1, status=RunStatus.CREATED)
+        .where(Run.run_key == run_key, Run.status.in_([RunStatus.FAILED, RunStatus.CANCELLED]))
+        .values(attempt=Run.attempt + 1, status=RunStatus.CREATED, status_reason=None, job_id=None)
         .returning(Run)
         .execution_options(populate_existing=True)
     )

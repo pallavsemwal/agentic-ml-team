@@ -76,12 +76,12 @@ def start_run(engine: Engine, runs_dir: Path, request: RunRequest) -> StartedRun
 
 
 def retry_failed_run(engine: Engine, runs_dir: Path, request: RunRequest) -> StartedRun:
-    """Start the next attempt of a failed run, keeping its run key, run ID and directory."""
+    """Start a failed or cancelled run's next attempt, keeping its key, ID and directory."""
     key = str(request.key)
     with Session(engine, expire_on_commit=False) as session, session.begin():
         run = retry_run(session, key)
         if run is None:
-            raise RunError(f"nothing to retry: there is no failed run with run key {key}")
+            raise RunError(f"there is no failed or cancelled run with run key {key}")
         _check_data(run, request)
     return StartedRun(run, runs_dir / str(run.id), created=False)
 
