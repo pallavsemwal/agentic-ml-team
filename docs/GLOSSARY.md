@@ -1,0 +1,41 @@
+# Glossary — Agentic ML Team
+
+**Run** — One execution of one hypothesis on one dataset version, at one seed and one ladder rung. Identified by a run key.
+
+**Run key** — The natural key of a run: `dataset@version_hash / hypothesis_id / seed / rung`, e.g. `titanic@a1b2c3d4/h007/s42/full`. Unique in Postgres; a resumed graph looks it up before submitting. Retries of the same run share the key and carry an attempt number.
+
+**Run ID** — Opaque UUID primary key for a run row. Used in MLflow and object storage paths.
+
+**Rung** — A step of the run ladder: `batch` (one batch), `short`, `full`. Part of the run key, so a short and a full run are separate runs.
+
+**Model hand-off** — What an agent gives the evaluator: the location of a model package. The evaluator runs it in its own sandbox; agents never submit predictions.
+
+**Source of truth** — Postgres owns runs, proposals and decisions (and the lab notebook). MLflow holds only metrics and artifacts.
+
+**Model package** — A Docker image built from the run's pinned environment, exposing one `predict` command: reads a Parquet file of inputs, writes a Parquet file of predictions.
+
+**Worker backend** — An implementation of the worker interface. `docker` (local development) and `runpod` (first cloud backend).
+
+**Agent sandbox** — Where agent-written code runs. Network allowed only to PyPI and the Hugging Face Hub.
+
+**Evaluator sandbox** — Where the evaluator runs a model package. No network.
+
+**Lab notebook** — Typed rows in Postgres (`hypothesis`, `result`, `decision`) with full-text search. Agents read it through a query tool, never loaded whole into a prompt.
+
+**Approval gate** — A step that pauses for the user: a full GPU run, dropping a column, changing the split, opening the test set.
+
+**Accepted change** — Mean paired gain over 3 seeds greater than twice the seed spread.
+
+**Rerun tolerance** — A fresh rerun must match the recorded score within 1% relative.
+
+**Spend cap** — $10 per run and $150 per month during the prototype, enforced outside the model.
+
+**Script-first node** — A node that runs a library of predetermined scripts with options (profiling, error slicing) and has the LLM read the output. If the data does not fit any script, it may fall back to writing code in the agent sandbox, and the fallback is logged in the lab notebook. Data detective and diagnostician are script-first.
+
+**Coding node** — A node that writes code in the agent sandbox as a tool loop with a turn limit. Baseline builder and ML engineer.
+
+**Node output** — A validated schema (e.g. `DataReport`, `Proposal`, `CriticVerdict`). Two retries on invalid output, then the run is marked failed.
+
+**Fixed edges** — Graph order is fixed: detect → baseline → diagnose → propose → critique → run → evaluate. The lead chooses only which proposal runs and when to stop.
+
+**Critic context** — The critic starts fresh with only the evidence (spec, diffs, scores, logs), never the proposer's reasoning.

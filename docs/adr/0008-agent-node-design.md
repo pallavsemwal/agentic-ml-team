@@ -1,0 +1,14 @@
+# 0008 Agent node design
+
+Status: accepted (Dec 18, 2026)
+
+- Data detective and diagnostician are script-first: predetermined scripts with options, LLM reads results; code-writing fallback when data is unusual, logged in the notebook.
+- Baseline builder and ML engineer are coding nodes with a turn limit.
+- Fixed graph edges; the lead decides only which proposal runs and when to stop.
+- Every node returns a validated schema; two retries, then fail.
+- The critic gets a fresh context with evidence only.
+- Model per node: Sonnet for lead, engineer, researcher, critic; Haiku for write-ups and logs (prices to be rechecked).
+
+Why: predictable, testable behaviour early; LLM freedom only where the task needs code.
+Trade-off: fixed edges can't skip steps; revisit once phase 2 runs are logged.
+Open: whether the diagnostician needs code-writing in practice (defaulted to the same fallback as the detective).
