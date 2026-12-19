@@ -6,7 +6,7 @@ The server comes from ``MLTEAM_DATABASE_URL``, in the environment or ``.env``.
 import os
 import socket
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,7 +15,9 @@ from alembic import command
 from alembic.config import Config
 from mlflow import MlflowClient
 from sqlalchemy import Engine, make_url, text
+from typer.testing import CliRunner
 
+from agentic_ml_team.cli import app
 from agentic_ml_team.config import load_settings
 from agentic_ml_team.store import connect
 
@@ -53,6 +55,11 @@ def db(migrated_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
     with engine.begin() as connection:
         connection.execute(text("TRUNCATE runs, scores, evaluation_rules"))
     yield engine
+    with engine.connect() as connection:
+        built = connection.execute(text("SELECT id, attempt FROM runs WHERE package IS NOT NULL"))
+        tags = [f"mlteam-package:{run.id}-{run.attempt}" for run in built]
+    if tags:
+        subprocess.run(["docker", "image", "rm", "--force", *tags], capture_output=True)
     engine.dispose()
 
 
@@ -62,6 +69,18 @@ def runs_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("MLTEAM_RUNS_DIR", str(root))
     monkeypatch.setenv("MLTEAM_EVALUATION_DIR", str(tmp_path / "evaluation"))
     return root
+
+
+@pytest.fixture
+def freeze(db: Engine, runs_root: Path) -> Callable[[Path, str], None]:
+    """Freezes a data file's evaluation rules, which a run needs before it can start."""
+
+    def freeze(data: Path, target: str) -> None:
+        args = ["freeze", "--data", str(data), "--target", target, "--metric", "accuracy"]
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 0, result.output
+
+    return freeze
 
 
 @pytest.fixture(scope="session")

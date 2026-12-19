@@ -1,4 +1,4 @@
-"""Frozen evaluation rules and the scores of runs."""
+"""Frozen evaluation rules, the packages runs produce, and their scores."""
 
 import sqlalchemy as sa
 from alembic import op
@@ -10,6 +10,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    op.add_column("runs", sa.Column("package", sa.Text()))
     op.create_table(
         "evaluation_rules",
         sa.Column("data_hash", sa.Text(), nullable=False),
@@ -17,6 +18,7 @@ def upgrade() -> None:
         sa.Column("metric", sa.Text(), nullable=False),
         sa.Column("seed", sa.Integer(), nullable=False),
         sa.Column("manifest_hash", sa.Text(), nullable=False),
+        sa.Column("training_hash", sa.Text(), nullable=False),
         sa.Column(
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),
@@ -41,3 +43,4 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_table("scores")
     op.drop_table("evaluation_rules")
+    op.drop_column("runs", "package")

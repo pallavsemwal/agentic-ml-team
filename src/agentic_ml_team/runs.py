@@ -14,6 +14,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from agentic_ml_team.errors import MlteamError
+from agentic_ml_team.frozen import require_rules
 from agentic_ml_team.run_key import RunKey
 from agentic_ml_team.store import Run, get_run, insert_run, retry_run
 from agentic_ml_team.workspace import create_workspace
@@ -60,6 +61,7 @@ def start_run(engine: Engine, runs_dir: Path, request: RunRequest) -> StartedRun
             if run is None:
                 run = _existing_run(session, request)
                 return StartedRun(run, runs_dir / str(run.id), created=False)
+            require_rules(session, request.key.data_hash)
             manifest = {
                 "run_id": str(run_id),
                 "run_key": key,
@@ -84,6 +86,7 @@ def retry_failed_run(engine: Engine, runs_dir: Path, request: RunRequest) -> Sta
         if run is None:
             raise RunError(f"there is no failed or cancelled run with run key {key}")
         _check_data(run, request)
+        require_rules(session, request.key.data_hash)
     return StartedRun(run, runs_dir / str(run.id), created=False)
 
 

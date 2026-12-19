@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import Engine, text
 from typer.testing import CliRunner, Result
 
+from agentic_ml_team import execution
 from agentic_ml_team.cli import app
 from agentic_ml_team.evaluator import EvaluationError, Evaluator
 from agentic_ml_team.packages import build_package
@@ -125,8 +126,19 @@ def data(tmp_path: Path, table: pa.Table) -> Path:
 
 
 @pytest.fixture
-def run_key(db: Engine, runs_root: Path, data: Path, tmp_path: Path) -> str:
-    mlteam("run", "--data", str(data), "--brief", "b")
+def run_key(db: Engine, runs_root: Path, data: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """A run on frozen data whose step left the standard predictor as its package."""
+    step = f"""
+from pathlib import Path
+folder = Path('/output/package')
+folder.mkdir()
+(folder / 'predict.py').write_text({PREDICT.format(change="")!r})
+(folder / 'requirements.txt').write_text('pyarrow=={pa.__version__}')
+"""
+    monkeypatch.setattr(execution, "PLACEHOLDER_STEP", ("python", "-c", step))
+    assert freeze(data).exit_code == 0
+    result = mlteam("run", "--data", str(data), "--brief", "b")
+    assert result.exit_code == 0, result.output
     with db.connect() as connection:
         return str(connection.execute(text("SELECT run_key FROM runs")).scalar_one())
 
@@ -148,7 +160,9 @@ def scores(db: Engine) -> list[tuple[str, str, float]]:
 def test_one_validation_score_is_recorded(
     db: Engine, run_key: str, data: Path, build: Build
 ) -> None:
-    package = build()
+    with db.begin() as connection:
+        package = connection.execute(text("SELECT package FROM runs")).scalar_one()
+        connection.execute(text("DELETE FROM evaluation_rules"))
     early = evaluate(run_key, data, package)
     assert early.exit_code == 1
     assert "mlteam freeze" in early.output

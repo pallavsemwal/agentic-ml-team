@@ -18,11 +18,23 @@ from agentic_ml_team import execution, worker
 from agentic_ml_team.cli import app
 from agentic_ml_team.store import Run
 
+DATA = b"x\n" + b"1\n" * 10
+
 
 @pytest.fixture
-def data(tmp_path: Path) -> Path:
+def data(
+    tmp_path: Path, freeze: Callable[[Path, str], None], monkeypatch: pytest.MonkeyPatch
+) -> Path:
     path = tmp_path / "odd, name.csv"
-    path.write_bytes(b"x\n1\n")
+    path.write_bytes(DATA)
+    # The worker mounts the training rows from here, so the odd name matters here too.
+    monkeypatch.setenv("MLTEAM_EVALUATION_DIR", str(tmp_path / "odd, evaluation"))
+    freeze(path, "x")
+    return path
+
+
+def training_file(data: Path) -> Path:
+    [path] = (data.parent / "odd, evaluation").rglob("train.parquet")
     return path
 
 
@@ -81,7 +93,8 @@ def test_step_runs_and_keeps_its_logs(db: Engine, runs_root: Path, data: Path) -
     assert "Status: succeeded" in result.output
     run = row(db)
     assert (run["status"], run["status_reason"]) == ("succeeded", None)
-    assert "Read 1 data file(s), 4 bytes" in mlteam("logs", run["run_key"]).output
+    size = training_file(data).stat().st_size
+    assert f"Read 1 data file(s), {size} bytes" in mlteam("logs", run["run_key"]).output
     assert "succeeded" in mlteam("status", str(run["id"])).output
     assert containers(db) == []
 
@@ -149,6 +162,7 @@ attempt('host', lambda: socket.create_connection(('host.docker.internal', 5433),
 attempt('resolve', lambda: socket.getaddrinfo('pypi.org', 443))
 print('root' if os.getuid() == 0 else 'not root')
 """
+    training = training_file(data).read_bytes()
     result = run_step(monkeypatch, data, code)
 
     assert result.exit_code == 0, result.output
@@ -156,7 +170,8 @@ print('root' if os.getuid() == 0 else 'not root')
     assert "ALLOWED" not in output
     assert output.count("blocked") == 6
     assert "not root" in output
-    assert data.read_bytes() == b"x\n1\n"
+    assert data.read_bytes() == DATA
+    assert training_file(data).read_bytes() == training
 
 
 def test_follow_and_cancel_from_another_terminal(db: Engine, runs_root: Path, data: Path) -> None:

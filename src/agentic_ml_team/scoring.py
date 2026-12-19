@@ -10,9 +10,18 @@ from sqlalchemy.orm import Session
 
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import ROW_ID, Evaluator
+from agentic_ml_team.frozen import manifest_path, require_rules, training_path
 from agentic_ml_team.metrics import METRICS, MetricError
+from agentic_ml_team.packages import resolve_package
 from agentic_ml_team.run_key import hash_data
-from agentic_ml_team.splits import Split, load_manifest, read_table, rows_in, write_manifest
+from agentic_ml_team.splits import (
+    Split,
+    load_manifest,
+    read_table,
+    rows_in,
+    write_manifest,
+    write_training_rows,
+)
 from agentic_ml_team.store import EvaluationRules, Run, RunStatus, Score
 
 
@@ -24,10 +33,6 @@ class ScoringError(MlteamError):
 class Outcome:
     score: Score
     created: bool
-
-
-def manifest_path(evaluation_dir: Path, data_hash: str) -> Path:
-    return evaluation_dir / data_hash / "split.parquet"
 
 
 def freeze_rules(
@@ -46,7 +51,14 @@ def freeze_rules(
         # Holding the new row keeps a second command from writing the manifest too.
         inserted = session.scalars(
             insert(EvaluationRules)
-            .values(data_hash=data_hash, target=target, metric=metric, seed=seed, manifest_hash="")
+            .values(
+                data_hash=data_hash,
+                target=target,
+                metric=metric,
+                seed=seed,
+                manifest_hash="",
+                training_hash="",
+            )
             .on_conflict_do_nothing()
             .returning(EvaluationRules)
         ).one_or_none()
@@ -60,13 +72,17 @@ def freeze_rules(
             return rules, False
         path = manifest_path(evaluation_dir, data_hash)
         inserted.manifest_hash = write_manifest(path, table.num_rows, seed)
-        _check_labels(table.column(target), path, inserted)
+        manifest = load_manifest(path, inserted.manifest_hash)
+        _check_labels(table.column(target), manifest, inserted)
+        training = training_path(evaluation_dir, data_hash)
+        inserted.training_hash = write_training_rows(training, table, manifest)
     return inserted, True
 
 
-def _check_labels(labels: pa.ChunkedArray, path: Path, rules: EvaluationRules) -> None:
+def _check_labels(
+    labels: pa.ChunkedArray, manifest: pa.ChunkedArray, rules: EvaluationRules
+) -> None:
     """Make sure perfect predictions can be scored, so a later failure is the package's."""
-    manifest = load_manifest(path, rules.manifest_hash)
     for split in (Split.VALIDATION, Split.TEST):
         truth = labels.take(pa.array(rows_in(manifest, split)))
         try:
@@ -84,24 +100,33 @@ def score_run(
     *,
     run: Run,
     data: Path,
-    package: str,
+    package: str | None = None,
 ) -> Outcome:
-    """Score a run's model package on validation, once."""
+    """Score the model package a run produced on validation, once.
+
+    If ``package`` is given, it must be that package.
+    """
     if run.status != RunStatus.SUCCEEDED:
         raise ScoringError(f"only a run that succeeded can be scored; this one is {run.status}")
-    with Session(engine, expire_on_commit=False) as session:
-        existing = _find_score(session, run)
-        rules = session.get(EvaluationRules, run.data_hash)
-    if existing is not None:
-        return Outcome(_same_package(existing, package), created=False)
-    if rules is None:
-        raise ScoringError("freeze the evaluation rules for this data first: mlteam freeze")
     if hash_data(data) != run.data_hash:
         raise ScoringError("the data is not the version this run used")
-
+    with Session(engine, expire_on_commit=False) as session:
+        rules = require_rules(session, run.data_hash)
+        existing = _find_score(session, run)
     manifest = load_manifest(manifest_path(evaluation_dir, run.data_hash), rules.manifest_hash)
+    if run.package is None:
+        raise ScoringError("this run did not produce a model package")
+    if package is not None and package != run.package:
+        raise ScoringError("this run produced a different model package; only that one is scored")
+    if existing is not None:
+        return Outcome(existing, created=False)
+
     value = evaluator.score(
-        package, read_table(data), rows_in(manifest, Split.VALIDATION), rules.target, rules.metric
+        resolve_package(run.package),
+        read_table(data),
+        rows_in(manifest, Split.VALIDATION),
+        rules.target,
+        rules.metric,
     )
     with Session(engine, expire_on_commit=False) as session, session.begin():
         created = session.scalars(
@@ -109,7 +134,7 @@ def score_run(
             .values(
                 run_id=run.id,
                 split=Split.VALIDATION.value,
-                package=package,
+                package=run.package,
                 metric=rules.metric,
                 value=value,
             )
@@ -120,16 +145,10 @@ def score_run(
             return Outcome(created, created=True)
         existing = _find_score(session, run)
         assert existing is not None
-        return Outcome(_same_package(existing, package), created=False)
+        return Outcome(existing, created=False)
 
 
 def _find_score(session: Session, run: Run) -> Score | None:
     return session.scalars(
         select(Score).where(Score.run_id == run.id, Score.split == Split.VALIDATION.value)
     ).one_or_none()
-
-
-def _same_package(score: Score, package: str) -> Score:
-    if score.package != package:
-        raise ScoringError("this run already has a validation score from a different model package")
-    return score

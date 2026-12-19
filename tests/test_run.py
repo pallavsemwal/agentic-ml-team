@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -15,12 +16,16 @@ from sqlalchemy import Engine, text
 from typer.testing import CliRunner, Result
 
 from agentic_ml_team.cli import app
+from agentic_ml_team.run_key import dataset_name, hash_data
+
+Freeze = Callable[[Path, str], None]
 
 
 @pytest.fixture
-def data(tmp_path: Path) -> Path:
+def data(tmp_path: Path, freeze: Freeze) -> Path:
     path = tmp_path / "Titanic Train.csv"
-    path.write_bytes(b"age,survived\n22,0\n38,1\n")
+    path.write_bytes(b"age,survived\n" + b"22,0\n38,1\n" * 5)
+    freeze(path, "survived")
     return path
 
 
@@ -98,7 +103,7 @@ def test_racing_commands_create_one_run(db: Engine, runs_root: Path, data: Path)
 
 
 def test_key_follows_content_not_location(
-    db: Engine, runs_root: Path, data: Path, tmp_path: Path
+    db: Engine, runs_root: Path, data: Path, tmp_path: Path, freeze: Freeze
 ) -> None:
     mlteam_run(data)
     copy = tmp_path / "elsewhere" / data.name
@@ -107,6 +112,7 @@ def test_key_follows_content_not_location(
     assert "already exists" in mlteam_run(copy).output
 
     data.write_bytes(data.read_bytes() + b"26,1\n")
+    freeze(data, "survived")
     assert "Created run" in mlteam_run(data).output
     assert len({row["run_key"] for row in rows(db)}) == 2
 
@@ -117,9 +123,16 @@ def test_folder_of_tables_is_one_dataset(db: Engine, runs_root: Path, tmp_path: 
     assert mlteam_run(folder).exit_code == 1
 
     (folder / "a.csv").write_text("x\n1\n")
-    assert "home-credit@" in mlteam_run(folder).output
+    assert dataset_name(folder) == "home-credit"
+    before = hash_data(folder)
     (folder / "a.csv").rename(folder / "b.csv")
-    assert "Created run" in mlteam_run(folder).output
+    assert hash_data(folder) != before
+
+    # Folders cannot be frozen yet, so they cannot be run either.
+    refused = mlteam_run(folder)
+    assert refused.exit_code == 1
+    assert "folders of tables are not supported yet" in " ".join(refused.output.split())
+    assert rows(db) == []
 
 
 def test_retry_keeps_the_key_and_counts_the_attempt(
