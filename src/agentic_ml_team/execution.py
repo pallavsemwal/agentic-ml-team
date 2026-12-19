@@ -97,6 +97,7 @@ class Executor:
                 return
             # Even without a recorded job ID, an interrupted submit may have started the job.
             self._worker.cancel(_job_ref(run))
+            charge_compute(session, run, self._compute_cost(self._worker.status(_job_ref(run))))
             self._save_logs(run)
             run.status = RunStatus.CANCELLED
             run.status_reason = "cancelled by the user"

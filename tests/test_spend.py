@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import Engine, text
 from typer.testing import CliRunner, Result
 
-from agentic_ml_team import execution
+from agentic_ml_team import execution, worker
 from agentic_ml_team.cli import app
 from agentic_ml_team.spend import record_llm_cost
 
@@ -185,3 +185,28 @@ def test_cost_adds_up_over_attempts(
     with db.connect() as connection:
         total = connection.execute(text("SELECT sum(usd), count(*) FROM costs")).one()
     assert tuple(total) == (run["cost_usd"], 2)
+
+
+@pytest.mark.usefixtures("dollar_a_second", "endless")
+def test_cancel_after_an_interrupted_submit_charges_the_job(
+    db: Engine, runs_root: Path, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docker = worker.docker
+
+    def interrupted_docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        result = docker(*args, check=check)
+        if args[0] == "start":
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "docker", interrupted_docker)
+        assert mlteam_run(data).exit_code == 130
+    assert rows(db)[0]["status"] == "created"
+    time.sleep(2)
+
+    cancelled = CliRunner().invoke(app, ["cancel", rows(db)[0]["run_key"]])
+
+    assert cancelled.exit_code == 0, cancelled.output
+    assert rows(db)[0]["status"] == "cancelled"
+    assert 2 <= rows(db)[0]["cost_usd"] < 30
