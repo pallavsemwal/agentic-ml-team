@@ -16,7 +16,7 @@ def create_workspace(directory: Path, *, run_key: str, manifest: dict[str, Any])
     (directory / "run.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n"
     )
-    (directory / ".gitignore").write_text("/logs/\n", encoding="utf-8", newline="\n")
+    (directory / ".gitignore").write_text("/logs/\n/outputs/\n", encoding="utf-8", newline="\n")
     _git(directory, "init", "--quiet", "--initial-branch=main")
     _git(directory, "add", "run.json", ".gitignore")
     _git(directory, "commit", "--quiet", "--no-verify", "--message", f"Start run {run_key}")

@@ -35,13 +35,16 @@ class Job:
 
     ``name`` identifies the job: submitting the same name twice runs it once.
     ``data`` is a local file or folder that the backend makes available, read-only, under
-    ``/data``. It is only used while submitting and is never part of recorded run state.
+    ``/data``. ``output`` is a local folder that receives what the job writes to ``/output``; it
+    is complete once ``status`` reports that the job has ended. Both paths are only used while
+    submitting and are never part of recorded run state.
     """
 
     name: str
     image: str
     command: tuple[str, ...]
     data: Path
+    output: Path
     limits: Limits
 
 
@@ -85,6 +88,7 @@ class DockerWorker:
         if container is None:
             if _docker("image", "inspect", job.image, check=False).returncode != 0:
                 _docker("pull", "--quiet", job.image)
+            _prepare_output(job.output)
             _docker("create", *_create_args(job))
         if container is None or container["State"]["Status"] == "created":
             _docker("start", job.name)
@@ -135,7 +139,8 @@ def _create_args(job: Job) -> list[str]:
     return [
         f"--name={job.name}",
         "--network=none",
-        _mount(f"source={job.data}", f"target={target}"),
+        _mount(f"source={job.data}", f"target={target}", "readonly"),
+        _mount(f"source={job.output}", "target=/output"),
         f"--user={_user()}",
         "--read-only",
         "--tmpfs=/tmp",
@@ -160,10 +165,16 @@ def _create_args(job: Job) -> list[str]:
     ]
 
 
+def _prepare_output(output: Path) -> None:
+    output.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32" and os.getuid() == 0:
+        output.chmod(0o777)  # The job does not run as root; see _user.
+
+
 def _mount(*fields: str) -> str:
     # Docker parses --mount as a CSV row, so paths containing commas need quoting.
     row = io.StringIO()
-    csv.writer(row, lineterminator="").writerow(["type=bind", *fields, "readonly"])
+    csv.writer(row, lineterminator="").writerow(["type=bind", *fields])
     return f"--mount={row.getvalue()}"
 
 

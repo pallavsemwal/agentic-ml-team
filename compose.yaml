@@ -18,5 +18,31 @@ services:
       timeout: 3s
       retries: 30
 
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.18.2 # keep in step with mlflow in uv.lock
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --backend-store-uri=sqlite:////mlflow/mlflow.db
+      - --artifacts-destination=/mlflow/artifacts
+    environment:
+      MLFLOW_DISABLE_TELEMETRY: "true"
+    ports:
+      - "127.0.0.1:${MLFLOW_PORT:?add MLFLOW_PORT to .env, as in .env.example}:5000"
+    volumes:
+      - mlflow:/mlflow
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health')
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
 volumes:
   postgres:
+  mlflow:
