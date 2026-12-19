@@ -90,6 +90,23 @@ def test_run_sees_only_the_training_rows(
     assert table.num_rows == 30
 
 
+def test_training_rows_do_not_list_categories_of_other_rows(
+    db: Engine, runs_root: Path, tmp_path: Path, freeze: Freeze, step: Callable[[str], None]
+) -> None:
+    data = tmp_path / "cities.parquet"
+    cities = pa.array([f"city-{i}" for i in range(50)]).dictionary_encode()
+    pq.write_table(pa.table({"city": cities, "survived": np.arange(50) % 2}), data)
+    freeze(data, "survived")
+    step("import shutil; shutil.copytree('/data', '/output/seen')")
+
+    assert mlteam_run(data).exit_code == 0
+    [seen] = runs_root.rglob("seen/*")
+    column = pq.read_table(seen).column("city").combine_chunks()
+    listed = column.dictionary if pa.types.is_dictionary(column.type) else column
+    assert len(column) == 30
+    assert set(listed.to_pylist()) == set(column.to_pylist())
+
+
 def test_data_must_be_frozen_before_a_run(db: Engine, runs_root: Path, data: Path) -> None:
     result = mlteam_run(data)
 

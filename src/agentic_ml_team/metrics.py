@@ -35,7 +35,10 @@ class Metric:
             raise MetricError("this metric needs a numeric target")
         if self.binary and set(np.unique(truth)) != {0.0, 1.0}:
             raise MetricError("this metric needs a target with both 0 and 1, and nothing else")
-        value = float(self.compute(truth, predicted))
+        try:
+            value = float(self.compute(truth, predicted))
+        except ValueError as error:  # For example, fractions given to a metric for classes.
+            raise MetricError(str(error)) from error
         if not math.isfinite(value):
             raise MetricError("the score is not a finite number")
         return value

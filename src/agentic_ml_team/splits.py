@@ -28,7 +28,7 @@ _MIN_ROWS = 10
 def read_table(data: Path) -> pa.Table:
     """Read a dataset made of one CSV or Parquet file."""
     if data.suffix.lower() == ".parquet":
-        return pq.read_table(data)
+        return _without_hidden_values(pq.read_table(data))
     if data.suffix.lower() == ".csv":
         try:
             return pa.Table.from_pandas(
@@ -37,6 +37,18 @@ def read_table(data: Path) -> pa.Table:
         except (pa.ArrowInvalid, pa.ArrowTypeError) as error:
             raise SplitError(f"a column of {data.name} mixes types: {error}") from error
     raise SplitError("only a single .csv or .parquet file can be evaluated so far")
+
+
+def _without_hidden_values(table: pa.Table) -> pa.Table:
+    """Drop what would still describe the whole dataset after selecting some of its rows.
+
+    A categorical column lists every category, even those only other rows have.
+    """
+    fields = [
+        pa.field(f.name, f.type.value_type if pa.types.is_dictionary(f.type) else f.type)
+        for f in table.schema
+    ]
+    return table.cast(pa.schema(fields))
 
 
 def write_manifest(path: Path, rows: int, seed: int) -> str:
