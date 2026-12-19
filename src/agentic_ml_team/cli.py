@@ -16,6 +16,7 @@ from agentic_ml_team import __version__
 from agentic_ml_team.config import Settings, load_settings
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.execution import Executor
+from agentic_ml_team.frozen import training_rows
 from agentic_ml_team.packages import build_package, resolve_package
 from agentic_ml_team.run_key import BASELINE_HYPOTHESIS, Rung, RunKey, dataset_name, hash_data
 from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_run
@@ -100,9 +101,10 @@ def run(
 
         if record.status in ACTIVE:
             executor = _executor(settings, engine)
+            training = training_rows(engine, settings.evaluation_dir.resolve(), record.data_hash)
             typer.echo("Running...")
             try:
-                executor.submit(record.id, data, _limits(settings))
+                executor.submit(record.id, training, _limits(settings))
                 record = executor.wait(record.id)
             except KeyboardInterrupt:
                 typer.echo(f"Stopped waiting. To stop the run: mlteam cancel {record.id}")
@@ -147,7 +149,7 @@ def package(
     folder: Annotated[Path, typer.Argument(exists=True, file_okay=False, resolve_path=True)],
     tag: Annotated[str, typer.Option(help="Name for the image.")],
 ) -> None:
-    """Build a model package from a folder with predict.py and requirements.txt."""
+    """Try out building a model package from a folder. Only a run's own package is scored."""
     with _explain_errors():
         image = build_package(folder, tag)
     typer.echo(f"Built model package {tag} ({image})")
@@ -189,9 +191,11 @@ def cancel(run: RunName) -> None:
 def evaluate(
     run: RunName,
     data: DataFile,
-    package: Annotated[str, typer.Option(help="Image of the run's model package.")],
+    package: Annotated[
+        str | None, typer.Option(help="Check that the run produced this image.")
+    ] = None,
 ) -> None:
-    """Score a run's model package on the validation split."""
+    """Score the model package a run produced on the validation split."""
     with _explain_errors():
         # Imported late because the numeric libraries are slow to load.
         from agentic_ml_team.evaluator import Evaluator
@@ -208,7 +212,7 @@ def evaluate(
             Evaluator(DockerWorker(), folder / "work", _limits(settings)),
             run=record,
             data=data,
-            package=resolve_package(package),
+            package=None if package is None else resolve_package(package),
         )
     score = outcome.score
     if not outcome.created:

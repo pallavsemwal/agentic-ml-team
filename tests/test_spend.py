@@ -21,9 +21,10 @@ SLEEP = ("python", "-c", "import time; time.sleep(300)")
 
 
 @pytest.fixture
-def data(tmp_path: Path) -> Path:
+def data(tmp_path: Path, freeze: Callable[[Path, str], None]) -> Path:
     path = tmp_path / "titanic.csv"
-    path.write_bytes(b"x\n1\n")
+    path.write_bytes(b"x\n" + b"1\n" * 10)
+    freeze(path, "x")
     return path
 
 

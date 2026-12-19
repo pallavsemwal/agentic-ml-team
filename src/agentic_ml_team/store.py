@@ -67,6 +67,8 @@ class Run(Base):
     status: Mapped[str] = mapped_column(Text, server_default=RunStatus.CREATED.value)
     status_reason: Mapped[str | None] = mapped_column(Text)
     job_id: Mapped[str | None] = mapped_column(Text)
+    # Image ID of the model package the run produced.
+    package: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -80,6 +82,7 @@ class EvaluationRules(Base):
     metric: Mapped[str] = mapped_column(Text)
     seed: Mapped[int]
     manifest_hash: Mapped[str] = mapped_column(Text)
+    training_hash: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,10 +19,17 @@ from agentic_ml_team.cli import app
 
 
 @pytest.fixture
-def data(tmp_path: Path) -> Path:
+def data(tmp_path: Path, freeze: Callable[[Path, str], None]) -> Path:
     path = tmp_path / "titanic.csv"
-    path.write_bytes(b"x\n1\n")
+    path.write_bytes(b"x\n" + b"1\n" * 10)
+    freeze(path, "x")
     return path
+
+
+def expected_metrics(data: Path) -> dict[str, float]:
+    """What the placeholder step reports: it sees one file, the training rows."""
+    [training] = (data.parent / "evaluation").rglob("train.parquet")
+    return {"data_files": 1, "data_bytes": training.stat().st_size}
 
 
 def mlteam(*args: str) -> Result:
@@ -58,7 +66,7 @@ def test_metrics_and_artifacts_are_found_by_run_id(
     assert result.exit_code == 0, result.output
     assert "Warning" not in result.output
     [tracked] = find(mlflow, db)
-    assert tracked.data.metrics == {"data_files": 1, "data_bytes": 4}
+    assert tracked.data.metrics == expected_metrics(data)
     assert tracked.data.params["run_key"] == row(db)["run_key"]
     assert tracked.data.params["seed"] == "42"
     assert artifacts(mlflow, tracked) == ["data_files.txt"]
@@ -131,7 +139,7 @@ def test_each_attempt_is_tracked_even_when_it_fails(
     tracked = {run.data.tags["mlteam.attempt"]: run for run in find(mlflow, db)}
     assert tracked["1"].data.metrics == {"loss": 0.5}
     assert tracked["1"].info.status == "FAILED"
-    assert tracked["2"].data.metrics == {"data_files": 1, "data_bytes": 4}
+    assert tracked["2"].data.metrics == expected_metrics(data)
 
 
 def test_links_in_the_output_are_not_followed(

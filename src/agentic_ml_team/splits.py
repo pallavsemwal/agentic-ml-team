@@ -1,6 +1,5 @@
 """Split manifests: which rows are for training, validation and testing."""
 
-import hashlib
 from enum import StrEnum
 from pathlib import Path
 
@@ -10,6 +9,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from agentic_ml_team.errors import MlteamError
+from agentic_ml_team.run_key import hash_file
 
 
 class SplitError(MlteamError):
@@ -51,14 +51,14 @@ def write_manifest(path: Path, rows: int, seed: int) -> str:
 
     path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.table({"split": pa.array(splits, pa.string())}), path)
-    return hash_manifest(path)
+    return hash_file(path)
 
 
 def load_manifest(path: Path, expected_hash: str) -> pa.ChunkedArray:
     """Return the split of each row, in the data's row order."""
     if not path.is_file():
         raise SplitError(f"the split manifest is missing: {path}")
-    if hash_manifest(path) != expected_hash:
+    if hash_file(path) != expected_hash:
         raise SplitError("the split manifest has changed since it was frozen")
     return pq.read_table(path).column("split")
 
@@ -67,6 +67,7 @@ def rows_in(manifest: pa.ChunkedArray, split: Split) -> np.ndarray:
     return np.flatnonzero(np.array(manifest.to_pylist(), dtype=object) == split.value)
 
 
-def hash_manifest(path: Path) -> str:
-    with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
+def write_training_rows(path: Path, table: pa.Table, manifest: pa.ChunkedArray) -> str:
+    """Write the training rows, in the data's order, and return the file's hash."""
+    pq.write_table(table.take(pa.array(rows_in(manifest, Split.TRAIN))), path)
+    return hash_file(path)

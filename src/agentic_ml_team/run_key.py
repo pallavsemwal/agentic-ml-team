@@ -40,16 +40,16 @@ def dataset_name(data: Path) -> str:
 def hash_data(data: Path) -> str:
     """Hash a data file, or every file in a folder together with its relative path."""
     if data.is_file():
-        return _hash_file(data)
+        return hash_file(data)
     files = {p.relative_to(data).as_posix(): p for p in data.rglob("*") if p.is_file()}
     if not files:
         raise ValueError(f"no files in {data}")
     digest = hashlib.sha256()
     for name in sorted(files):
-        digest.update(f"{_hash_file(files[name])} {name}\0".encode())
+        digest.update(f"{hash_file(files[name])} {name}\0".encode())
     return digest.hexdigest()
 
 
-def _hash_file(path: Path) -> str:
+def hash_file(path: Path) -> str:
     with path.open("rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()

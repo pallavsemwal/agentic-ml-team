@@ -15,6 +15,7 @@ from uuid import UUID
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from agentic_ml_team.packages import PackageError, build_package
 from agentic_ml_team.spend import Caps, cap_reached, charge_compute, check_caps, remaining
 from agentic_ml_team.store import ACTIVE, Run, RunStatus, lock_run
 from agentic_ml_team.tracking import Tracker, TrackingError
@@ -62,7 +63,10 @@ class Executor:
         self._warn = warn
 
     def submit(self, run_id: UUID, data: Path, limits: Limits) -> Run:
-        """Start the run's job, unless that already happened."""
+        """Start the run's job, unless that already happened.
+
+        ``data`` must hold the frozen training rows only; see ``frozen.training_rows``.
+        """
 
         def change(session: Session, run: Run) -> None:
             if run.status != RunStatus.CREATED:
@@ -125,8 +129,21 @@ class Executor:
         self._save_logs(run)
         if job.state is JobState.SUCCEEDED:
             run.status, run.status_reason = RunStatus.SUCCEEDED, None
+            self._record_package(run)
         else:
             run.status, run.status_reason = RunStatus.FAILED, cap or job.reason
+
+    def _record_package(self, run: Run) -> None:
+        """Build the package the run left in its output, if any, and tie it to the run."""
+        folder = self._output(run) / "package"
+        if not folder.exists(follow_symlinks=False):
+            return
+        try:
+            run.package = build_package(folder, f"mlteam-package:{run.id}-{run.attempt}")
+        except PackageError as error:
+            run.status, run.status_reason = RunStatus.FAILED, error.summary
+            with self._log_path(run).open("a", encoding="utf-8", newline="\n") as log:
+                log.write(f"\n{error}\n")
 
     def _compute_cost(self, job: JobStatus) -> Decimal:
         hours = Decimal(job.runtime_s) / 3600
