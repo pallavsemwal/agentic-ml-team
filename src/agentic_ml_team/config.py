@@ -5,8 +5,10 @@ from pathlib import Path
 from pydantic import Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from agentic_ml_team.errors import MlteamError
 
-class ConfigError(Exception):
+
+class ConfigError(MlteamError):
     """Settings are missing or invalid."""
 
 
@@ -23,6 +25,9 @@ class Settings(BaseSettings):
     database_url: SecretStr
     runs_dir: Path = Path("runs")
     mlflow_url: str
+
+    # Split manifests and scoring files. Never made available to agents.
+    evaluation_dir: Path = Path("evaluation")
 
     # Limits for each job a worker runs.
     worker_memory_mb: int = Field(default=2048, ge=16)

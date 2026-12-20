@@ -20,6 +20,7 @@ dist/
 # Local data and experiment output
 /data/
 /runs/
+/evaluation/
 /mlruns/
 /mlartifacts/
 mlflow.db

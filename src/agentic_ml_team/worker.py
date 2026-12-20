@@ -17,8 +17,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
+from agentic_ml_team.errors import MlteamError
 
-class WorkerError(Exception):
+
+class WorkerError(MlteamError):
     """The backend could not be reached or refused a request."""
 
 
@@ -86,12 +88,12 @@ class DockerWorker:
     def submit(self, job: Job) -> str:
         container = self._inspect(job.name)
         if container is None:
-            if _docker("image", "inspect", job.image, check=False).returncode != 0:
-                _docker("pull", "--quiet", job.image)
+            if docker("image", "inspect", job.image, check=False).returncode != 0:
+                docker("pull", "--quiet", job.image)
             _prepare_output(job.output)
-            _docker("create", *_create_args(job))
+            docker("create", *_create_args(job))
         if container is None or container["State"]["Status"] == "created":
-            _docker("start", job.name)
+            docker("start", job.name)
         return job.name
 
     def status(self, job_id: str) -> JobStatus:
@@ -108,23 +110,23 @@ class DockerWorker:
     def logs(self, job_id: str) -> str | None:
         if self._inspect(job_id) is None:
             return None
-        return _docker("logs", job_id).stdout
+        return docker("logs", job_id).stdout
 
     def cancel(self, job_id: str) -> None:
         # Fails if the container is missing, not started or already stopped, which is fine.
-        _docker("kill", job_id, check=False)
+        docker("kill", job_id, check=False)
         container = self._inspect(job_id)
         if container and container["State"]["Status"] not in ("created", "exited", "dead"):
             raise WorkerError(f"could not stop job {job_id}")
 
     def remove(self, job_id: str) -> None:
-        result = _docker("rm", "--force", job_id, check=False)
+        result = docker("rm", "--force", job_id, check=False)
         # Some Docker versions report a missing container as an error, even with --force.
         if result.returncode != 0 and "no such container" not in result.stdout.lower():
             raise WorkerError(_message(result.stdout))
 
     def _inspect(self, name: str) -> dict[str, Any] | None:
-        result = _docker("container", "inspect", name, check=False)
+        result = docker("container", "inspect", name, check=False)
         if result.returncode == 0:
             container: dict[str, Any] = json.loads(result.stdout)[0]
             return container
@@ -201,7 +203,7 @@ def _failure_reason(container: dict[str, Any]) -> str:
     return f"exited with code {state['ExitCode']}"
 
 
-def _docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+def docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
             ["docker", *args],

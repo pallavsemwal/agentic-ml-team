@@ -19,12 +19,17 @@ uv run alembic upgrade head     # create or update the tables
 ## Usage
 
 ```sh
+uv run mlteam freeze --data train.csv --target survived --metric accuracy
 uv run mlteam run --data train.csv --brief "Predict survival" --budget 5
 ```
 
-This records a run in Postgres, creates its directory (a Git repo with a branch for the run),
+`freeze` fixes the target, metric and split for that version of the data, once. A run is
+refused until its data is frozen, and then gets only the training rows. The data must be one
+`.csv` or `.parquet` file; folders of tables are not supported yet.
+
+`run` records a run in Postgres, creates its directory (a Git repo with a branch for the run),
 then runs a placeholder step in a Docker container and waits for it. The container has no
-network and sees the data read-only.
+network and sees the training rows read-only.
 
 Repeating the command with the same data and seed reports the existing run, or goes back to
 waiting for it. `--retry` starts the next attempt of a failed or cancelled one. From another
@@ -45,11 +50,31 @@ Git; never commit credentials.
 | `MLTEAM_MLFLOW_URL` | MLflow tracking server. Required |
 | `MLTEAM_RUNS_DIR` | Where run directories go. Default: `runs/` in the current folder |
 | `MLTEAM_WORKER_*` | Memory, CPU and time limits for each job. See `.env.example` |
+| `MLTEAM_EVALUATION_DIR` | Split manifests and training rows. Default: `evaluation/` in the current folder |
 | `POSTGRES_*`, `MLFLOW_PORT` | Settings for the local containers |
 
 When a run ends, its metrics and artifacts are copied to MLflow, at http://127.0.0.1:5001 by
 default, tagged `mlteam.run_id`. If MLflow is down, the run is still recorded, and
 `uv run mlteam publish <run>` copies the results later.
+
+### Scoring a model package
+
+A model package is a Docker image that the evaluator runs itself, without network access. A run
+produces one by writing a folder to `/output/package` with `predict.py` and a `requirements.txt`
+with pinned versions. When the job succeeds, `mlteam` builds the folder and records the image ID,
+and only that image can be scored for the run:
+
+```sh
+uv run mlteam evaluate <run> --data train.csv
+```
+
+The placeholder step does not produce a package yet. `uv run mlteam package <folder> --tag <name>`
+checks that a folder builds.
+
+`predict.py` is
+called with `--input <parquet> --output <parquet>`. The input holds the features and a
+`mlteam_row_id` column, but not the target. The output must hold two columns,
+`mlteam_row_id` and `prediction`, with one row for each input row.
 
 ## Development
 
@@ -71,7 +96,8 @@ uv run mypy                     # type-check
 | `src/agentic_ml_team/execution.py` | Submitting, following and cancelling a run's job |
 | `src/agentic_ml_team/worker.py` | Worker interface and the Docker backend |
 | `src/agentic_ml_team/tracking.py` | Copying results to MLflow |
-| `src/agentic_ml_team/evaluator.py` | Model package scoring |
+| `src/agentic_ml_team/evaluator.py` | Running and scoring model packages |
+| `src/agentic_ml_team/scoring.py` | Frozen evaluation rules and recorded scores |
 | `src/agentic_ml_team/store.py` | Postgres persistence |
 | `migrations/` | Database migrations (Alembic) |
 | `docs/` | Design doc, glossary and ADRs |
