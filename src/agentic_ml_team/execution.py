@@ -52,6 +52,7 @@ class Executor:
         runs_dir: Path,
         caps: Caps,
         usd_per_hour: Decimal,
+        build_limits: Limits,
         warn: Callable[[str], None],
     ) -> None:
         self._engine = engine
@@ -60,6 +61,7 @@ class Executor:
         self._runs_dir = runs_dir
         self._caps = caps
         self._usd_per_hour = usd_per_hour
+        self._build_limits = build_limits
         self._warn = warn
 
     def submit(self, run_id: UUID, data: Path, limits: Limits) -> Run:
@@ -140,7 +142,8 @@ class Executor:
         if not folder.exists(follow_symlinks=False):
             return
         try:
-            run.package = build_package(folder, f"mlteam-package:{run.id}-{run.attempt}")
+            tag = f"mlteam-package:{run.id}-{run.attempt}"
+            run.package = build_package(folder, tag, self._build_limits)
         except PackageError as error:
             run.status, run.status_reason = RunStatus.FAILED, error.summary
             with self._log_path(run).open("a", encoding="utf-8", newline="\n") as log:

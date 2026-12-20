@@ -10,7 +10,6 @@
 """
 
 import tempfile
-import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,7 +21,7 @@ import pyarrow.parquet as pq
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.metrics import METRICS, MetricError
 from agentic_ml_team.untrusted import is_plain_file
-from agentic_ml_team.worker import Job, JobState, Limits, Worker
+from agentic_ml_team.worker import Job, JobState, Limits, Worker, run_job
 
 ROW_ID = "mlteam_row_id"
 PREDICTION = "prediction"
@@ -69,15 +68,11 @@ class Evaluator:
         paths = {"--input": "/data/input.parquet", "--output": "/output/predictions.parquet"}
         command = ("predict", *(part for option in paths.items() for part in option))
         name = f"mlteam-evaluation-{uuid4()}"
-        try:
-            self._worker.submit(Job(name, package, command, source, output, self._limits))
-            while (status := self._worker.status(name)).state is JobState.RUNNING:
-                time.sleep(0.2)
-            if status.state is JobState.FAILED:
-                logs = (self._worker.logs(name) or "").strip()[-2000:]
-                raise EvaluationError(f"the model package {status.reason}\n{logs}".strip())
-        finally:
-            self._worker.remove(name)
+        job = Job(name, package, command, source, output, self._limits)
+        status, logs = run_job(self._worker, job)
+        if status.state is JobState.FAILED:
+            details = logs.strip()[-2000:]
+            raise EvaluationError(f"the model package {status.reason}\n{details}".strip())
 
 
 def read_predictions(path: Path, rows: int) -> pa.ChunkedArray:
