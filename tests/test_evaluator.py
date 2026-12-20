@@ -115,6 +115,28 @@ else:
     assert score(build(probe)) == 0.9
 
 
+def test_row_order_gives_nothing_away(tmp_path: Path, build: Build) -> None:
+    # Sorted by target, so a package that can undo the shuffle knows every label.
+    labels = [0] * 25 + [1] * 25
+    table = pa.table({"x": np.arange(50), "survived": labels})
+    evaluator = Evaluator(DockerWorker(), tmp_path / "work", Limits(512, 1, 60))
+
+    def score(change: str) -> float:
+        return evaluator.score(build(change), table, np.arange(50), "survived", "accuracy")
+
+    # The seed the evaluator used to shuffle with. Guessing at random scores this high less
+    # than once in a million runs.
+    known = [labels[i] for i in np.random.default_rng(0).permutation(50)]
+    assert score(f"predictions = {known}") < 0.86
+
+    orders = set()
+    for _ in range(2):
+        with pytest.raises(EvaluationError) as error:
+            score("raise SystemExit(str(table.column('x').to_pylist()))")
+        orders.add(str(error.value))
+    assert len(orders) == 2
+
+
 def mlteam(*args: str) -> Result:
     return CliRunner().invoke(app, args)
 

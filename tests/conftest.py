@@ -53,7 +53,7 @@ def db(migrated_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
     monkeypatch.setenv("MLTEAM_MLFLOW_URL", "http://127.0.0.1:1")
     engine = connect(migrated_url)
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE runs, scores, evaluation_rules, costs"))
+        connection.execute(text("TRUNCATE runs, scores, evaluation_rules, costs, decisions"))
     yield engine
     with engine.connect() as connection:
         built = connection.execute(text("SELECT id, attempt FROM runs WHERE package IS NOT NULL"))

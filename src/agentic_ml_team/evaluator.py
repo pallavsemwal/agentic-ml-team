@@ -6,7 +6,7 @@
   must hold exactly ``mlteam_row_id`` and ``prediction``, with one row per input row in any
   order.
 - The evaluator sandbox has no network access.
-- Every run is scored on validation; the sealed test set is scored once.
+- Every run is scored on validation; the sealed test set is scored once, after approval.
 """
 
 import tempfile
@@ -42,8 +42,10 @@ class Evaluator:
         self, package: str, table: pa.Table, rows: np.ndarray, target: str, metric: str
     ) -> float:
         """Run the package on the given rows and score its predictions."""
-        # A fixed shuffle, so neither row IDs nor row order reveal where a row came from.
-        held_out = table.take(pa.array(np.random.default_rng(0).permutation(rows)))
+        # A new, unpredictable shuffle each time. If the order could be worked out, a package
+        # could read labels from it when the data is sorted by target.
+        shuffle = np.random.default_rng().permutation(len(rows))
+        held_out = table.take(pa.array(rows[shuffle]))
         features = held_out.drop_columns([target])
         features = features.append_column(ROW_ID, pa.array(range(features.num_rows), pa.int64()))
 
@@ -55,8 +57,11 @@ class Evaluator:
             pq.write_table(features, source)
             self._run(package, source, output)
             predictions = read_predictions(output / "predictions.parquet", features.num_rows)
+        # Score in the data's order, so that the shuffle cannot change how the score is rounded.
+        unshuffle = pa.array(np.argsort(shuffle))
+        labels = held_out.column(target).take(unshuffle)
         try:
-            return METRICS[metric].score(held_out.column(target), predictions)
+            return METRICS[metric].score(labels, predictions.take(unshuffle))
         except MetricError as error:
             raise EvaluationError(f"the predictions cannot be scored: {error}") from error
 

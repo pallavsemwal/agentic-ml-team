@@ -50,7 +50,7 @@ Git; never commit credentials.
 | `MLTEAM_MLFLOW_URL` | MLflow tracking server. Required |
 | `MLTEAM_RUNS_DIR` | Where run directories go. Default: `runs/` in the current folder |
 | `MLTEAM_WORKER_*` | Memory, CPU and time limits for each job. See `.env.example` |
-| `MLTEAM_EVALUATION_DIR` | Split manifests and training rows. Default: `evaluation/` in the current folder |
+| `MLTEAM_EVALUATION_DIR` | Split manifests, training rows and sealed test sets, including labels. Keep it private. Default: `evaluation/` in the current folder |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
 | `MLTEAM_DOCKER_USD_PER_HOUR` | Price of local compute. Default: 0 |
 | `POSTGRES_*`, `MLFLOW_PORT` | Settings for the local containers |
@@ -83,6 +83,21 @@ called with `--input <parquet> --output <parquet>`. The input holds the features
 `mlteam_row_id` column, but not the target. The output must hold two columns,
 `mlteam_row_id` and `prediction`, with one row for each input row.
 
+### The sealed test set
+
+`freeze` sets the test rows and their labels aside. No run or model package is given the labels.
+The test set is scored once for each version of the data, whichever run is chosen, and only after
+you approve:
+
+```sh
+uv run mlteam final-test <run>  # refused, and asks for your approval
+uv run mlteam approve <run>     # or: uv run mlteam reject <run>
+uv run mlteam final-test <run>  # scores the test set, for the first and last time
+```
+
+`mlteam status` shows a waiting request. Postgres records who decided, what and when. If the
+package fails before giving a score, the approval still stands and the test set stays sealed.
+
 ## Development
 
 ```sh
@@ -106,6 +121,7 @@ uv run mypy                     # type-check
 | `src/agentic_ml_team/spend.py` | Costs and spend caps |
 | `src/agentic_ml_team/evaluator.py` | Running and scoring model packages |
 | `src/agentic_ml_team/scoring.py` | Frozen evaluation rules and recorded scores |
+| `src/agentic_ml_team/approvals.py` | Approval requests and the user's decisions |
 | `src/agentic_ml_team/store.py` | Postgres persistence |
 | `migrations/` | Database migrations (Alembic) |
 | `docs/` | Design doc, glossary and ADRs |

@@ -3,14 +3,23 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
 from sqlalchemy import Engine, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from agentic_ml_team.approvals import Gate, require_approval
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import ROW_ID, Evaluator
-from agentic_ml_team.frozen import manifest_path, require_rules, training_path
+from agentic_ml_team.frozen import (
+    manifest_path,
+    require_rules,
+    sealed_test_set,
+    test_set_path,
+    training_path,
+)
 from agentic_ml_team.metrics import METRICS, MetricError
 from agentic_ml_team.packages import resolve_package
 from agentic_ml_team.run_key import hash_data
@@ -20,7 +29,7 @@ from agentic_ml_team.splits import (
     read_table,
     rows_in,
     write_manifest,
-    write_training_rows,
+    write_rows,
 )
 from agentic_ml_team.store import EvaluationRules, Run, RunStatus, Score
 
@@ -69,13 +78,22 @@ def freeze_rules(
                     "this data is already frozen with other rules: "
                     f"target {rules.target}, metric {rules.metric}, seed {rules.seed}"
                 )
+            if rules.test_hash is None:  # Frozen before test sets were sealed.
+                session.refresh(rules, with_for_update=True)
+                manifest = load_manifest(
+                    manifest_path(evaluation_dir, data_hash), rules.manifest_hash
+                )
+                sealed = test_set_path(evaluation_dir, data_hash)
+                rules.test_hash = write_rows(sealed, table, manifest, Split.TEST)
             return rules, False
         path = manifest_path(evaluation_dir, data_hash)
         inserted.manifest_hash = write_manifest(path, table.num_rows, seed)
         manifest = load_manifest(path, inserted.manifest_hash)
         _check_labels(table.column(target), manifest, inserted)
         training = training_path(evaluation_dir, data_hash)
-        inserted.training_hash = write_training_rows(training, table, manifest)
+        inserted.training_hash = write_rows(training, table, manifest, Split.TRAIN)
+        sealed = test_set_path(evaluation_dir, data_hash)
+        inserted.test_hash = write_rows(sealed, table, manifest, Split.TEST)
     return inserted, True
 
 
@@ -106,23 +124,21 @@ def score_run(
 
     If ``package`` is given, it must be that package.
     """
-    if run.status != RunStatus.SUCCEEDED:
-        raise ScoringError(f"only a run that succeeded can be scored; this one is {run.status}")
+    _check_succeeded(run)
     if hash_data(data) != run.data_hash:
         raise ScoringError("the data is not the version this run used")
     with Session(engine, expire_on_commit=False) as session:
         rules = require_rules(session, run.data_hash)
         existing = _find_score(session, run)
     manifest = load_manifest(manifest_path(evaluation_dir, run.data_hash), rules.manifest_hash)
-    if run.package is None:
-        raise ScoringError("this run did not produce a model package")
-    if package is not None and package != run.package:
+    own_package = _package_of(run)
+    if package is not None and package != own_package:
         raise ScoringError("this run produced a different model package; only that one is scored")
     if existing is not None:
         return Outcome(existing, created=False)
 
     value = evaluator.score(
-        resolve_package(run.package),
+        resolve_package(own_package),
         read_table(data),
         rows_in(manifest, Split.VALIDATION),
         rules.target,
@@ -134,7 +150,8 @@ def score_run(
             .values(
                 run_id=run.id,
                 split=Split.VALIDATION.value,
-                package=run.package,
+                data_hash=run.data_hash,
+                package=own_package,
                 metric=rules.metric,
                 value=value,
             )
@@ -146,6 +163,75 @@ def score_run(
         existing = _find_score(session, run)
         assert existing is not None
         return Outcome(existing, created=False)
+
+
+def score_test_set(
+    engine: Engine, evaluation_dir: Path, evaluator: Evaluator, *, run: Run
+) -> Score:
+    """Score the run's model package on the sealed test set, if the user approved exactly that.
+
+    This happens once per dataset version. Only a recorded score uses up that one time: if the
+    package fails, nothing about the labels was revealed, and the approval still stands.
+    """
+    _check_succeeded(run)
+    package = _package_of(run)
+    with Session(engine, expire_on_commit=False) as session:
+        rules = require_rules(session, run.data_hash)
+        _refuse_if_opened(session, run.data_hash)
+    test_set = sealed_test_set(evaluation_dir, rules)
+    require_approval(engine, run.id, Gate.OPEN_TEST_SET, package)
+
+    with Session(engine, expire_on_commit=False) as session, session.begin():
+        # Held until the score is recorded, so two commands cannot both open the test set. If
+        # this process dies, Postgres releases it.
+        locked = session.scalars(
+            select(EvaluationRules)
+            .where(EvaluationRules.data_hash == run.data_hash)
+            .with_for_update(skip_locked=True)
+        ).one_or_none()
+        if locked is None:
+            raise ScoringError("another command is scoring this data's test set right now")
+        _refuse_if_opened(session, run.data_hash)
+        table = pq.read_table(test_set)
+        value = evaluator.score(
+            resolve_package(package),
+            table,
+            np.arange(table.num_rows),
+            locked.target,
+            locked.metric,
+        )
+        score = Score(
+            run_id=run.id,
+            split=Split.TEST.value,
+            data_hash=run.data_hash,
+            package=package,
+            metric=locked.metric,
+            value=value,
+        )
+        session.add(score)
+    return score
+
+
+def _refuse_if_opened(session: Session, data_hash: str) -> None:
+    score = session.scalars(
+        select(Score).where(Score.data_hash == data_hash, Score.split == Split.TEST.value)
+    ).one_or_none()
+    if score is not None:
+        raise ScoringError(
+            "this data's test set was already scored, and that happens only once: "
+            f"{score.metric} {score.value:.6g} for run {score.run_id}"
+        )
+
+
+def _check_succeeded(run: Run) -> None:
+    if run.status != RunStatus.SUCCEEDED:
+        raise ScoringError(f"only a run that succeeded can be scored; this one is {run.status}")
+
+
+def _package_of(run: Run) -> str:
+    if run.package is None:
+        raise ScoringError("this run did not produce a model package")
+    return run.package
 
 
 def _find_score(session: Session, run: Run) -> Score | None:
