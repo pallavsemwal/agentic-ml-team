@@ -1,12 +1,33 @@
-"""Model packages: Docker images exposing ``predict --input <parquet> --output <parquet>``."""
+"""Model packages: Docker images exposing ``predict --input <parquet> --output <parquet>``.
 
+Installing requirements can run any code, so that happens in a sandbox that reaches only PyPI.
+It produces wheels, which run nothing when installed. The images are then built without a
+network.
+"""
+
+import hashlib
+import tempfile
 from pathlib import Path
+from uuid import uuid4
 
 from agentic_ml_team.errors import MlteamError
+from agentic_ml_team.network import PACKAGE_BUILD
 from agentic_ml_team.untrusted import is_plain_file, is_plain_folder
-from agentic_ml_team.worker import docker
+from agentic_ml_team.worker import DockerWorker, Job, JobState, Limits, docker, run_job
 
-_DOCKERFILE = Path(__file__).parent / "package_base" / "Dockerfile"
+BASE_IMAGE = "python:3.12-slim-bookworm"
+BUILD_LIMITS = Limits(memory_mb=2048, cpus=2, timeout_s=1800)
+
+_DOCKERFILES = Path(__file__).parent / "package_base"
+
+# Large downloads go to /output, as /tmp is in memory and counts towards the memory limit.
+_COLLECT_WHEELS = (
+    "sh",
+    "-c",
+    "mkdir /output/wheels /output/tmp && TMPDIR=/output/tmp HOME=/output/tmp "
+    "exec python -m pip wheel --no-cache-dir --disable-pip-version-check --no-input "
+    "--progress-bar=off --wheel-dir=/output/wheels --requirement=/data/requirements.txt",
+)
 
 
 class PackageError(MlteamError):
@@ -18,20 +39,66 @@ class PackageError(MlteamError):
         self.details = details
 
 
-def build_package(folder: Path, tag: str) -> str:
-    """Build a model package from a folder and return its image ID."""
+def build_package(folder: Path, tag: str, limits: Limits = BUILD_LIMITS) -> str:
+    """Build a model package from a folder and return its image ID.
+
+    ``limits`` apply to collecting its requirements.
+    """
     if not is_plain_folder(folder):
         raise PackageError("the model package is not a regular folder")
     for name in ("predict.py", "requirements.txt"):
         if not is_plain_file(folder / name):
             raise PackageError(f"the model package has no {name}")
+    base = _install_requirements(folder / "requirements.txt", limits)
+    _build_image(_DOCKERFILES / "Dockerfile", tag, folder, f"--build-arg=BASE={base}")
+    return resolve_package(tag)
+
+
+def _install_requirements(requirements: Path, limits: Limits) -> str:
+    """Return the tag of an image with the requirements installed, reusing an earlier one."""
+    dockerfile = _DOCKERFILES / "requirements.Dockerfile"
+    digest = hashlib.sha256()
+    for part in (BASE_IMAGE.encode(), dockerfile.read_bytes(), requirements.read_bytes()):
+        digest.update(hashlib.sha256(part).digest())
+    tag = f"mlteam-requirements:{digest.hexdigest()}"
+    if docker("image", "inspect", tag, check=False).returncode == 0:
+        return tag
+
+    with tempfile.TemporaryDirectory(prefix="mlteam-build-", ignore_cleanup_errors=True) as work:
+        output = Path(work).resolve() / "output"
+        name = f"mlteam-build-{uuid4()}"
+        job = Job(name, BASE_IMAGE, _COLLECT_WHEELS, requirements, output, limits, PACKAGE_BUILD)
+        status, logs = run_job(DockerWorker(), job)
+        if status.state is not JobState.SUCCEEDED:
+            raise _not_built(f"installing its requirements {status.reason}\n{logs}")
+        # The sandbox wrote this folder, so it could be a link to somewhere on this machine.
+        wheels = output / "wheels"
+        if not is_plain_folder(wheels) or not all(
+            is_plain_file(path) and path.suffix == ".whl" for path in wheels.iterdir()
+        ):
+            raise _not_built("installing its requirements left something other than wheels")
+        _build_image(dockerfile, tag, wheels, f"--build-arg=BASE={BASE_IMAGE}")
+    return tag
+
+
+def _build_image(dockerfile: Path, tag: str, context: Path, *options: str) -> None:
     result = docker(
-        "build", "--quiet", f"--file={_DOCKERFILE}", f"--tag={tag}", str(folder), check=False
+        "build",
+        "--quiet",
+        "--network=none",
+        f"--file={dockerfile}",
+        f"--tag={tag}",
+        *options,
+        str(context),
+        check=False,
     )
     if result.returncode != 0:
         docker("version")  # If Docker itself is down, report that and not a bad package.
-        raise PackageError("the model package did not build", result.stdout.strip()[-3000:])
-    return resolve_package(tag)
+        raise _not_built(result.stdout)
+
+
+def _not_built(details: str) -> PackageError:
+    return PackageError("the model package did not build", details.strip()[-3000:])
 
 
 def resolve_package(reference: str) -> str:

@@ -1,8 +1,7 @@
 """Workers: execute jobs behind one backend interface.
 
 - Docker is the first backend; RunPod comes later behind the same interface.
-- Jobs have no network. The agent sandbox will later reach only PyPI and the
-  Hugging Face Hub.
+- Jobs have no network, unless they list the hosts they need; see ``network``.
 """
 
 import csv
@@ -11,13 +10,18 @@ import json
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
+from agentic_ml_team import gateway
 from agentic_ml_team.errors import MlteamError
+
+# Runs the gateway. Debian, so it has the same /usr/bin/timeout as every job image.
+GATEWAY_IMAGE = "python:3.12-slim-bookworm"
 
 
 class WorkerError(MlteamError):
@@ -39,7 +43,8 @@ class Job:
     ``data`` is a local file or folder that the backend makes available, read-only, under
     ``/data``. ``output`` is a local folder that receives what the job writes to ``/output``; it
     is complete once ``status`` reports that the job has ended. Both paths are only used while
-    submitting and are never part of recorded run state.
+    submitting and are never part of recorded run state. ``hosts`` are the only hosts the job can
+    reach, over HTTPS; normally none.
     """
 
     name: str
@@ -48,6 +53,7 @@ class Job:
     data: Path
     output: Path
     limits: Limits
+    hosts: tuple[str, ...] = ()
 
 
 class JobState(StrEnum):
@@ -74,7 +80,9 @@ class Worker(Protocol):
     def status(self, job_id: str) -> JobStatus: ...
 
     def logs(self, job_id: str) -> str | None:
-        """Return the job's output, or None if the backend no longer has the job."""
+        """Return the job's output and which hosts it was refused, or None if the backend no
+        longer has the job.
+        """
 
     def cancel(self, job_id: str) -> None:
         """Stop the job if it is running. Does nothing if there is no such job."""
@@ -83,11 +91,27 @@ class Worker(Protocol):
         """Free what the backend keeps for a job, including its logs, if it has any."""
 
 
+def run_job(worker: Worker, job: Job) -> tuple[JobStatus, str]:
+    """Run a job to its end, and return how it ended and its logs."""
+    try:
+        worker.submit(job)
+        while (status := worker.status(job.name)).state is JobState.RUNNING:
+            time.sleep(0.2)
+        return status, worker.logs(job.name) or ""
+    finally:
+        worker.remove(job.name)
+
+
 class DockerWorker:
-    """Runs each job in a locked-down local container."""
+    """Runs each job in a locked-down local container.
+
+    A job that may reach some hosts gets two more containers; see ``gateway``.
+    """
 
     def submit(self, job: Job) -> str:
         container = self._inspect(job.name)
+        if job.hosts and (container is None or container["State"]["Status"] == "created"):
+            _start_gateway(job)
         if container is None:
             if docker("image", "inspect", job.image, check=False).returncode != 0:
                 docker("pull", "--quiet", job.image)
@@ -114,9 +138,17 @@ class DockerWorker:
         return JobStatus(JobState.FAILED, _failure_reason(container, runtime_s), runtime_s)
 
     def logs(self, job_id: str) -> str | None:
-        if self._inspect(job_id) is None:
+        container = self._inspect(job_id)
+        if container is None:
             return None
-        return docker("logs", job_id).stdout
+        output = docker("logs", job_id).stdout
+        if container["Config"]["Labels"].get("mlteam.gateway"):
+            lines = docker("logs", _proxy_name(job_id), check=False).stdout.splitlines()
+            blocked = [f"{line}\n" for line in lines if line.startswith(gateway.BLOCKED)]
+            if blocked and output and not output.endswith("\n"):
+                output += "\n"
+            output += "".join(blocked)
+        return output
 
     def cancel(self, job_id: str) -> None:
         # Fails if the container is missing, not started or already stopped, which is fine.
@@ -126,9 +158,13 @@ class DockerWorker:
             raise WorkerError(f"could not stop job {job_id}")
 
     def remove(self, job_id: str) -> None:
-        result = docker("rm", "--force", job_id, check=False)
-        # Some Docker versions report a missing container as an error, even with --force.
-        if result.returncode != 0 and "no such container" not in result.stdout.lower():
+        # Some Docker versions report what is missing as an error, even with --force.
+        for name in (job_id, _relay_name(job_id), _proxy_name(job_id)):
+            result = docker("rm", "--force", name, check=False)
+            if result.returncode != 0 and "no such container" not in result.stdout.lower():
+                raise WorkerError(_message(result.stdout))
+        result = docker("volume", "rm", "--force", _proxy_name(job_id), check=False)
+        if result.returncode != 0 and "no such volume" not in result.stdout.lower():
             raise WorkerError(_message(result.stdout))
 
     def _inspect(self, name: str) -> dict[str, Any] | None:
@@ -141,12 +177,72 @@ class DockerWorker:
         raise WorkerError(_message(result.stdout))
 
 
+def _proxy_name(job_id: str) -> str:
+    return f"{job_id}-proxy"
+
+
+def _relay_name(job_id: str) -> str:
+    return f"{job_id}-relay"
+
+
+def _start_gateway(job: Job) -> None:
+    """Start the job's way out, unless it is already running."""
+    relay = _relay_name(job.name)
+    roles = {
+        _proxy_name(job.name): ("bridge", "proxy", *job.hosts),
+        relay: ("none", "relay"),
+    }
+    for name, (network, *command) in roles.items():
+        if docker("container", "inspect", name, check=False).returncode != 0:
+            docker(
+                "create",
+                f"--name={name}",
+                f"--network={network}",
+                # Root without any capabilities, only because it owns the new volume.
+                "--user=0:0",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                "--read-only",
+                f"--mount=type=volume,source={_proxy_name(job.name)},target=/gateway",
+                "--memory=256m",
+                "--memory-swap=256m",
+                "--pids-limit=64",
+                "--log-driver=local",
+                "--entrypoint=/usr/bin/timeout",
+                GATEWAY_IMAGE,
+                # Outlives the job, and then ends even if nothing removes it.
+                str(job.limits.timeout_s + 60),
+                "python",
+                "-c",
+                Path(gateway.__file__).read_text(encoding="utf-8"),
+                *command,
+            )
+        docker("start", name)
+    deadline = time.monotonic() + 30
+    while gateway.READY not in docker("logs", relay).stdout.splitlines():
+        if time.monotonic() > deadline:
+            raise WorkerError(f"the network gateway of job {job.name} did not start")
+        time.sleep(0.1)
+
+
+def _network_args(job: Job) -> list[str]:
+    if not job.hosts:
+        return ["--network=none"]
+    url = f"http://127.0.0.1:{gateway.PORT}"
+    proxies = {"HTTP_PROXY": url, "HTTPS_PROXY": url, "NO_PROXY": "localhost,127.0.0.1"}
+    return [
+        f"--network=container:{_relay_name(job.name)}",
+        "--label=mlteam.gateway=1",
+        *(f"--env={n}={value}" for name, value in proxies.items() for n in (name, name.lower())),
+    ]
+
+
 def _create_args(job: Job) -> list[str]:
     target = "/data" if job.data.is_dir() else f"/data/{job.data.name}"
     limits = job.limits
     return [
         f"--name={job.name}",
-        "--network=none",
+        *_network_args(job),
         _mount(f"source={job.data}", f"target={target}", "readonly"),
         _mount(f"source={job.output}", "target=/output"),
         f"--user={_user()}",
@@ -164,8 +260,9 @@ def _create_args(job: Job) -> list[str]:
         f"--label=mlteam.memory_mb={limits.memory_mb}",
         f"--label=mlteam.timeout_s={limits.timeout_s}",
         # As the container's first process, `timeout` cannot be killed from inside, and the
-        # limit holds even if mlteam itself has exited.
-        "--entrypoint=timeout",
+        # limit holds even if mlteam itself has exited. The full path matters: a package can
+        # install its own `timeout` earlier on the search path.
+        "--entrypoint=/usr/bin/timeout",
         job.image,
         "--signal=KILL",
         str(limits.timeout_s),

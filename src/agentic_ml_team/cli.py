@@ -153,7 +153,7 @@ def package(
 ) -> None:
     """Try out building a model package from a folder. Only a run's own package is scored."""
     with _explain_errors():
-        image = build_package(folder, tag)
+        image = build_package(folder, tag, _limits(load_settings()))
     typer.echo(f"Built model package {tag} ({image})")
 
 
@@ -311,6 +311,7 @@ def _executor(settings: Settings, engine: Engine) -> Executor:
         settings.runs_dir.resolve(),
         _caps(settings),
         settings.docker_usd_per_hour,
+        _limits(settings),
         warn=lambda message: typer.echo(f"Warning: {message}", err=True),
     )
 

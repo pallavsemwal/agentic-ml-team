@@ -78,6 +78,11 @@ uv run mlteam evaluate <run> --data train.csv
 The placeholder step does not produce a package yet. `uv run mlteam package <folder> --tag <name>`
 checks that a folder builds.
 
+Installing requirements can run any code, so it happens in a sandbox that reaches only PyPI. The
+build log names any other host it tried. Requirements must therefore come from PyPI, not from
+Git, other URLs or local files. The result is kept as a `mlteam-requirements:<hash>` image, so
+packages with the same `requirements.txt` install it once; these images can be deleted at any time.
+
 `predict.py` is
 called with `--input <parquet> --output <parquet>`. The input holds the features and a
 `mlteam_row_id` column, but not the target. The output must hold two columns,
@@ -98,6 +103,13 @@ uv run mlteam final-test <run>  # scores the test set, for the first and last ti
 `mlteam status` shows a waiting request. Postgres records who decided, what and when. If the
 package fails before giving a score, the approval still stands and the test set stays sealed.
 
+### Network access
+
+Sandboxes have no network, apart from the hosts listed in `src/agentic_ml_team/network.py`. A
+sandbox that may reach some hosts has no route to anything else; its only way out is a proxy that
+checks each connection and reports what it blocks in the job's logs. Code that ignores the proxy
+just fails to connect, which only shows in the logs if the code prints it.
+
 ## Development
 
 ```sh
@@ -117,6 +129,9 @@ uv run mypy                     # type-check
 | `src/agentic_ml_team/agents.py` | Agents and their tools |
 | `src/agentic_ml_team/execution.py` | Submitting, following and cancelling a run's job |
 | `src/agentic_ml_team/worker.py` | Worker interface and the Docker backend |
+| `src/agentic_ml_team/network.py` | Hosts that sandboxes may reach |
+| `src/agentic_ml_team/gateway.py` | The proxy that enforces it |
+| `src/agentic_ml_team/packages.py` | Building model packages in a sandbox |
 | `src/agentic_ml_team/tracking.py` | Copying results to MLflow |
 | `src/agentic_ml_team/spend.py` | Costs and spend caps |
 | `src/agentic_ml_team/evaluator.py` | Running and scoring model packages |
