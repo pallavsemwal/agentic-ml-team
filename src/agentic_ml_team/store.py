@@ -12,11 +12,13 @@ from enum import StrEnum
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     DateTime,
     Double,
     Engine,
     ForeignKey,
+    Identity,
     Index,
     Numeric,
     PrimaryKeyConstraint,
@@ -25,6 +27,7 @@ from sqlalchemy import (
     create_engine,
     func,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert
@@ -83,19 +86,34 @@ class EvaluationRules(Base):
     seed: Mapped[int]
     manifest_hash: Mapped[str] = mapped_column(Text)
     training_hash: Mapped[str] = mapped_column(Text)
+    # Missing for data frozen before test sets were sealed; freezing again fills it in.
+    test_hash: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Score(Base):
-    """A run's score on one split. ``package`` is the image ID of the model package."""
+    """A run's score on one split. ``package`` is the image ID of the model package.
+
+    The test set is scored once per dataset version, not once per run. Otherwise test scores
+    could be used to choose between runs.
+    """
 
     __tablename__ = "scores"
-    __table_args__ = (CheckConstraint("split = 'validation'", name="ck_scores_split"),)
+    __table_args__ = (
+        CheckConstraint("split IN ('validation', 'test')", name="ck_scores_split"),
+        Index(
+            "uq_scores_one_test_score",
+            "data_hash",
+            unique=True,
+            postgresql_where=text("split = 'test'"),
+        ),
+    )
 
     run_id: Mapped[UUID] = mapped_column(
         ForeignKey("runs.id", name="fk_scores_run_id"), primary_key=True
     )
     split: Mapped[str] = mapped_column(Text, primary_key=True)
+    data_hash: Mapped[str] = mapped_column(Text)
     package: Mapped[str] = mapped_column(Text)
     metric: Mapped[str] = mapped_column(Text)
     value: Mapped[float] = mapped_column(Double)
@@ -118,6 +136,37 @@ class Cost(Base):
     month: Mapped[date]
     kind: Mapped[str] = mapped_column(Text)
     usd: Mapped[Decimal] = mapped_column(Numeric(12, 6))
+
+
+class Decision(Base):
+    """A request for the user's approval and, once ``verdict`` is set, their answer."""
+
+    __tablename__ = "decisions"
+    __table_args__ = (
+        CheckConstraint("gate IN ('open_test_set')", name="ck_decisions_gate"),
+        CheckConstraint("verdict IN ('approved', 'rejected')", name="ck_decisions_verdict"),
+        CheckConstraint(
+            "num_nulls(verdict, decided_by, decided_at) IN (0, 3)", name="ck_decisions_complete"
+        ),
+        Index(
+            "uq_decisions_one_waiting",
+            "run_id",
+            unique=True,
+            postgresql_where=text("verdict IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", name="fk_decisions_run_id"))
+    gate: Mapped[str] = mapped_column(Text)
+    # What exactly is approved. For the test set, the image ID of the model package.
+    subject: Mapped[str] = mapped_column(Text)
+    requested_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    verdict: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[str | None] = mapped_column(Text)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 def connect(url: str) -> Engine:

@@ -24,6 +24,10 @@
 
 **Approval gate** — A step that pauses for the user: a full GPU run, dropping a column, changing the split, opening the test set.
 
+**Sealed test set** — The test rows and labels set aside when data is frozen. Scored once per dataset version, after approval. Labels are never given to a run or a model package.
+
+**Decision** — A request for approval and the user's answer: who, what and when. Kept in Postgres.
+
 **Accepted change** — Mean paired gain over 3 seeds greater than twice the seed spread.
 
 **Rerun tolerance** — A fresh rerun must match the recorded score within 1% relative.

@@ -1,5 +1,6 @@
 """Command-line entry point."""
 
+import getpass
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,6 +14,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import __version__
+from agentic_ml_team.approvals import Verdict, decide, describe, waiting_request
 from agentic_ml_team.config import Settings, load_settings
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.execution import Executor
@@ -164,7 +166,13 @@ def status(run: RunName) -> None:
     with _explain_errors():
         executor, record = _open_run(run)
         record = executor.refresh(record.id)
+        request = waiting_request(_engine(), record.id)
     _report(record)
+    if request is not None:
+        typer.echo(f"Waiting for your approval to {describe(request)}")
+        typer.echo(f"  Requested:  {request.requested_at:%Y-%m-%d %H:%M %Z}")
+        typer.echo(f"  To approve: mlteam approve {record.run_key}")
+        typer.echo(f"  To reject:  mlteam reject {record.run_key}")
 
 
 @app.command()
@@ -222,6 +230,47 @@ def evaluate(
 
 
 @app.command()
+def final_test(run: RunName) -> None:
+    """Score a run's model package on the sealed test set: once per dataset, after approval."""
+    with _explain_errors():
+        # Imported late because the numeric libraries are slow to load.
+        from agentic_ml_team.evaluator import Evaluator
+        from agentic_ml_team.metrics import METRICS
+        from agentic_ml_team.scoring import score_test_set
+
+        settings = load_settings()
+        executor, record = _open_run(run)
+        folder = settings.evaluation_dir.resolve()
+        score = score_test_set(
+            _engine(),
+            folder,
+            Evaluator(DockerWorker(), folder / "work", _limits(settings)),
+            run=executor.refresh(record.id),
+        )
+    direction = METRICS[score.metric].direction
+    typer.echo(f"{score.metric} on {score.split}: {score.value:.6g} ({direction} is better)")
+
+
+@app.command()
+def approve(run: RunName) -> None:
+    """Approve what a run is waiting for."""
+    _decide(run, Verdict.APPROVED)
+
+
+@app.command()
+def reject(run: RunName) -> None:
+    """Reject what a run is waiting for."""
+    _decide(run, Verdict.REJECTED)
+
+
+def _decide(run: str, verdict: Verdict) -> None:
+    with _explain_errors():
+        _, record = _open_run(run)
+        decision = decide(_engine(), record.id, verdict, getpass.getuser())
+    typer.echo(f"{verdict.capitalize()} by {decision.decided_by}: {describe(decision)}")
+
+
+@app.command()
 def publish(run: RunName) -> None:
     """Copy an ended run's results to MLflow, if that has not happened yet."""
     with _explain_errors():
@@ -240,6 +289,10 @@ def _open_run(name: str) -> tuple[Executor, Run]:
     if record is None:
         raise RunError(f"there is no run with run key or run ID {name}")
     return _executor(settings, engine), record
+
+
+def _engine() -> Engine:
+    return connect(load_settings().database_url.get_secret_value())
 
 
 def _caps(settings: Settings) -> Caps:

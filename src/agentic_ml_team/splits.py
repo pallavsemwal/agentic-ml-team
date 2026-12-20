@@ -79,7 +79,7 @@ def rows_in(manifest: pa.ChunkedArray, split: Split) -> np.ndarray:
     return np.flatnonzero(np.array(manifest.to_pylist(), dtype=object) == split.value)
 
 
-def write_training_rows(path: Path, table: pa.Table, manifest: pa.ChunkedArray) -> str:
-    """Write the training rows, in the data's order, and return the file's hash."""
-    pq.write_table(table.take(pa.array(rows_in(manifest, Split.TRAIN))), path)
+def write_rows(path: Path, table: pa.Table, manifest: pa.ChunkedArray, split: Split) -> str:
+    """Write one split's rows, in the data's order, and return the file's hash."""
+    pq.write_table(table.take(pa.array(rows_in(manifest, split))), path)
     return hash_file(path)
