@@ -1,5 +1,6 @@
 """Settings, read from the environment and from ``.env`` in the current folder."""
 
+from decimal import Decimal
 from pathlib import Path
 
 from pydantic import Field, SecretStr, ValidationError
@@ -33,6 +34,13 @@ class Settings(BaseSettings):
     worker_memory_mb: int = Field(default=2048, ge=16)
     worker_cpus: float = Field(default=2, gt=0)
     worker_timeout_s: int = Field(default=1800, ge=1)
+
+    # Spend caps, from ADR 0007. A run's budget can lower the run cap but not raise it.
+    run_cap_usd: Decimal = Field(default=Decimal(10), gt=0)
+    month_cap_usd: Decimal = Field(default=Decimal(150), gt=0)
+
+    # What an hour of compute costs on each worker backend.
+    docker_usd_per_hour: Decimal = Field(default=Decimal(0), ge=0)
 
 
 def load_settings() -> Settings:

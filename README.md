@@ -51,11 +51,18 @@ Git; never commit credentials.
 | `MLTEAM_RUNS_DIR` | Where run directories go. Default: `runs/` in the current folder |
 | `MLTEAM_WORKER_*` | Memory, CPU and time limits for each job. See `.env.example` |
 | `MLTEAM_EVALUATION_DIR` | Split manifests and training rows. Default: `evaluation/` in the current folder |
+| `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
+| `MLTEAM_DOCKER_USD_PER_HOUR` | Price of local compute. Default: 0 |
 | `POSTGRES_*`, `MLFLOW_PORT` | Settings for the local containers |
 
 When a run ends, its metrics and artifacts are copied to MLflow, at http://127.0.0.1:5001 by
 default, tagged `mlteam.run_id`. If MLflow is down, the run is still recorded, and
 `uv run mlteam publish <run>` copies the results later.
+
+### Spend caps
+
+A run stops when it has cost $10, or when all runs together have cost $150 in a calendar month
+(UTC). `--budget` can lower the cap for a run but not raise it. Local Docker time costs $0.
 
 ### Scoring a model package
 
@@ -96,6 +103,7 @@ uv run mypy                     # type-check
 | `src/agentic_ml_team/execution.py` | Submitting, following and cancelling a run's job |
 | `src/agentic_ml_team/worker.py` | Worker interface and the Docker backend |
 | `src/agentic_ml_team/tracking.py` | Copying results to MLflow |
+| `src/agentic_ml_team/spend.py` | Costs and spend caps |
 | `src/agentic_ml_team/evaluator.py` | Running and scoring model packages |
 | `src/agentic_ml_team/scoring.py` | Frozen evaluation rules and recorded scores |
 | `src/agentic_ml_team/store.py` | Postgres persistence |
