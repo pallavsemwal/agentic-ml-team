@@ -42,6 +42,12 @@ class Settings(BaseSettings):
     # What an hour of compute costs on each worker backend.
     docker_usd_per_hour: Decimal = Field(default=Decimal(0), ge=0)
 
+    # Claude. Without a key, the sign-in from `ant auth login` is used.
+    anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
+    # The model for each node; defaults from ADR 0008.
+    detect_model: str = "claude-sonnet-5-5"
+    baseline_model: str = "claude-sonnet-5-5"
+
 
 def load_settings() -> Settings:
     try:

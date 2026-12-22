@@ -1,7 +1,7 @@
 # Agentic ML Team
 
 A supervised team of agents that proposes, runs and evaluates ML experiments.
-Early days: runs execute a placeholder step, and nothing is trained yet.
+Early days: the agents are minimal, and the baseline is a constant prediction.
 
 ## Setup
 
@@ -27,9 +27,24 @@ uv run mlteam run --data train.csv --brief "Predict survival" --budget 5
 refused until its data is frozen, and then gets only the training rows. The data must be one
 `.csv` or `.parquet` file; folders of tables are not supported yet.
 
-`run` records a run in Postgres, creates its directory (a Git repo with a branch for the run),
-then runs a placeholder step in a Docker container and waits for it. The container has no
-network and sees the training rows read-only.
+`run` records a run in Postgres and creates its directory (a Git repo with a branch for the run).
+Then the supervisor graph runs its steps in a fixed order:
+
+1. **detect**: the data detective reports on the columns.
+2. **baseline**: the baseline builder chooses a constant prediction: the most frequent target
+   value, or the mean or median.
+3. **run**: a Docker container, with no network and the training rows read-only, turns that
+   choice into a model package.
+4. **evaluate**: the evaluator scores the package on the validation split.
+
+Steps are checkpointed in Postgres. If `mlteam` stops, for any reason, repeating the command
+continues after the last finished step, and never submits a job twice. Only one command drives
+a run at a time; others wait.
+
+The agents use Claude. Set `ANTHROPIC_API_KEY` in `.env`, or sign in with `ant auth login`. Claude
+gets the brief, the target, the metric and the column names and types, never values from the
+data. Each node's reply must fit its schema; an unusable reply is asked for again twice, and then
+the run fails with the reason. What each call costs counts towards the spend caps.
 
 Repeating the command with the same data and seed reports the existing run, or goes back to
 waiting for it. `--retry` starts the next attempt of a failed or cancelled one. From another
@@ -52,6 +67,8 @@ Git; never commit credentials.
 | `MLTEAM_WORKER_*` | Memory, CPU and time limits for each job. See `.env.example` |
 | `MLTEAM_EVALUATION_DIR` | Split manifests, training rows and sealed test sets, including labels. Keep it private. Default: `evaluation/` in the current folder |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
+| `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
+| `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL` | The model for each agent. Default: `claude-sonnet-5-5` |
 | `MLTEAM_DOCKER_USD_PER_HOUR` | Price of local compute. Default: 0 |
 | `POSTGRES_*`, `MLFLOW_PORT` | Settings for the local containers |
 
@@ -61,7 +78,7 @@ default, tagged `mlteam.run_id`. If MLflow is down, the run is still recorded, a
 
 ### Spend caps
 
-A run stops when it has cost $10, or when all runs together have cost $150 in a calendar month
+A run's cost is its compute plus its Claude calls. A run stops when it has cost $10, or when all runs together have cost $150 in a calendar month
 (UTC). `--budget` can lower the cap for a run but not raise it. Local Docker time costs $0.
 
 ### Scoring a model package
@@ -75,7 +92,8 @@ and only that image can be scored for the run:
 uv run mlteam evaluate <run> --data train.csv
 ```
 
-The placeholder step does not produce a package yet. `uv run mlteam package <folder> --tag <name>`
+`mlteam run` scores the package itself; `evaluate` is for scoring it again or by hand.
+`uv run mlteam package <folder> --tag <name>`
 checks that a folder builds.
 
 Installing requirements can run any code, so it happens in a sandbox that reaches only PyPI. The
@@ -114,7 +132,7 @@ just fails to connect, which only shows in the logs if the code prints it.
 
 ```sh
 uv run mlteam --help            # CLI
-uv run pytest                   # tests (Postgres and Docker must be running)
+uv run pytest                   # tests (Postgres and Docker must be running; no API key)
 uv run ruff check .             # lint
 uv run ruff format .            # format
 uv run mypy                     # type-check
@@ -125,8 +143,10 @@ uv run mypy                     # type-check
 | Path | Purpose |
 | --- | --- |
 | `src/agentic_ml_team/cli.py` | Command-line entry point |
-| `src/agentic_ml_team/graph.py` | LangGraph supervisor graph |
-| `src/agentic_ml_team/agents.py` | Agents and their tools |
+| `src/agentic_ml_team/graph.py` | The supervisor graph: steps, checkpoints and resuming |
+| `src/agentic_ml_team/agents.py` | What each agent asks Claude |
+| `src/agentic_ml_team/spec.py` | The model spec and each node's output schema |
+| `src/agentic_ml_team/llm.py` | Calls to Claude, their cost and retries |
 | `src/agentic_ml_team/execution.py` | Submitting, following and cancelling a run's job |
 | `src/agentic_ml_team/worker.py` | Worker interface and the Docker backend |
 | `src/agentic_ml_team/network.py` | Hosts that sandboxes may reach |

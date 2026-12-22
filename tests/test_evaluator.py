@@ -205,6 +205,9 @@ def test_one_validation_score_is_recorded(
 
 
 def test_frozen_rules_cannot_change(db: Engine, run_key: str, data: Path, build: Build) -> None:
+    # The run ended by scoring its package on validation; nothing below may add to that.
+    ran = scores(db)
+    assert ran == [("validation", "accuracy", 0.9)]
     assert freeze(data).exit_code == 0
     assert "already frozen" in freeze(data).output
     changed = freeze(data, metric="roc_auc")
@@ -220,7 +223,7 @@ def test_frozen_rules_cannot_change(db: Engine, run_key: str, data: Path, build:
 
     assert result.exit_code == 1
     assert "manifest has changed" in result.output
-    assert scores(db) == []
+    assert scores(db) == ran
 
 
 @pytest.mark.parametrize(
@@ -244,11 +247,14 @@ def test_unsuitable_rules_are_refused(
 def test_other_data_and_unknown_packages_are_refused(
     db: Engine, run_key: str, data: Path, build: Build
 ) -> None:
+    # The run ended by scoring its package on validation; nothing below may add to that.
+    ran = scores(db)
+    assert ran == [("validation", "accuracy", 0.9)]
     freeze(data)
     assert "no model package" in evaluate(run_key, data, "mlteam-test:missing").output
     pq.write_table(pa.table({"x": [1] * 50, "survived": [1] * 50}), data)
     assert "not the version" in evaluate(run_key, data, build()).output
-    assert scores(db) == []
+    assert scores(db) == ran
 
 
 def test_package_command_builds_a_package(tmp_path: Path) -> None:

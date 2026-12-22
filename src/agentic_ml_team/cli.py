@@ -6,10 +6,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
+import psycopg
 import typer
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
@@ -18,15 +19,17 @@ from agentic_ml_team.approvals import Verdict, decide, describe, waiting_request
 from agentic_ml_team.config import Settings, load_settings
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.execution import Executor
-from agentic_ml_team.frozen import training_rows
 from agentic_ml_team.packages import build_package, resolve_package
 from agentic_ml_team.run_key import BASELINE_HYPOTHESIS, Rung, RunKey, dataset_name, hash_data
 from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_run
 from agentic_ml_team.spend import Caps
-from agentic_ml_team.store import ACTIVE, Run, RunStatus, connect, find_run
+from agentic_ml_team.store import ACTIVE, Run, RunStatus, Score, connect, find_run
 from agentic_ml_team.tracking import MlflowTracker
 from agentic_ml_team.worker import DockerWorker, Limits
 from agentic_ml_team.workspace import branch_name
+
+if TYPE_CHECKING:
+    from agentic_ml_team import graph
 
 app = typer.Typer(
     help="Agentic ML Team.", no_args_is_help=True, pretty_exceptions_show_locals=False
@@ -76,7 +79,11 @@ def run(
     if not brief.strip():
         raise typer.BadParameter("must not be empty", param_hint="--brief")
     with _explain_errors():
+        # Imported late because LangGraph and the numeric libraries are slow to load.
+        from agentic_ml_team import graph
+
         settings = load_settings()
+        _models(settings).check()
         key = RunKey(dataset_name(data), hash_data(data), BASELINE_HYPOTHESIS, seed, Rung.FULL)
         request = RunRequest(key, data, brief, tuple(refs or ()), budget)
         start = retry_failed_run if retry else start_run
@@ -101,17 +108,20 @@ def run(
         if budget > settings.run_cap_usd:
             typer.echo(f"Note: the run cap of ${settings.run_cap_usd:.2f} applies to this run.")
 
-        if record.status in ACTIVE:
-            executor = _executor(settings, engine)
-            training = training_rows(engine, settings.evaluation_dir.resolve(), record.data_hash)
+        url = settings.database_url.get_secret_value()
+        if graph.needs_driving(engine, url, record):
             typer.echo("Running...")
+            team = _team(settings, engine, record, data, tuple(refs or ()))
             try:
-                executor.submit(record.id, training, _limits(settings))
-                record = executor.wait(record.id)
+                record = graph.drive(team, url, waiting=_say_waiting)
             except KeyboardInterrupt:
-                typer.echo(f"Stopped waiting. To stop the run: mlteam cancel {record.id}")
+                typer.echo(
+                    "Stopped waiting. To continue, repeat this command. "
+                    f"To stop the run: mlteam cancel {record.id}"
+                )
                 raise typer.Exit(130) from None
-    _report(record)
+        _report(record)
+        _report_score(engine, record)
     if record.status != RunStatus.SUCCEEDED:
         raise typer.Exit(1)
 
@@ -167,7 +177,8 @@ def status(run: RunName) -> None:
         executor, record = _open_run(run)
         record = executor.refresh(record.id)
         request = waiting_request(_engine(), record.id)
-    _report(record)
+        _report(record)
+        _report_score(_engine(), record)
     if request is not None:
         typer.echo(f"Waiting for your approval to {describe(request)}")
         typer.echo(f"  Requested:  {request.requested_at:%Y-%m-%d %H:%M %Z}")
@@ -295,6 +306,53 @@ def _engine() -> Engine:
     return connect(load_settings().database_url.get_secret_value())
 
 
+def _models(settings: Settings) -> "graph.Models":
+    from agentic_ml_team import graph
+
+    return graph.Models(detect=settings.detect_model, baseline=settings.baseline_model)
+
+
+def _team(
+    settings: Settings, engine: Engine, record: Run, data: Path, refs: tuple[str, ...]
+) -> "graph.Team":
+    from agentic_ml_team import graph
+    from agentic_ml_team.evaluator import Evaluator
+
+    folder = settings.evaluation_dir.resolve()
+    return graph.Team(
+        engine=engine,
+        executor=_executor(settings, engine),
+        evaluator=Evaluator(DockerWorker(), folder / "work", _limits(settings)),
+        caps=_caps(settings),
+        llm_key=settings.anthropic_api_key,
+        models=_models(settings),
+        evaluation_dir=folder,
+        limits=_limits(settings),
+        run_id=record.id,
+        data=data,
+        refs=refs,
+    )
+
+
+def _say_waiting() -> None:
+    typer.echo("Waiting for another mlteam command that is running this run...")
+
+
+def _report_score(engine: Engine, record: Run) -> None:
+    if record.status != RunStatus.SUCCEEDED:
+        return
+    with Session(engine) as session:
+        score = session.scalars(
+            select(Score).where(Score.run_id == record.id, Score.split == "validation")
+        ).one_or_none()
+    if score is not None:
+        typer.echo(f"Validation: {score.metric} {score.value:.6g}")
+    elif record.package is None:
+        typer.echo("Validation: none, as the run produced no model package")
+    else:
+        typer.echo("Validation: not scored yet. To continue, repeat the mlteam run command")
+
+
 def _caps(settings: Settings) -> Caps:
     return Caps(settings.run_cap_usd, settings.month_cap_usd)
 
@@ -330,7 +388,7 @@ def _explain_errors() -> Iterator[None]:
         raise _fail(str(error)) from error
     except subprocess.CalledProcessError as error:
         raise _fail(f"could not create the run's Git repo: {error.stderr.strip()}") from error
-    except OperationalError as error:
+    except (OperationalError, psycopg.OperationalError) as error:
         raise _fail(
             "cannot connect to Postgres. Check MLTEAM_DATABASE_URL, "
             "and start Postgres with: docker compose up -d --wait"

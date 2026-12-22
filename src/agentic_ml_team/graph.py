@@ -1,1 +1,295 @@
-"""Graph: the LangGraph supervisor graph, checkpointed to Postgres. Stub."""
+"""Graph: the supervisor graph that runs a run's steps in a fixed order, checkpointed to Postgres.
+
+detect -> baseline -> run -> evaluate. Each step's result is checkpointed before the next
+starts, so a run that stops, for whatever reason, resumes after its last finished step. The
+run's job is submitted once: the executor knows whether it already was.
+
+Only one command drives a run at a time; others wait, and take over if it stops.
+"""
+
+import json
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, TypedDict
+from uuid import UUID
+
+import psycopg
+import pyarrow as pa
+import pyarrow.parquet as pq
+from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.graph import END, START, StateGraph
+from psycopg.rows import dict_row
+from sqlalchemy import Engine, make_url, text
+from sqlalchemy.orm import Session
+
+from agentic_ml_team import agents
+from agentic_ml_team.errors import MlteamError
+from agentic_ml_team.evaluator import EvaluationError, Evaluator
+from agentic_ml_team.execution import Executor
+from agentic_ml_team.frozen import require_rules, training_rows
+from agentic_ml_team.llm import InvalidOutput, Llm, check_model
+from agentic_ml_team.packages import PackageError
+from agentic_ml_team.scoring import ScoringError, score_run
+from agentic_ml_team.spec import (
+    BaselineResult,
+    Data,
+    DataReport,
+    Evaluation,
+    ModelSpec,
+    Problem,
+    Source,
+)
+from agentic_ml_team.spend import Caps, cap_reached
+from agentic_ml_team.store import ACTIVE, Run, RunStatus
+from agentic_ml_team.worker import Limits
+
+STEPS = ("detect", "baseline", "run", "evaluate")
+_SCHEMA = "mlteam_graph"
+_SETUP_LOCK = 7_461_302_118
+
+
+class State(TypedDict):
+    spec: dict[str, Any]  # A ModelSpec, as JSON.
+
+
+class RunEnded(MlteamError):
+    """The run ended outside the graph, for example by a cap or by being cancelled."""
+
+
+@dataclass(frozen=True)
+class Models:
+    detect: str
+    baseline: str
+
+    def check(self) -> None:
+        check_model(self.detect)
+        check_model(self.baseline)
+
+
+@dataclass
+class Team:
+    """What the steps work with. Nothing here is checkpointed; only the state is."""
+
+    engine: Engine
+    executor: Executor
+    evaluator: Evaluator
+    caps: Caps
+    llm_key: Any
+    models: Models
+    evaluation_dir: Path
+    limits: Limits
+    run_id: UUID
+    data: Path
+    refs: tuple[str, ...]
+
+
+def needs_driving(engine: Engine, database_url: str, run: Run) -> bool:
+    """Whether the run has steps left: it is active, or its job succeeded but it is unscored."""
+    if run.status in ACTIVE:
+        return True
+    if run.status != RunStatus.SUCCEEDED:
+        return False
+    with _checkpointer(database_url) as saver:
+        graph = _build(None, saver)
+        return bool(graph.get_state(_config(run)).next)
+
+
+def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Run:
+    """Run the run's remaining steps, then return it as it ended."""
+    team.models.check()
+    with _run_lock(team.engine, team.run_id, waiting), _checkpointer(database_url) as saver:
+        run = team.executor.refresh(team.run_id)
+        if not (run.status in ACTIVE or run.status == RunStatus.SUCCEEDED):
+            return run
+        graph = _build(team, saver)
+        config = _config(run)
+        snapshot = graph.get_state(config)
+        if snapshot.values and not snapshot.next:
+            return run  # Finished by another command while this one waited.
+        start = None if snapshot.values else {"spec": _first_spec(team, run).model_dump()}
+        try:
+            graph.invoke(start, config, durability="sync")
+        except RunEnded:
+            pass
+        except InvalidOutput as error:
+            team.executor.fail(team.run_id, str(error))
+    return team.executor.refresh(team.run_id)
+
+
+def _build(team: Team | None, saver: PostgresSaver) -> Any:
+    builder: StateGraph[State] = StateGraph(State)
+    # LangGraph's types for steps do not accept a lambda.
+    steps: dict[str, Any] = {
+        "detect": lambda state: _detect(_need(team), state),
+        "baseline": lambda state: _baseline(_need(team), state),
+        "run": lambda state: _run(_need(team), state),
+        "evaluate": lambda state: _evaluate(_need(team), state),
+    }
+    previous = START
+    for name in STEPS:
+        builder.add_node(name, steps[name])
+        builder.add_edge(previous, name)
+        previous = name
+    builder.add_edge(previous, END)
+    return builder.compile(checkpointer=saver)
+
+
+def _need(team: Team | None) -> Team:
+    assert team is not None, "this graph only reads state"
+    return team
+
+
+def _config(run: Run) -> Any:
+    # Each attempt starts again from the first step.
+    return {"configurable": {"thread_id": f"{run.id}/attempt-{run.attempt}"}}
+
+
+def _first_spec(team: Team, run: Run) -> ModelSpec:
+    with Session(team.engine) as session:
+        rules = require_rules(session, run.data_hash)
+    training = pq.read_table(training_rows(team.engine, team.evaluation_dir, run.data_hash))
+    return ModelSpec(
+        problem=Problem(brief=run.brief, target=rules.target, refs=list(team.refs)),
+        data=Data(
+            version=run.data_hash,
+            training_rows=training.num_rows,
+            columns=agents.describe_columns(training),
+        ),
+        evaluation=Evaluation(
+            metric=rules.metric,
+            direction=agents.direction(rules.metric),
+            split=f"random, seed {rules.seed}: 60% train, 20% validation, 20% test",
+        ),
+        evidence={"sources": [Source(claim="target, metric and split", source="mlteam freeze")]},
+    )
+
+
+def _detect(team: Team, state: State) -> State:
+    spec = ModelSpec.model_validate(state["spec"])
+    _check_active(team)
+    report = _llm(team).ask(
+        team.run_id, "data detective", team.models.detect, agents.detect_prompt(spec), DataReport
+    )
+    spec.data.summary, spec.data.findings = report.summary, report.findings
+    spec.evidence.sources.append(Source(claim="data findings", source="data detective"))
+    return {"spec": spec.model_dump()}
+
+
+def _baseline(team: Team, state: State) -> State:
+    spec = ModelSpec.model_validate(state["spec"])
+    _check_active(team)
+    target = _training(team).column(spec.problem.target)
+    choice = _llm(team).ask(
+        team.run_id,
+        "baseline builder",
+        team.models.baseline,
+        agents.baseline_prompt(spec),
+        BaselineResult,
+        agents.check_choice(spec, target),
+    )
+    spec.model.strategy = choice.strategy
+    spec.model.prediction = agents.constant(choice.strategy, target)
+    spec.preprocessing.steps = ["none: the prediction is one value for every row"]
+    spec.preprocessing.fitted_on = "training rows"
+    spec.evidence.sources.append(
+        Source(claim=f"{choice.strategy} baseline: {choice.reason}", source="baseline builder")
+    )
+    return {"spec": spec.model_dump()}
+
+
+def _run(team: Team, state: State) -> State:
+    spec = ModelSpec.model_validate(state["spec"])
+    _check_active(team)
+    run = team.executor.refresh(team.run_id)
+    training = training_rows(team.engine, team.evaluation_dir, run.data_hash)
+    model = {"prediction": spec.model.prediction, "pyarrow": pa.__version__}
+    team.executor.submit(team.run_id, training, team.limits, (json.dumps(model),))
+    if team.executor.wait(team.run_id).status != RunStatus.SUCCEEDED:
+        raise RunEnded("the run's job did not succeed")
+    return state
+
+
+def _evaluate(team: Team, state: State) -> State:
+    spec = ModelSpec.model_validate(state["spec"])
+    run = team.executor.refresh(team.run_id)
+    if run.status != RunStatus.SUCCEEDED:
+        raise RunEnded("the run did not succeed")
+    if run.package is None:
+        return state  # Nothing to score; `mlteam status` says so.
+    try:
+        outcome = score_run(
+            team.engine, team.evaluation_dir, team.evaluator, run=run, data=team.data
+        )
+    except (EvaluationError, PackageError) as error:
+        team.executor.fail(team.run_id, f"validation failed: {str(error).splitlines()[0]}")
+        raise RunEnded(str(error)) from error
+    except ScoringError as error:
+        # For example, the data file changed: the user can put it back and resume.
+        raise MlteamError(f"cannot score the run: {error}") from error
+    spec.evaluation.validation_score = outcome.score.value
+    return {"spec": spec.model_dump()}
+
+
+def _check_active(team: Team) -> None:
+    """Stop if the run ended elsewhere, or has reached a spend cap."""
+    run = team.executor.refresh(team.run_id)
+    if run.status not in ACTIVE:
+        raise RunEnded(f"the run is {run.status}")
+    with Session(team.engine) as session:
+        cap = cap_reached(session, run, team.caps)
+    if cap is not None:
+        team.executor.fail(team.run_id, cap)
+        raise RunEnded(cap)
+
+
+def _llm(team: Team) -> Llm:
+    return Llm(team.engine, team.llm_key, lambda: _check_active(team))
+
+
+def _training(team: Team) -> pa.Table:
+    run = team.executor.refresh(team.run_id)
+    return pq.read_table(training_rows(team.engine, team.evaluation_dir, run.data_hash))
+
+
+@contextmanager
+def _run_lock(engine: Engine, run_id: UUID, waiting: Callable[[], None]) -> Iterator[None]:
+    """Hold the run's lock while driving it. Postgres releases it if this process dies."""
+    key = {"key": str(run_id)}
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        told = False
+        lock = text("SELECT pg_try_advisory_lock(hashtextextended(:key, 0))")
+        while not connection.execute(lock, key).scalar_one():
+            if not told:
+                waiting()
+                told = True
+            time.sleep(0.5)
+        try:
+            yield
+        finally:
+            connection.execute(text("SELECT pg_advisory_unlock(hashtextextended(:key, 0))"), key)
+
+
+@contextmanager
+def _checkpointer(database_url: str) -> Iterator[PostgresSaver]:
+    """LangGraph's checkpoints, in their own schema so that they stay out of Alembic's way."""
+    url = make_url(database_url).set(drivername="postgresql").render_as_string(False)
+    with psycopg.connect(
+        url,
+        autocommit=True,
+        prepare_threshold=0,
+        row_factory=dict_row,
+        options=f"-c search_path={_SCHEMA}",
+        connect_timeout=5,
+    ) as connection:
+        # Two first commands could otherwise both create the tables.
+        connection.execute("SELECT pg_advisory_lock(%s)", (_SETUP_LOCK,))
+        try:
+            connection.execute(f"CREATE SCHEMA IF NOT EXISTS {_SCHEMA}")
+            saver = PostgresSaver(connection)
+            saver.setup()
+        finally:
+            connection.execute("SELECT pg_advisory_unlock(%s)", (_SETUP_LOCK,))
+        yield saver
