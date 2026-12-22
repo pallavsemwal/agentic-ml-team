@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from agentic_ml_team.cli import app
 from agentic_ml_team.config import load_settings
 from agentic_ml_team.store import connect
+from fake_claude import FakeClaude, serve
 
 ROOT = Path(__file__).parent.parent
 
@@ -46,8 +47,26 @@ def migrated_url() -> Iterator[str]:
         admin.dispose()
 
 
+@pytest.fixture(scope="session")
+def claude_server() -> Iterator[FakeClaude]:
+    fake, server = serve()
+    yield fake
+    server.shutdown()
+
+
 @pytest.fixture
-def db(migrated_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
+def claude(claude_server: FakeClaude, monkeypatch: pytest.MonkeyPatch) -> FakeClaude:
+    """Scripted Claude replies. Commands started from a test, in any process, get them too."""
+    claude_server.reset()
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", claude_server.url)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    for name in ("ANTHROPIC_API_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    return claude_server
+
+
+@pytest.fixture
+def db(migrated_url: str, claude: FakeClaude, monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
     monkeypatch.setenv("MLTEAM_DATABASE_URL", migrated_url)
     # Nothing listens here; tests that need MLflow use the mlflow fixture.
     monkeypatch.setenv("MLTEAM_MLFLOW_URL", "http://127.0.0.1:1")

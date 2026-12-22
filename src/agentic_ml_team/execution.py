@@ -23,11 +23,21 @@ from agentic_ml_team.worker import Job, JobState, JobStatus, Limits, Worker
 
 IMAGE = "python:3.12-slim-bookworm"
 
-# Stands in for real work until the agent nodes exist.
+# Stands in for real work until the baseline builder writes code (#16). Given the baseline
+# builder's choice, it leaves a model package that makes that one prediction for every row.
+_PREDICT = """
+import argparse, pyarrow as pa, pyarrow.parquet as pq
+parser = argparse.ArgumentParser()
+parser.add_argument('--input'); parser.add_argument('--output')
+args = parser.parse_args()
+ids = pq.read_table(args.input).column('mlteam_row_id')
+predictions = pa.array([PREDICTION] * len(ids))
+pq.write_table(pa.table({'mlteam_row_id': ids, 'prediction': predictions}), args.output)
+"""
 PLACEHOLDER_STEP = (
     "python",
     "-c",
-    "import json\n"
+    "import json, sys\n"
     "from pathlib import Path\n"
     "files = [p for p in Path('/data').rglob('*') if p.is_file()]\n"
     "size = sum(p.stat().st_size for p in files)\n"
@@ -36,7 +46,15 @@ PLACEHOLDER_STEP = (
     "Path('/output/metrics.json').write_text(json.dumps(metrics))\n"
     "Path('/output/artifacts').mkdir()\n"
     "names = sorted(p.relative_to('/data').as_posix() for p in files)\n"
-    "Path('/output/artifacts/data_files.txt').write_text('\\n'.join(names) + '\\n')\n",
+    "Path('/output/artifacts/data_files.txt').write_text('\\n'.join(names) + '\\n')\n"
+    "if len(sys.argv) > 1:\n"
+    "    model = json.loads(sys.argv[1])\n"
+    "    package = Path('/output/package')\n"
+    "    package.mkdir()\n"
+    "    (package / 'requirements.txt').write_text(f\"pyarrow=={model['pyarrow']}\\n\")\n"
+    f"    predict = {_PREDICT!r}\n"
+    "    value = repr(model['prediction'])\n"
+    "    (package / 'predict.py').write_text(predict.replace('PREDICTION', value))\n",
 )
 
 # How far past the caps a job may run if nothing is watching it.
@@ -64,10 +82,13 @@ class Executor:
         self._build_limits = build_limits
         self._warn = warn
 
-    def submit(self, run_id: UUID, data: Path, limits: Limits) -> Run:
+    def submit(
+        self, run_id: UUID, data: Path, limits: Limits, arguments: tuple[str, ...] = ()
+    ) -> Run:
         """Start the run's job, unless that already happened.
 
         ``data`` must hold the frozen training rows only; see ``frozen.training_rows``.
+        ``arguments`` are added to the step's command.
         """
 
         def change(session: Session, run: Run) -> None:
@@ -75,7 +96,8 @@ class Executor:
                 return
             check_caps(session, run, self._caps)
             allowed = replace(limits, timeout_s=self._affordable_s(session, run, limits))
-            job = Job(_job_name(run), IMAGE, PLACEHOLDER_STEP, data, self._output(run), allowed)
+            command = (*PLACEHOLDER_STEP, *arguments)
+            job = Job(_job_name(run), IMAGE, command, data, self._output(run), allowed)
             run.job_id = self._worker.submit(job)
             run.status = RunStatus.RUNNING
 
@@ -103,6 +125,17 @@ class Executor:
             self._save_logs(run)
             run.status = RunStatus.CANCELLED
             run.status_reason = "cancelled by the user"
+
+        return self._update(run_id, change)
+
+    def fail(self, run_id: UUID, reason: str) -> Run:
+        """Mark a run failed that has no job running: one not started yet, or one whose package
+        could not be scored.
+        """
+
+        def change(session: Session, run: Run) -> None:
+            if run.status in (RunStatus.CREATED, RunStatus.SUCCEEDED):
+                run.status, run.status_reason = RunStatus.FAILED, reason
 
         return self._update(run_id, change)
 

@@ -67,6 +67,12 @@ def row(db: Engine) -> dict[str, Any]:
         return dict(connection.execute(text("SELECT * FROM runs")).mappings().one())
 
 
+def scores(db: Engine) -> list[tuple[str, str]]:
+    with db.connect() as connection:
+        found = connection.execute(text("SELECT split, package FROM scores"))
+        return [(score.split, score.package) for score in found]
+
+
 def count(db: Engine, table: str) -> int:
     with db.connect() as connection:
         return int(connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one())
@@ -157,6 +163,8 @@ def test_only_the_package_the_run_produced_is_scored(
     step(PRODUCE_PACKAGE)
     assert mlteam_run(data).exit_code == 0
     run = row(db)
+    # The run ended by scoring the package it produced, on validation.
+    assert scores(db) == [("validation", run["package"])]
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / "predict.py").write_text(PREDICT + "# trained elsewhere\n")
@@ -170,26 +178,31 @@ def test_only_the_package_the_run_produced_is_scored(
 
     assert foreign.exit_code == 1, foreign.output
     assert "different model package" in foreign.output
-    assert count(db, "scores") == 0
+    assert scores(db) == [("validation", run["package"])]
 
     own = mlteam("evaluate", run["run_key"], "--data", str(data))
 
     assert own.exit_code == 0, own.output
-    with db.connect() as connection:
-        assert connection.execute(text("SELECT package FROM scores")).scalar_one() == run["package"]
+    assert "already scored" in own.output
+    assert scores(db) == [("validation", run["package"])]
 
 
 def test_run_without_a_package_cannot_be_scored(
-    db: Engine, runs_root: Path, data: Path, freeze: Freeze
+    db: Engine, runs_root: Path, data: Path, freeze: Freeze, step: Callable[[str], None]
 ) -> None:
     freeze(data, "survived")
-    assert mlteam_run(data).exit_code == 0
+    step("print('trained nothing, and left no package')")
+    ran = mlteam_run(data)
+    assert ran.exit_code == 0, ran.output
     assert row(db)["package"] is None
+    assert "Validation: none, as the run produced no model package" in ran.output
+    assert count(db, "scores") == 0
 
     result = mlteam("evaluate", row(db)["run_key"], "--data", str(data))
 
     assert result.exit_code == 1
     assert "did not produce a model package" in result.output
+    assert count(db, "scores") == 0
 
 
 @pytest.mark.parametrize(
