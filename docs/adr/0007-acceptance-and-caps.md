@@ -1,17 +1,40 @@
 # 0007 Acceptance rule, approval gates and spend caps
 
-Status: accepted (Dec 18, 2026); acceptance rule revised (Dec 23, 2026, planning doc section 6.3)
+Status: accepted (Dec 18, 2026); acceptance rule replaced (Dec 23, 2026, planning doc D-002: 6.1b, decided in 6.3)
 
 ## Acceptance rule
 
-Every number below is a config value read at run start and recorded with the run. None is hard-coded, and none can be changed by an agent during a run.
+Every number is a config value with a phase 1 default, not a constant in code. All are fixed in the run spec before the first proposal and do not change during a run. No agent can change them.
 
-- **Design.** The candidate and the incumbent are scored on the same grouped K-fold split (default K = 5, grouped by the data detective's group column when there is one) under the same S paired seeds (default S = 5). Pairing is by (fold, seed).
-- **Metric.** The primary metric defaults to log loss, computed from the package's per-row probabilities (ADR 0004). It can be swapped per task in config. Accuracy is a guard metric by default.
-- **Gain and its noise.** The gain is the mean paired difference in the primary metric. Its standard error combines row noise (sampling of rows within folds) and seed noise (variation across the paired seeds).
-- **Threshold.** The z threshold comes from the run's false-accept budget spread across the proposal cap: with budget α and at most N proposals per run, each test uses α / N, and the threshold is the matching one-sided normal quantile. Raising the proposal cap therefore raises the bar.
-- **Accept** only if the gain beats the threshold times its standard error, **and** the gain is at least `min_gain`, **and** no guard metric gets worse by more than its guard limit.
-- **Calibrating `min_gain` and the guard limits.** Both are set from baseline noise measured at the start of each run, by repeating the baseline over the same folds and seeds. They are not fixed numbers across tasks.
+| Config value | Phase 1 default |
+|---|---|
+| `n_folds` | 5, grouped (passengers sharing a ticket or family stay in one fold) |
+| `n_seeds` | 5, paired between candidate and champion |
+| `primary_metric` | log loss; any per-row score is allowed (log loss and Brier will both be tested) |
+| `max_proposals` | 10 evaluated proposals per run, counting those dropped early; refused duplicates do not count |
+| `family_alpha` | 0.05, the false-accept budget for the whole run |
+| `accept_t` | 2.58, derived from `family_alpha / max_proposals` (one-sided, Bonferroni) and recalculated when either changes |
+| `min_gain` | not set: Pallav sets it in units of `primary_metric` after the baseline noise is measured |
+| `guard_metrics` | accuracy (the competition's metric for Titanic), plus at most 2 more |
+| `guard_t` | 1.645 |
+| `guard_hard_limit` | not set: one per guard, set by Pallav from the measured baseline noise |
+| `no_progress_limit` | 5 rounds |
+
+The rule:
+
+- For each row and seed, the paired gain is champion loss minus candidate loss on `primary_metric`, on the same folds and seeds. Positive means the candidate is better. The mean gain averages over all rows and seeds.
+- Row noise `s_row`: average each row over the seeds, then take the standard deviation of those row averages. Seed noise `s_seed`: average each seed over the rows, then take the standard deviation of those seed averages.
+- `SE = sqrt(s_row² / rows + s_seed² / seeds)` and `t = mean gain / SE`.
+- Accept only if `t > accept_t`, the mean gain is at least `min_gain`, and no guard fails. If SE is zero, reject.
+- A guard fails if its own t is below `-guard_t`, or if it gets worse by more than its hard limit.
+
+The loop:
+
+- Run one seed across all folds first. Drop the proposal if its mean gain is zero or negative; it still counts toward `max_proposals`.
+- Otherwise run the remaining seeds and apply the rule. The critic comes after scoring and may flag concerns, but the rule decides.
+- Log t, mean gain, `s_row` and `s_seed` for every proposal, including rejected and dropped ones, so other thresholds can be replayed.
+- The last accepted experiment stays the champion; a rejected one never changes it. Pallav opens the sealed test set once, at the end of the run.
+- Before the first proposal, the baseline is scored with both log loss and Brier and their noise compared (ticket #37). The choice of `primary_metric` is fixed from that, not by which score accepts more changes.
 
 Rerun tolerance: 1% relative (config).
 
@@ -21,7 +44,7 @@ Approval is needed for full GPU runs, dropping a column, changing the split and 
 
 ## Spend caps
 
-$10 per run and $150 per month during the prototype (config). Enforced outside the model; a breach kills the run.
+$10 per run and $150 per month during the prototype (config). Enforced outside the model; a breach kills the run. Unresolved reservations count against both caps until reconciled (ADR 0009).
 
-Why: the rule is frozen before the first experiment so no agent can move the goalposts. Deriving the threshold from a run-level false-accept budget keeps the chance of accepting noise bounded however many proposals are tried. Calibrating to measured noise stops one fixed margin from being too strict on stable tasks and too loose on noisy ones.
-Trade-off: 25 fits per candidate (5 folds × 5 seeds) is expensive. Small or very noisy tasks may reject real gains. The noise measurement adds a fixed cost at the start of every run.
+Why: the rule is frozen before the first experiment so no agent can move the goalposts. Two noise terms are needed because a lucky seed lifts every row at once, which a row-only test cannot see. The run-level budget keeps the chance of accepting noise at about 5% over 10 proposals.
+Trade-off: 25 fits per proposal (early dropping lowers this). Folds share training data, so true noise is somewhat larger than SE suggests. The lead picks proposals after seeing earlier results on the same rows, so Bonferroni is not a full guarantee; the sealed test set is the final check. A separate confirmation set, alpha spending and nested cross-validation were left out for phase 1 (planning doc 6.1b, section 7).
