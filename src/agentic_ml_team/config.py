@@ -35,8 +35,9 @@ class Settings(BaseSettings):
     worker_cpus: float = Field(default=2, gt=0)
     worker_timeout_s: int = Field(default=1800, ge=1)
 
-    # Most bytes in a hand-built package (`mlteam run --package`). Its files reach the run's job
-    # on the command line, and Windows refuses command lines over 32,767 characters.
+    # Most bytes a hand-built package (`mlteam run --package`) may add to the command line that
+    # starts its job, base64 included. Windows refuses command lines over 32,767 characters, and
+    # the rest of the docker command needs room too.
     hand_built_max_bytes: int = Field(default=16384, ge=1, le=24576)
 
     # Spend caps, from ADR 0007. A run's budget can lower the run cap but not raise it.

@@ -5,6 +5,7 @@ It produces wheels, which run nothing when installed. The images are then built 
 network.
 """
 
+import base64
 import hashlib
 import json
 import tempfile
@@ -44,7 +45,8 @@ def read_hand_built(folder: Path, max_bytes: int) -> dict[str, str]:
     """Read a hand-built model package, given with ``mlteam run --package``: a folder of UTF-8
     text files, without subfolders or links. The run's job writes them out as its package.
 
-    ``max_bytes`` bounds the files as JSON, which is how they reach the job.
+    ``max_bytes`` bounds the argument that carries them to the job, which is what counts
+    towards the command line's limit.
     """
     if not is_plain_folder(folder):
         raise PackageError(f"{folder} is not a regular folder")
@@ -62,7 +64,7 @@ def read_hand_built(folder: Path, max_bytes: int) -> dict[str, str]:
     for name in ("predict.py", "requirements.txt"):
         if name not in files:
             raise PackageError(f"the model package has no {name}")
-    size = len(hand_built_argument(files).encode("utf-8"))
+    size = len(hand_built_argument(files))
     if size > max_bytes:
         raise PackageError(
             f"the hand-built package takes {size} bytes, and the most is {max_bytes} "
@@ -72,14 +74,21 @@ def read_hand_built(folder: Path, max_bytes: int) -> dict[str, str]:
 
 
 def hand_built_argument(files: dict[str, str]) -> str:
-    """How a hand-built package's files are given to the run's job."""
-    return json.dumps({"files": files}, sort_keys=True)
+    """How a hand-built package's files are given to the run's job: JSON, then base64.
+
+    Base64 holds no quotes, backslashes or spaces, so no shell or Windows command line escapes
+    it, and its length is exactly what it adds to the command line.
+    """
+    return base64.b64encode(_canonical(files)).decode("ascii")
 
 
 def hand_built_hypothesis(files: dict[str, str]) -> str:
     """The run key's hypothesis for a hand-built package. Any change to its files changes it."""
-    digest = hashlib.sha256(hand_built_argument(files).encode("utf-8")).hexdigest()
-    return f"hand-{digest[:12]}"
+    return f"hand-{hashlib.sha256(_canonical(files)).hexdigest()[:12]}"
+
+
+def _canonical(files: dict[str, str]) -> bytes:
+    return json.dumps(files, sort_keys=True, ensure_ascii=False).encode("utf-8")
 
 
 def build_package(folder: Path, tag: str, limits: Limits = BUILD_LIMITS) -> str:

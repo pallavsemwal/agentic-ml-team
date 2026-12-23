@@ -227,10 +227,11 @@ def _run(team: Team, state: State) -> State:
             raise MlteamError(
                 "this run has a hand-built package: repeat the command with --package"
             )
-        argument = hand_built_argument(team.hand_built)
+        arguments: tuple[str, ...] = ("--files", hand_built_argument(team.hand_built))
     else:
-        argument = json.dumps({"prediction": spec.model.prediction, "pyarrow": pa.__version__})
-    team.executor.submit(team.run_id, training, team.limits, (argument,))
+        model = {"prediction": spec.model.prediction, "pyarrow": pa.__version__}
+        arguments = (json.dumps(model),)
+    team.executor.submit(team.run_id, training, team.limits, arguments)
     if team.executor.wait(team.run_id).status != RunStatus.SUCCEEDED:
         raise RunEnded("the run's job did not succeed")
     return state

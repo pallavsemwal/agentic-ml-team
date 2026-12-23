@@ -9,7 +9,9 @@ A step reports by writing to its output folder:
 - ``artifacts/``: files to keep.
 
 The evaluator's scores of the run's model package are added as ``<split>_<metric>``, for example
-``validation_accuracy``, once they are recorded in Postgres.
+``validation_accuracy``, once they are recorded in Postgres. Only the evaluator writes names that
+start with a split: a step's metrics with such names are left out and listed in the
+``mlteam.ignored_metrics`` tag, so a step cannot pass off a number of its own as a score.
 
 That folder is written by code we do not trust, so links are never followed.
 """
@@ -33,6 +35,8 @@ from agentic_ml_team.untrusted import is_plain_file, is_plain_folder
 RUN_ID_TAG = "mlteam.run_id"
 ATTEMPT_TAG = "mlteam.attempt"
 COMPLETE_TAG = "mlteam.complete"
+IGNORED_TAG = "mlteam.ignored_metrics"
+SCORE_PREFIXES = ("validation_", "test_")
 
 _MAX_METRICS_BYTES = 1_000_000
 _MLFLOW_STATUS = {
@@ -58,6 +62,7 @@ class MlflowTracker:
         self._url = url.rstrip("/")
 
     def publish(self, run: Run, output: Path, scores: dict[str, float]) -> None:
+        assert all(name.startswith(SCORE_PREFIXES) for name in scores), scores
         metrics = read_metrics(output)
         self._check_reachable()
 
@@ -97,6 +102,10 @@ class MlflowTracker:
                 return
             client.delete_run(earlier.info.run_id)  # Left by an interrupted publish.
 
+        ignored = sorted(name for name in metrics if name.startswith(SCORE_PREFIXES))
+        metrics = {name: value for name, value in metrics.items() if name not in ignored}
+        if ignored:
+            tags[IGNORED_TAG] = ", ".join(ignored)[:5000]
         started_ms = int(run.created_at.timestamp() * 1000)
         created = client.create_run(
             experiment_id, start_time=started_ms, tags=tags, run_name=str(run.id)

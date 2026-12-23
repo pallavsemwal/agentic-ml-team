@@ -110,6 +110,26 @@ def test_test_score_is_added_once_the_test_set_is_opened(
     assert tracked.data.metrics == {**expected_metrics(data), **SCORED, "test_accuracy": 1.0}
 
 
+def test_step_cannot_pass_off_its_own_numbers_as_scores(
+    mlflow: MlflowClient,
+    db: Engine,
+    runs_root: Path,
+    data: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metrics = {"validation_accuracy": 0.123, "test_accuracy": 0.456, "loss": 0.5}
+    step = list(execution.PLACEHOLDER_STEP)
+    step[-1] += f"\nPath('/output/metrics.json').write_text({json.dumps(json.dumps(metrics))})\n"
+    monkeypatch.setattr(execution, "PLACEHOLDER_STEP", tuple(step))
+
+    result = mlteam_run(data)
+
+    assert result.exit_code == 0, result.output
+    [tracked] = find(mlflow, db)
+    assert tracked.data.metrics == {"loss": 0.5, **SCORED}
+    assert tracked.data.tags["mlteam.ignored_metrics"] == "test_accuracy, validation_accuracy"
+
+
 def test_status_never_comes_from_mlflow(
     mlflow: MlflowClient, db: Engine, runs_root: Path, data: Path
 ) -> None:

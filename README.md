@@ -75,7 +75,7 @@ Git; never commit credentials.
 | `MLTEAM_MLFLOW_URL` | MLflow tracking server. Required |
 | `MLTEAM_RUNS_DIR` | Where run directories go. Default: `runs/` in the current folder |
 | `MLTEAM_WORKER_*` | Memory, CPU and time limits for each job. See `.env.example` |
-| `MLTEAM_HAND_BUILT_MAX_BYTES` | Most bytes in a hand-built package. Default: 16384; at most 24576 |
+| `MLTEAM_HAND_BUILT_MAX_BYTES` | Most bytes a hand-built package adds to its job's command line. Default: 16384; at most 24576 |
 | `MLTEAM_EVALUATION_DIR` | Split manifests, training rows and sealed test sets, including labels. Keep it private. Default: `evaluation/` in the current folder |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
@@ -87,7 +87,8 @@ Git; never commit credentials.
 
 When a run ends, its metrics and artifacts are copied to MLflow, at http://127.0.0.1:5001 by
 default, tagged `mlteam.run_id`. Its scores follow once they are recorded, as
-`validation_<metric>` and `test_<metric>`. If MLflow is down, the run is still recorded, and
+`validation_<metric>` and `test_<metric>`. Only the evaluator writes those names: a step's own
+metrics named like that are left out, and listed in the `mlteam.ignored_metrics` tag. If MLflow is down, the run is still recorded, and
 `uv run mlteam publish <run>` copies the results later.
 
 ### Spend caps
@@ -114,8 +115,10 @@ A run can also use a package you wrote, in place of the agents' baseline:
 uv run mlteam run --data data/titanic/train.csv --brief "Predict survival" --package examples/titanic-hand-built
 ```
 
-The folder holds `predict.py`, `requirements.txt` and any other text files, without subfolders,
-up to `MLTEAM_HAND_BUILT_MAX_BYTES` in all. No agent is asked anything. The run's job leaves the
+The folder holds `predict.py`, `requirements.txt` and any other text files, without subfolders.
+The files reach the run's job on its command line, base64-encoded, and may add at most
+`MLTEAM_HAND_BUILT_MAX_BYTES` to it: about three quarters of that in ordinary code, less if
+the files are full of quotes or backslashes. No agent is asked anything. The run's job leaves the
 files as its package, which is then built and scored as usual. The run key's hypothesis is
 `hand-` and a hash of the files, so changing a file starts a new run, and repeating the command
 with the same files reports or resumes the same one.
@@ -156,19 +159,26 @@ just fails to connect, which only shows in the logs if the code prints it.
 
 ### Phase 0 gate
 
-The phase 0 gate checks the foundations on real data: it fetches Titanic with
-`mlteam data fetch titanic`, runs the hand-built package in `examples/titanic-hand-built` with
-`mlteam run --package`, and checks that it is scored on validation, recorded in Postgres and
-MLflow under the same run ID, scored on the sealed test set once after approval and refused the
-second time, and that a package looking for test labels, secrets or the network finds none. It
-needs Postgres, Docker and a Kaggle key, and is not part of CI:
+The phase 0 gate checks the foundations on real data. It fetches Titanic with
+`mlteam data fetch titanic` and runs the hand-built package in `examples/titanic-hand-built` with
+`mlteam run --package`. It then checks that:
+
+- the package is scored on validation, and recorded in Postgres and MLflow under the same run ID;
+- the sealed test set is scored once after approval and refused the second time;
+- a package looking for test labels, secrets or the network finds none, and a probe that does
+  find something fails the run.
+
+It needs Postgres, Docker and a Kaggle key, and is not part of CI:
 
 ```sh
 uv run pytest -m gate
 ```
 
-It uses a throwaway database, evaluation folder and MLflow, so it never opens the real sealed
-test set.
+It uses a throwaway database, evaluation folder and MLflow. That alone would not keep the
+benchmark apart: the split depends only on the data and the seed, so freezing the real Titanic
+file anywhere sets aside the same test rows as a real campaign. The gate therefore never reads
+or scores Titanic's test rows. Real Titanic is scored on validation only, and the sealed test set
+checks use a made-up Titanic-shaped table, new each time.
 
 ## Development
 

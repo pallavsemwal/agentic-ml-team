@@ -1,5 +1,6 @@
 """``mlteam run --package``: a hand-built model package, run and scored like the agents' own."""
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from sqlalchemy import Engine, text
 from typer.testing import CliRunner, Result
 
 from agentic_ml_team.cli import app
+from agentic_ml_team.packages import hand_built_argument
 from fake_claude import FakeClaude
 
 Freeze = Callable[[Path, str], None]
@@ -119,6 +121,38 @@ def test_same_package_reports_the_run_and_a_changed_one_is_a_new_run(
     assert agents.exit_code == 0, agents.output
     assert sum("/h000/" in run["run_key"] for run in rows(db, "runs")) == 1
     assert claude.nodes() == ["detect", "baseline"]
+
+
+def test_files_reach_the_job_as_one_unescaped_argument_of_the_measured_size(
+    db: Engine,
+    runs_root: Path,
+    data: Path,
+    package: Path,
+    claude: FakeClaude,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Quotes and backslashes are what JSON and Windows command lines escape, each doubling them.
+    # Passed as JSON, these files would make a command line of about 33,000 characters.
+    predict = PREDICT + "# " + '"\\' * 4000 + "\n"
+    (package / "predict.py").write_text(predict, encoding="utf-8")
+    files = {p.name: p.read_bytes().decode("utf-8") for p in package.iterdir()}
+    argument = hand_built_argument(files)
+    assert re.fullmatch(r"[A-Za-z0-9+/=]+", argument)
+    monkeypatch.setenv("MLTEAM_HAND_BUILT_MAX_BYTES", str(len(argument)))
+
+    result = mlteam_run(data, "--package", package)
+
+    assert result.exit_code == 0, result.output
+    [run] = rows(db, "runs")
+    left = runs_root / str(run["id"]) / "outputs" / "attempt-1" / "package"
+    assert (left / "predict.py").read_text(encoding="utf-8") == predict
+    assert rows(db, "scores")[0]["value"] == validation_score(data)
+
+    monkeypatch.setenv("MLTEAM_HAND_BUILT_MAX_BYTES", str(len(argument) - 1))
+    (package / "predict.py").write_text(predict + "\n", encoding="utf-8")
+    refused = mlteam_run(data, "--package", package)
+    assert refused.exit_code == 1
+    assert "(MLTEAM_HAND_BUILT_MAX_BYTES)" in refused.output
 
 
 @pytest.mark.parametrize(
