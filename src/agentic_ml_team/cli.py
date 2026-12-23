@@ -48,19 +48,40 @@ app.add_typer(data_app, name="data")
 @data_app.command("fetch")
 def data_fetch(
     competition: Annotated[str, typer.Argument(help="Kaggle competition, as in its URL.")],
+    overwrite: Annotated[
+        bool,
+        typer.Option(
+            help="Replace fetched files you changed locally, and local files with the same "
+            "name as a new Kaggle file."
+        ),
+    ] = False,
 ) -> None:
-    """Download a Kaggle competition's files and record their version."""
+    """Download a Kaggle competition's files and record their version.
+
+    Files you add to the folder are kept. Fetched files you changed stop the fetch unless
+    --overwrite is given.
+    """
     from agentic_ml_team.kaggle_data import fetch, load_kaggle_settings
 
     with _explain_errors():
-        fetched = fetch(load_kaggle_settings(), competition)
+        fetched = fetch(load_kaggle_settings(), competition, overwrite=overwrite)
     typer.echo(f"Fetched {competition} into {fetched.folder}")
     for name, digest in fetched.files.items():
         typer.echo(f"  {name}  sha256 {digest[:12]}")
+    for label, names in (
+        ("Restored missing", fetched.restored),
+        ("Overwrote local changes to", fetched.replaced),
+        ("Removed, no longer on Kaggle", fetched.removed),
+        ("Kept local files", fetched.kept),
+    ):
+        if names:
+            typer.echo(f"{label}: {', '.join(names)}")
     if fetched.previous is None:
         typer.echo(f"Version: {fetched.version[:12]}")
-    elif fetched.previous == fetched.version:
+    elif fetched.previous == fetched.version and not (fetched.restored or fetched.replaced):
         typer.echo(f"Version: {fetched.version[:12]} (unchanged)")
+    elif fetched.previous == fetched.version:
+        typer.echo(f"Version: {fetched.version[:12]} (unchanged on Kaggle; local files repaired)")
     else:
         typer.echo(
             f"Version: {fetched.version[:12]}, changed from {fetched.previous[:12]}. "

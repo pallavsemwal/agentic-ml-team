@@ -98,8 +98,8 @@ def credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KAGGLE_KEY", KEY)
 
 
-def fetch(competition: str = "titanic") -> Result:
-    result = CliRunner().invoke(app, ["data", "fetch", competition])
+def fetch(competition: str = "titanic", *options: str) -> Result:
+    result = CliRunner().invoke(app, ["data", "fetch", competition, *options])
     # Whatever happened, no credential is in anything the command printed.
     assert KEY not in result.output
     assert TOKEN not in result.output
@@ -182,6 +182,146 @@ def test_files_that_mlteam_did_not_fetch_are_left_alone(
     assert "was not fetched by mlteam" in result.output
     assert mine.read_bytes() == b"my own copy"
     assert kaggle.requests == []
+
+
+def test_files_added_after_a_fetch_survive_a_changed_refresh(
+    tmp_path: Path, kaggle: FakeKaggle, credentials: None
+) -> None:
+    assert fetch().exit_code == 0
+    folder = tmp_path / "data" / "titanic"
+    (folder / "notes.md").write_bytes(b"my notes")
+    (folder / "features").mkdir()
+    (folder / "features" / "age.csv").write_bytes(b"PassengerId,Age\n1,22\n")
+    kaggle.files = {**TITANIC, "train.csv": b"PassengerId,Survived\n1,1\n"}
+
+    result = fetch()
+
+    assert result.exit_code == 0, result.output
+    assert (folder / "train.csv").read_bytes() == b"PassengerId,Survived\n1,1\n"
+    assert (folder / "notes.md").read_bytes() == b"my notes"
+    assert (folder / "features" / "age.csv").read_bytes() == b"PassengerId,Age\n1,22\n"
+    assert "Kept local files: features/age.csv, notes.md" in result.output
+    # The version and the record cover Kaggle's files only, never the added ones.
+    saved = record(tmp_path)
+    assert saved["files"] == {name: hash_file(folder / name) for name in kaggle.files}
+    assert "changed from" in result.output
+
+
+def test_files_added_after_a_fetch_survive_an_unchanged_refresh(
+    tmp_path: Path, kaggle: FakeKaggle, credentials: None
+) -> None:
+    assert fetch().exit_code == 0
+    version = record(tmp_path)["version"]
+    assert isinstance(version, str)
+    notes = tmp_path / "data" / "titanic" / "notes.md"
+    notes.write_bytes(b"my notes")
+
+    result = fetch()
+
+    assert result.exit_code == 0, result.output
+    assert notes.read_bytes() == b"my notes"
+    assert f"Version: {version[:12]} (unchanged)" in result.output
+    assert record(tmp_path)["version"] == version
+
+
+def test_a_missing_fetched_file_is_restored_and_not_called_unchanged(
+    tmp_path: Path, kaggle: FakeKaggle, credentials: None
+) -> None:
+    assert fetch().exit_code == 0
+    version = record(tmp_path)["version"]
+    assert isinstance(version, str)
+    folder = tmp_path / "data" / "titanic"
+    (folder / "test.csv").unlink()
+
+    result = fetch()
+
+    assert result.exit_code == 0, result.output
+    assert (folder / "test.csv").read_bytes() == TITANIC["test.csv"]
+    assert "Restored missing: test.csv" in result.output
+    assert f"Version: {version[:12]} (unchanged)" not in result.output
+    assert "local files repaired" in result.output
+    assert record(tmp_path)["version"] == version
+
+
+def test_a_locally_changed_fetched_file_stops_the_fetch(
+    tmp_path: Path, kaggle: FakeKaggle, credentials: None
+) -> None:
+    assert fetch().exit_code == 0
+    before = (tmp_path / "data" / "titanic.mlteam.json").read_bytes()
+    train = tmp_path / "data" / "titanic" / "train.csv"
+    train.write_bytes(b"PassengerId,Survived\n1,1\n")
+    requests = len(kaggle.requests)
+
+    result = fetch()
+
+    assert result.exit_code == 1
+    assert "changed since the last fetch: train.csv" in result.output
+    assert "--overwrite" in result.output
+    assert train.read_bytes() == b"PassengerId,Survived\n1,1\n"
+    assert (tmp_path / "data" / "titanic.mlteam.json").read_bytes() == before
+    assert len(kaggle.requests) == requests  # Stopped before downloading anything.
+
+
+def test_overwrite_replaces_a_locally_changed_fetched_file(
+    tmp_path: Path, kaggle: FakeKaggle, credentials: None
+) -> None:
+    assert fetch().exit_code == 0
+    version = record(tmp_path)["version"]
+    assert isinstance(version, str)
+    folder = tmp_path / "data" / "titanic"
+    (folder / "train.csv").write_bytes(b"edited")
+    (folder / "notes.md").write_bytes(b"my notes")
+
+    result = fetch("titanic", "--overwrite")
+
+    assert result.exit_code == 0, result.output
+    assert (folder / "train.csv").read_bytes() == TITANIC["train.csv"]
+    assert (folder / "notes.md").read_bytes() == b"my notes"
+    assert "Overwrote local changes to: train.csv" in result.output
+    assert f"Version: {version[:12]} (unchanged)" not in result.output
+    assert record(tmp_path)["version"] == version
+
+
+def test_a_local_file_named_like_a_new_kaggle_file_stops_the_fetch(
+    tmp_path: Path, kaggle: FakeKaggle, credentials: None
+) -> None:
+    assert fetch().exit_code == 0
+    before = (tmp_path / "data" / "titanic.mlteam.json").read_bytes()
+    folder = tmp_path / "data" / "titanic"
+    mine = folder / "extra.csv"
+    mine.write_bytes(b"my own extra")
+    kaggle.files = {**TITANIC, "extra.csv": b"kaggle extra", "train.csv": b"new train"}
+
+    result = fetch()
+
+    assert result.exit_code == 1
+    assert "not fetched by mlteam: extra.csv" in result.output
+    assert mine.read_bytes() == b"my own extra"
+    assert (folder / "train.csv").read_bytes() == TITANIC["train.csv"]
+    assert (tmp_path / "data" / "titanic.mlteam.json").read_bytes() == before
+
+    forced = fetch("titanic", "--overwrite")
+
+    assert forced.exit_code == 0, forced.output
+    assert mine.read_bytes() == b"kaggle extra"
+    assert (folder / "train.csv").read_bytes() == b"new train"
+    assert "Overwrote local changes to: extra.csv" in forced.output
+
+
+def test_a_file_dropped_by_kaggle_is_removed_but_local_files_are_kept(
+    tmp_path: Path, kaggle: FakeKaggle, credentials: None
+) -> None:
+    assert fetch().exit_code == 0
+    folder = tmp_path / "data" / "titanic"
+    (folder / "notes.md").write_bytes(b"my notes")
+    kaggle.files = {"train.csv": TITANIC["train.csv"]}
+
+    result = fetch()
+
+    assert result.exit_code == 0, result.output
+    assert sorted(p.name for p in folder.iterdir()) == ["notes.md", "train.csv"]
+    assert "Removed, no longer on Kaggle: test.csv" in result.output
+    assert record(tmp_path)["files"] == {"train.csv": hash_file(folder / "train.csv")}
 
 
 def test_unaccepted_rules_stop_the_fetch_and_say_what_to_do(

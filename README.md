@@ -27,8 +27,11 @@ uv run mlteam run --data data/titanic/train.csv --brief "Predict survival" --bud
 `data fetch` downloads a Kaggle competition's files into `data/<competition>/` and records their
 version, a hash of the files, in `data/<competition>.mlteam.json`. Accept the competition's rules
 on Kaggle first: until then Kaggle refuses, and the command says so. Fetching again reports
-whether the files changed. Files in `data/<competition>/` that `mlteam` did not fetch are left
-alone. The Kaggle key is used only by this command and is never printed or recorded.
+whether the files changed, checks the fetched files against their recorded hashes and restores
+any that are missing. Files you add to `data/<competition>/` are kept. If you edited a fetched
+file, or added one with the same name as a new Kaggle file, the fetch stops and names it;
+`--overwrite` replaces it with Kaggle's. The Kaggle key or token is used only by this command
+and is never printed or recorded.
 
 `freeze` fixes the target, metric and split for that version of the data, once. A run is
 refused until its data is frozen, and then gets only the training rows. The data must be one
@@ -77,7 +80,7 @@ Git; never commit credentials.
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL` | The model for each agent. Default: `claude-sonnet-5-5` |
 | `MLTEAM_DOCKER_USD_PER_HOUR` | Price of local compute. Default: 0 |
-| `KAGGLE_USERNAME`, `KAGGLE_KEY` | Kaggle, for `mlteam data fetch`. Or `kaggle.json` in `~/.kaggle` |
+| `KAGGLE_API_TOKEN`, or `KAGGLE_USERNAME` and `KAGGLE_KEY` | Kaggle, for `mlteam data fetch`. Or `access_token` or `kaggle.json` in `~/.kaggle` |
 | `MLTEAM_DATA_DIR` | Where fetched data goes. Default: `data/` in the current folder |
 | `POSTGRES_*`, `MLFLOW_PORT` | Settings for the local containers |
 
