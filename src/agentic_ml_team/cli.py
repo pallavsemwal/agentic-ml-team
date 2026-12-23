@@ -41,6 +41,33 @@ def main() -> None:
     """Agentic ML Team."""
 
 
+data_app = typer.Typer(help="Datasets.", no_args_is_help=True)
+app.add_typer(data_app, name="data")
+
+
+@data_app.command("fetch")
+def data_fetch(
+    competition: Annotated[str, typer.Argument(help="Kaggle competition, as in its URL.")],
+) -> None:
+    """Download a Kaggle competition's files and record their version."""
+    from agentic_ml_team.kaggle_data import fetch, load_kaggle_settings
+
+    with _explain_errors():
+        fetched = fetch(load_kaggle_settings(), competition)
+    typer.echo(f"Fetched {competition} into {fetched.folder}")
+    for name, digest in fetched.files.items():
+        typer.echo(f"  {name}  sha256 {digest[:12]}")
+    if fetched.previous is None:
+        typer.echo(f"Version: {fetched.version[:12]}")
+    elif fetched.previous == fetched.version:
+        typer.echo(f"Version: {fetched.version[:12]} (unchanged)")
+    else:
+        typer.echo(
+            f"Version: {fetched.version[:12]}, changed from {fetched.previous[:12]}. "
+            "Data frozen at the old version keeps its rules; freeze the new files to use them"
+        )
+
+
 @app.command()
 def version() -> None:
     """Print the installed version."""
