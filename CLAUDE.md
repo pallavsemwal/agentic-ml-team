@@ -10,7 +10,24 @@ Decisions: `docs/adr/`. Setup and commands: `README.md`.
 3. Pick a ticket whose blockers are all closed. Work on one branch per ticket,
    `ticket/<number>-<slug>`, cut from the latest `main`.
 4. Open a pull request whose description says `Closes #<number>`. CI must pass.
-5. Pallav reviews and merges. Don't merge pull requests yourself.
+5. A separate review session checks the pull request before Pallav sees it (below).
+6. Pallav reviews and merges. Don't merge pull requests yourself.
+
+## Sessions
+
+- **One worktree per session.** Every session works in its own git worktree under
+  `.claude/worktrees/`, on its `ticket/<number>-<slug>` branch. The main checkout stays on
+  `main` and is never used for ticket work.
+- **One fresh session per ticket.** A session starts a ticket with a clean context and ends
+  when the ticket's pull request merges. Its worktree is removed after the merge.
+- **Whole ticket up front.** A session gets the issue, the planning doc sections it cites
+  (`docs/planning/`) and these rules at the start, and runs to an open pull request without
+  checking back. Ask Pallav only where the ticket or these rules require it (for example a
+  key, an approval, or a test that seems wrong).
+- **Review before Pallav.** A separate review session, not the author, checks each pull
+  request against the issue's acceptance criteria one by one and against `docs/planning/`,
+  and posts its findings on the pull request. The author fixes them before the pull request
+  goes to Pallav.
 
 ## Tests
 
@@ -24,3 +41,8 @@ behaviour just as strictly, and list each changed test in the pull request descr
 ## Branches
 
 Don't push directly to `main`, except for trivial docs fixes Pallav asks for.
+
+## Keys
+
+Name every key a ticket needs up front. Put placeholders in `.env.example`; real values go
+only in `.env`, which is never committed.

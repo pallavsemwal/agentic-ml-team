@@ -35,6 +35,7 @@ Title: the behaviour delivered, in glossary terms.
 ```markdown
 Parent: #<spec issue>
 ADRs: <links, if any>
+Sources: <planning doc sections this ticket implements, if any>
 
 ## What and why
 The end-to-end behaviour this adds and why it matters. No file paths.
@@ -47,4 +48,11 @@ Which of the spec's seams covers this.
 
 ## Blocked by
 - #<number>, or "None"
+
+## Rules
+Never delete, skip or weaken a test to make checks pass; a wrong test is explained in the PR for Pallav to decide. Every limit is a config value.
 ```
+
+Each ticket should hold everything a fresh session needs to run to a pull request without
+checking back: the issue, the planning sections it cites and the rules (`CLAUDE.md`,
+Sessions).

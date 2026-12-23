@@ -25,6 +25,9 @@ dist/
 /mlartifacts/
 mlflow.db
 
+# Claude Code session worktrees
+.claude/worktrees/
+
 # Editors / OS
 .idea/
 .vscode/
