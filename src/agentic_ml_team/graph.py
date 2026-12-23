@@ -1,7 +1,8 @@
 """Graph: the supervisor graph that runs a run's steps in a fixed order, checkpointed to Postgres.
 
-detect -> baseline -> run -> evaluate. Each step's result is checkpointed before the next
-starts, so a run that stops, for whatever reason, resumes after its last finished step. The
+detect -> baseline -> run -> evaluate. A run with a hand-built package (``mlteam run
+--package``) needs no agents, so it starts at run. Each step's result is checkpointed before the
+next starts, so a run that stops, for whatever reason, resumes after its last finished step. The
 run's job is submitted once: the executor knows whether it already was.
 
 Only one command drives a run at a time; others wait, and take over if it stops.
@@ -12,6 +13,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, TypedDict
 from uuid import UUID
@@ -31,7 +33,7 @@ from agentic_ml_team.evaluator import EvaluationError, Evaluator
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.frozen import require_rules, training_rows
 from agentic_ml_team.llm import InvalidOutput, Llm, check_model
-from agentic_ml_team.packages import PackageError
+from agentic_ml_team.packages import PackageError, hand_built_argument
 from agentic_ml_team.scoring import ScoringError, score_run
 from agentic_ml_team.spec import (
     BaselineResult,
@@ -84,6 +86,9 @@ class Team:
     run_id: UUID
     data: Path
     refs: tuple[str, ...]
+    # The files of a hand-built package. The run key names them, so a run that has one always
+    # gets the same files back when it resumes.
+    hand_built: dict[str, str] | None = None
 
 
 def needs_driving(engine: Engine, database_url: str, run: Run) -> bool:
@@ -128,13 +133,19 @@ def _build(team: Team | None, saver: PostgresSaver) -> Any:
         "run": lambda state: _run(_need(team), state),
         "evaluate": lambda state: _evaluate(_need(team), state),
     }
-    previous = START
     for name in STEPS:
         builder.add_node(name, steps[name])
+    builder.add_conditional_edges(START, _first_step, ["detect", "run"])
+    for previous, name in pairwise(STEPS):
         builder.add_edge(previous, name)
-        previous = name
-    builder.add_edge(previous, END)
+    builder.add_edge(STEPS[-1], END)
     return builder.compile(checkpointer=saver)
+
+
+def _first_step(state: State) -> str:
+    """A hand-built package skips the agents: there is nothing for them to choose."""
+    spec = ModelSpec.model_validate(state["spec"])
+    return "run" if spec.model.strategy == "hand_built" else "detect"
 
 
 def _need(team: Team | None) -> Team:
@@ -151,7 +162,7 @@ def _first_spec(team: Team, run: Run) -> ModelSpec:
     with Session(team.engine) as session:
         rules = require_rules(session, run.data_hash)
     training = pq.read_table(training_rows(team.engine, team.evaluation_dir, run.data_hash))
-    return ModelSpec(
+    spec = ModelSpec(
         problem=Problem(brief=run.brief, target=rules.target, refs=list(team.refs)),
         data=Data(
             version=run.data_hash,
@@ -165,6 +176,12 @@ def _first_spec(team: Team, run: Run) -> ModelSpec:
         ),
         evidence={"sources": [Source(claim="target, metric and split", source="mlteam freeze")]},
     )
+    if team.hand_built is not None:
+        spec.model.strategy = "hand_built"
+        spec.evidence.sources.append(
+            Source(claim="hand-built model package", source="mlteam run --package")
+        )
+    return spec
 
 
 def _detect(team: Team, state: State) -> State:
@@ -205,8 +222,15 @@ def _run(team: Team, state: State) -> State:
     _check_active(team)
     run = team.executor.refresh(team.run_id)
     training = training_rows(team.engine, team.evaluation_dir, run.data_hash)
-    model = {"prediction": spec.model.prediction, "pyarrow": pa.__version__}
-    team.executor.submit(team.run_id, training, team.limits, (json.dumps(model),))
+    if spec.model.strategy == "hand_built":
+        if team.hand_built is None:
+            raise MlteamError(
+                "this run has a hand-built package: repeat the command with --package"
+            )
+        argument = hand_built_argument(team.hand_built)
+    else:
+        argument = json.dumps({"prediction": spec.model.prediction, "pyarrow": pa.__version__})
+    team.executor.submit(team.run_id, training, team.limits, (argument,))
     if team.executor.wait(team.run_id).status != RunStatus.SUCCEEDED:
         raise RunEnded("the run's job did not succeed")
     return state
@@ -229,6 +253,7 @@ def _evaluate(team: Team, state: State) -> State:
     except ScoringError as error:
         # For example, the data file changed: the user can put it back and resume.
         raise MlteamError(f"cannot score the run: {error}") from error
+    team.executor.try_publish(run)
     spec.evaluation.validation_score = outcome.score.value
     return {"spec": spec.model_dump()}
 

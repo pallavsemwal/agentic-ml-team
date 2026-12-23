@@ -8,6 +8,9 @@ A step reports by writing to its output folder:
 - ``metrics.json``: an object of metric names and finite numbers.
 - ``artifacts/``: files to keep.
 
+The evaluator's scores of the run's model package are added as ``<split>_<metric>``, for example
+``validation_accuracy``, once they are recorded in Postgres.
+
 That folder is written by code we do not trust, so links are never followed.
 """
 
@@ -16,6 +19,7 @@ import io
 import json
 import math
 import os
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -43,15 +47,17 @@ class TrackingError(MlteamError):
 
 
 class Tracker(Protocol):
-    def publish(self, run: Run, output: Path) -> None:
-        """Copy the results of the run's current attempt, unless that already happened."""
+    def publish(self, run: Run, output: Path, scores: dict[str, float]) -> None:
+        """Copy the results of the run's current attempt, unless that already happened, and
+        any of its scores that are not there yet.
+        """
 
 
 class MlflowTracker:
     def __init__(self, url: str) -> None:
         self._url = url.rstrip("/")
 
-    def publish(self, run: Run, output: Path) -> None:
+    def publish(self, run: Run, output: Path, scores: dict[str, float]) -> None:
         metrics = read_metrics(output)
         self._check_reachable()
 
@@ -63,11 +69,13 @@ class MlflowTracker:
         try:
             # MLflow prints links with emoji, which some Windows terminals cannot show.
             with contextlib.redirect_stdout(io.StringIO()):
-                self._publish(run, output, metrics)
+                self._publish(run, output, metrics, scores)
         except (MlflowException, OSError) as error:
             raise TrackingError(f"MLflow did not accept the results: {error}") from error
 
-    def _publish(self, run: Run, output: Path, metrics: dict[str, float]) -> None:
+    def _publish(
+        self, run: Run, output: Path, metrics: dict[str, float], scores: dict[str, float]
+    ) -> None:
         from mlflow import MlflowClient
         from mlflow.entities import Metric, Param
 
@@ -81,6 +89,11 @@ class MlflowTracker:
         query = " and ".join(f"tags.`{tag}` = '{value}'" for tag, value in tags.items())
         for earlier in client.search_runs([experiment_id], query):
             if earlier.data.tags.get(COMPLETE_TAG) == "true":
+                missing = {k: v for k, v in scores.items() if k not in earlier.data.metrics}
+                now_ms = int(time.time() * 1000)
+                new = [Metric(key, value, now_ms, 0) for key, value in missing.items()]
+                if new:
+                    client.log_batch(earlier.info.run_id, metrics=new)
                 return
             client.delete_run(earlier.info.run_id)  # Left by an interrupted publish.
 
@@ -98,7 +111,9 @@ class MlflowTracker:
         }
         client.log_batch(
             mlflow_id,
-            metrics=[Metric(key, value, started_ms, 0) for key, value in metrics.items()],
+            metrics=[
+                Metric(key, value, started_ms, 0) for key, value in {**metrics, **scores}.items()
+            ],
             params=[Param(key, value) for key, value in params.items()],
         )
         for path, folder in find_artifacts(output):

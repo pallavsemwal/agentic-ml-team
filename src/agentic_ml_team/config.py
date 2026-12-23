@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     worker_cpus: float = Field(default=2, gt=0)
     worker_timeout_s: int = Field(default=1800, ge=1)
 
+    # Most bytes in a hand-built package (`mlteam run --package`). Its files reach the run's job
+    # on the command line, and Windows refuses command lines over 32,767 characters.
+    hand_built_max_bytes: int = Field(default=16384, ge=1, le=24576)
+
     # Spend caps, from ADR 0007. A run's budget can lower the run cap but not raise it.
     run_cap_usd: Decimal = Field(default=Decimal(10), gt=0)
     month_cap_usd: Decimal = Field(default=Decimal(150), gt=0)

@@ -32,6 +32,10 @@ def expected_metrics(data: Path) -> dict[str, float]:
     return {"data_files": 1, "data_bytes": training.stat().st_size}
 
 
+# The run's validation score: every row is 1, and so is the baseline's prediction.
+SCORED = {"validation_accuracy": 1.0}
+
+
 def mlteam(*args: str) -> Result:
     return CliRunner().invoke(app, args)
 
@@ -66,7 +70,7 @@ def test_metrics_and_artifacts_are_found_by_run_id(
     assert result.exit_code == 0, result.output
     assert "Warning" not in result.output
     [tracked] = find(mlflow, db)
-    assert tracked.data.metrics == expected_metrics(data)
+    assert tracked.data.metrics == {**expected_metrics(data), **SCORED}
     assert tracked.data.params["run_key"] == row(db)["run_key"]
     assert tracked.data.params["seed"] == "42"
     assert artifacts(mlflow, tracked) == ["data_files.txt"]
@@ -88,6 +92,22 @@ def test_terminal_without_emoji(
     assert result.returncode == 0, result.stderr
     assert "Status: succeeded" in result.stdout
     assert len(find(mlflow, db)) == 1
+
+
+def test_test_score_is_added_once_the_test_set_is_opened(
+    mlflow: MlflowClient, db: Engine, runs_root: Path, data: Path
+) -> None:
+    assert mlteam_run(data).exit_code == 0
+    run_key = row(db)["run_key"]
+    mlteam("final-test", run_key)
+    assert mlteam("approve", run_key).exit_code == 0
+
+    scored = mlteam("final-test", run_key)
+
+    assert scored.exit_code == 0, scored.output
+    assert "Warning" not in scored.output
+    [tracked] = find(mlflow, db)
+    assert tracked.data.metrics == {**expected_metrics(data), **SCORED, "test_accuracy": 1.0}
 
 
 def test_status_never_comes_from_mlflow(
@@ -120,7 +140,8 @@ def test_unreachable_mlflow_is_reported_and_results_can_be_published_later(
     published = mlteam("publish", str(row(db)["id"]))
 
     assert published.exit_code == 0, published.output
-    assert len(find(mlflow, db)) == 1
+    [tracked] = find(mlflow, db)
+    assert tracked.data.metrics == {**expected_metrics(data), **SCORED}
 
 
 def test_each_attempt_is_tracked_even_when_it_fails(
@@ -139,7 +160,7 @@ def test_each_attempt_is_tracked_even_when_it_fails(
     tracked = {run.data.tags["mlteam.attempt"]: run for run in find(mlflow, db)}
     assert tracked["1"].data.metrics == {"loss": 0.5}
     assert tracked["1"].info.status == "FAILED"
-    assert tracked["2"].data.metrics == expected_metrics(data)
+    assert tracked["2"].data.metrics == {**expected_metrics(data), **SCORED}
 
 
 def test_links_in_the_output_are_not_followed(

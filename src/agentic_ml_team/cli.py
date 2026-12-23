@@ -19,7 +19,12 @@ from agentic_ml_team.approvals import Verdict, decide, describe, waiting_request
 from agentic_ml_team.config import Settings, load_settings
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.execution import Executor
-from agentic_ml_team.packages import build_package, resolve_package
+from agentic_ml_team.packages import (
+    build_package,
+    hand_built_hypothesis,
+    read_hand_built,
+    resolve_package,
+)
 from agentic_ml_team.run_key import BASELINE_HYPOTHESIS, Rung, RunKey, dataset_name, hash_data
 from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_run
 from agentic_ml_team.spend import Caps
@@ -122,8 +127,21 @@ def run(
     retry: Annotated[
         bool, typer.Option("--retry", help="Retry a failed or cancelled run.")
     ] = False,
+    package: Annotated[
+        Path | None,
+        typer.Option(
+            exists=True,
+            file_okay=False,
+            resolve_path=True,
+            help="Use this hand-built model package, a folder with predict.py and "
+            "requirements.txt, instead of the agents' baseline.",
+        ),
+    ] = None,
 ) -> None:
-    """Start a run and wait for it, or report the existing one for the same data and seed."""
+    """Start a run and wait for it, or report the existing one for the same data and seed.
+
+    With --package, the run uses a hand-built model package and no agents.
+    """
     if not brief.strip():
         raise typer.BadParameter("must not be empty", param_hint="--brief")
     with _explain_errors():
@@ -132,7 +150,13 @@ def run(
 
         settings = load_settings()
         _models(settings).check()
-        key = RunKey(dataset_name(data), hash_data(data), BASELINE_HYPOTHESIS, seed, Rung.FULL)
+        hand_built = (
+            None if package is None else read_hand_built(package, settings.hand_built_max_bytes)
+        )
+        hypothesis = (
+            BASELINE_HYPOTHESIS if hand_built is None else hand_built_hypothesis(hand_built)
+        )
+        key = RunKey(dataset_name(data), hash_data(data), hypothesis, seed, Rung.FULL)
         request = RunRequest(key, data, brief, tuple(refs or ()), budget)
         start = retry_failed_run if retry else start_run
         engine = connect(settings.database_url.get_secret_value())
@@ -159,7 +183,7 @@ def run(
         url = settings.database_url.get_secret_value()
         if graph.needs_driving(engine, url, record):
             typer.echo("Running...")
-            team = _team(settings, engine, record, data, tuple(refs or ()))
+            team = _team(settings, engine, record, data, tuple(refs or ()), hand_built)
             try:
                 record = graph.drive(team, url, waiting=_say_waiting)
             except KeyboardInterrupt:
@@ -281,6 +305,7 @@ def evaluate(
             data=data,
             package=None if package is None else resolve_package(package),
         )
+        executor.try_publish(record)
     score = outcome.score
     if not outcome.created:
         typer.echo("This run was already scored with this model package")
@@ -304,8 +329,9 @@ def final_test(run: RunName) -> None:
             _engine(),
             folder,
             Evaluator(DockerWorker(), folder / "work", _limits(settings)),
-            run=executor.refresh(record.id),
+            run=(record := executor.refresh(record.id)),
         )
+        executor.try_publish(record)
     direction = METRICS[score.metric].direction
     typer.echo(f"{score.metric} on {score.split}: {score.value:.6g} ({direction} is better)")
 
@@ -361,7 +387,12 @@ def _models(settings: Settings) -> "graph.Models":
 
 
 def _team(
-    settings: Settings, engine: Engine, record: Run, data: Path, refs: tuple[str, ...]
+    settings: Settings,
+    engine: Engine,
+    record: Run,
+    data: Path,
+    refs: tuple[str, ...],
+    hand_built: dict[str, str] | None,
 ) -> "graph.Team":
     from agentic_ml_team import graph
     from agentic_ml_team.evaluator import Evaluator
@@ -379,6 +410,7 @@ def _team(
         run_id=record.id,
         data=data,
         refs=refs,
+        hand_built=hand_built,
     )
 
 

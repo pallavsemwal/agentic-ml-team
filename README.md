@@ -75,6 +75,7 @@ Git; never commit credentials.
 | `MLTEAM_MLFLOW_URL` | MLflow tracking server. Required |
 | `MLTEAM_RUNS_DIR` | Where run directories go. Default: `runs/` in the current folder |
 | `MLTEAM_WORKER_*` | Memory, CPU and time limits for each job. See `.env.example` |
+| `MLTEAM_HAND_BUILT_MAX_BYTES` | Most bytes in a hand-built package. Default: 16384; at most 24576 |
 | `MLTEAM_EVALUATION_DIR` | Split manifests, training rows and sealed test sets, including labels. Keep it private. Default: `evaluation/` in the current folder |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
@@ -85,7 +86,8 @@ Git; never commit credentials.
 | `POSTGRES_*`, `MLFLOW_PORT` | Settings for the local containers |
 
 When a run ends, its metrics and artifacts are copied to MLflow, at http://127.0.0.1:5001 by
-default, tagged `mlteam.run_id`. If MLflow is down, the run is still recorded, and
+default, tagged `mlteam.run_id`. Its scores follow once they are recorded, as
+`validation_<metric>` and `test_<metric>`. If MLflow is down, the run is still recorded, and
 `uv run mlteam publish <run>` copies the results later.
 
 ### Spend caps
@@ -105,6 +107,18 @@ uv run mlteam evaluate <run> --data train.csv
 ```
 
 `mlteam run` scores the package itself; `evaluate` is for scoring it again or by hand.
+
+A run can also use a package you wrote, in place of the agents' baseline:
+
+```sh
+uv run mlteam run --data data/titanic/train.csv --brief "Predict survival" --package examples/titanic-hand-built
+```
+
+The folder holds `predict.py`, `requirements.txt` and any other text files, without subfolders,
+up to `MLTEAM_HAND_BUILT_MAX_BYTES` in all. No agent is asked anything. The run's job leaves the
+files as its package, which is then built and scored as usual. The run key's hypothesis is
+`hand-` and a hash of the files, so changing a file starts a new run, and repeating the command
+with the same files reports or resumes the same one.
 `uv run mlteam package <folder> --tag <name>`
 checks that a folder builds.
 
@@ -140,6 +154,22 @@ sandbox that may reach some hosts has no route to anything else; its only way ou
 checks each connection and reports what it blocks in the job's logs. Code that ignores the proxy
 just fails to connect, which only shows in the logs if the code prints it.
 
+### Phase 0 gate
+
+The phase 0 gate checks the foundations on real data: it fetches Titanic with
+`mlteam data fetch titanic`, runs the hand-built package in `examples/titanic-hand-built` with
+`mlteam run --package`, and checks that it is scored on validation, recorded in Postgres and
+MLflow under the same run ID, scored on the sealed test set once after approval and refused the
+second time, and that a package looking for test labels, secrets or the network finds none. It
+needs Postgres, Docker and a Kaggle key, and is not part of CI:
+
+```sh
+uv run pytest -m gate
+```
+
+It uses a throwaway database, evaluation folder and MLflow, so it never opens the real sealed
+test set.
+
 ## Development
 
 ```sh
@@ -172,4 +202,5 @@ uv run mypy                     # type-check
 | `src/agentic_ml_team/approvals.py` | Approval requests and the user's decisions |
 | `src/agentic_ml_team/store.py` | Postgres persistence |
 | `migrations/` | Database migrations (Alembic) |
+| `examples/titanic-hand-built/` | A hand-built Titanic model package, used by the phase 0 gate |
 | `docs/` | Design doc, glossary and ADRs |
