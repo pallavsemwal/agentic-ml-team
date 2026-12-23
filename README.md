@@ -19,9 +19,19 @@ uv run alembic upgrade head     # create or update the tables
 ## Usage
 
 ```sh
-uv run mlteam freeze --data train.csv --target survived --metric accuracy
-uv run mlteam run --data train.csv --brief "Predict survival" --budget 5
+uv run mlteam data fetch titanic
+uv run mlteam freeze --data data/titanic/train.csv --target Survived --metric accuracy
+uv run mlteam run --data data/titanic/train.csv --brief "Predict survival" --budget 5
 ```
+
+`data fetch` downloads a Kaggle competition's files into `data/<competition>/` and records their
+version, a hash of the files, in `data/<competition>.mlteam.json`. Accept the competition's rules
+on Kaggle first: until then Kaggle refuses, and the command says so. Fetching again reports
+whether the files changed, checks the fetched files against their recorded hashes and restores
+any that are missing. Files you add to `data/<competition>/` are kept. If you edited a fetched
+file, or added one with the same name as a new Kaggle file, the fetch stops and names it;
+`--overwrite` replaces it with Kaggle's. The Kaggle key or token is used only by this command
+and is never printed or recorded.
 
 `freeze` fixes the target, metric and split for that version of the data, once. A run is
 refused until its data is frozen, and then gets only the training rows. The data must be one
@@ -70,6 +80,8 @@ Git; never commit credentials.
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL` | The model for each agent. Default: `claude-sonnet-5-5` |
 | `MLTEAM_DOCKER_USD_PER_HOUR` | Price of local compute. Default: 0 |
+| `KAGGLE_API_TOKEN`, or `KAGGLE_USERNAME` and `KAGGLE_KEY` | Kaggle, for `mlteam data fetch`. Or `access_token` or `kaggle.json` in `~/.kaggle` |
+| `MLTEAM_DATA_DIR` | Where fetched data goes. Default: `data/` in the current folder |
 | `POSTGRES_*`, `MLFLOW_PORT` | Settings for the local containers |
 
 When a run ends, its metrics and artifacts are copied to MLflow, at http://127.0.0.1:5001 by
@@ -143,6 +155,7 @@ uv run mypy                     # type-check
 | Path | Purpose |
 | --- | --- |
 | `src/agentic_ml_team/cli.py` | Command-line entry point |
+| `src/agentic_ml_team/kaggle_data.py` | Downloading Kaggle data and recording its version |
 | `src/agentic_ml_team/graph.py` | The supervisor graph: steps, checkpoints and resuming |
 | `src/agentic_ml_team/agents.py` | What each agent asks Claude |
 | `src/agentic_ml_team/spec.py` | The model spec and each node's output schema |
