@@ -1,4 +1,8 @@
-"""Starting runs: claim the run key in Postgres, then create the run directory."""
+"""Starting runs: claim the run key in Postgres, then create the run directory.
+
+A new run is recorded with its experiment, logical job and first attempt; a retry adds the
+next attempt under the same logical job.
+"""
 
 import os
 import shutil
@@ -15,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.frozen import require_rules
+from agentic_ml_team.jobs import add_attempt, record_experiment
 from agentic_ml_team.run_key import RunKey
 from agentic_ml_team.spend import Caps, check_caps
 from agentic_ml_team.store import Run, get_run, insert_run, retry_run
@@ -64,6 +69,9 @@ def start_run(engine: Engine, runs_dir: Path, request: RunRequest, caps: Caps) -
                 return StartedRun(run, runs_dir / str(run.id), created=False)
             require_rules(session, request.key.data_hash)
             check_caps(session, run, caps)
+            record_experiment(
+                session, run, hypothesis=request.key.hypothesis, seed=request.key.seed
+            )
             manifest = {
                 "run_id": str(run_id),
                 "run_key": key,
@@ -90,6 +98,7 @@ def retry_failed_run(engine: Engine, runs_dir: Path, request: RunRequest, caps: 
         _check_data(run, request)
         require_rules(session, request.key.data_hash)
         check_caps(session, run, caps)
+        add_attempt(session, run)
     return StartedRun(run, runs_dir / str(run.id), created=False)
 
 

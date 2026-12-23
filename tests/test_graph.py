@@ -158,7 +158,8 @@ def test_third_invalid_output_fails_the_run(
         "the baseline builder gave no valid reply in 3 tries: accuracy needs a predicted "
         "class: most_frequent"
     )
-    assert run["job_id"] is None
+    # The job was never submitted: its one attempt has no backend ID.
+    assert query(db, "SELECT state, backend_id FROM attempts") == [("failed", None)]
     # The reason for each retry was given to Claude.
     last = claude.requests[-1][1]["messages"][0]["content"]
     assert "not accepted: accuracy needs a predicted class" in json.dumps(last)
@@ -287,7 +288,7 @@ def test_llm_cost_counts_towards_the_caps(
     assert (run["status"], run["status_reason"]) == ("failed", "reached the run cap of $3.00")
     assert run["cost_usd"] == 4
     assert query(db, "SELECT kind, usd FROM costs") == [("llm", 4)]
-    assert run["job_id"] is None
+    assert query(db, "SELECT state, backend_id FROM attempts") == [("failed", None)]
     assert claude.nodes() == ["detect", "baseline"]
 
 

@@ -45,7 +45,7 @@ from agentic_ml_team.spec import (
     Source,
 )
 from agentic_ml_team.spend import Caps, cap_reached
-from agentic_ml_team.store import ACTIVE, Run, RunStatus
+from agentic_ml_team.store import ACTIVE, Outcome, Run, RunStatus
 from agentic_ml_team.worker import Limits
 
 STEPS = ("detect", "baseline", "run", "evaluate")
@@ -120,7 +120,8 @@ def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Run:
         except RunEnded:
             pass
         except InvalidOutput as error:
-            team.executor.fail(team.run_id, str(error))
+            # The agent gave no usable reply.
+            team.executor.fail(team.run_id, str(error), Outcome.IMPLEMENTATION_FAILED)
     return team.executor.refresh(team.run_id)
 
 
@@ -249,7 +250,10 @@ def _evaluate(team: Team, state: State) -> State:
             team.engine, team.evaluation_dir, team.evaluator, run=run, data=team.data
         )
     except (EvaluationError, PackageError) as error:
-        team.executor.fail(team.run_id, f"validation failed: {str(error).splitlines()[0]}")
+        failed = isinstance(error, PackageError)
+        cause = Outcome.INVALID_PACKAGE if failed else Outcome.EVALUATION_FAILED
+        reason = f"validation failed: {str(error).splitlines()[0]}"
+        team.executor.fail(team.run_id, reason, cause)
         raise RunEnded(str(error)) from error
     except ScoringError as error:
         # For example, the data file changed: the user can put it back and resume.
@@ -267,7 +271,7 @@ def _check_active(team: Team) -> None:
     with Session(team.engine) as session:
         cap = cap_reached(session, run, team.caps)
     if cap is not None:
-        team.executor.fail(team.run_id, cap)
+        team.executor.fail(team.run_id, cap, Outcome.STOPPED)
         raise RunEnded(cap)
 
 

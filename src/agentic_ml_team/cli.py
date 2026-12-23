@@ -19,6 +19,7 @@ from agentic_ml_team.approvals import Verdict, decide, describe, waiting_request
 from agentic_ml_team.config import Settings, load_settings
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.execution import Executor
+from agentic_ml_team.jobs import current
 from agentic_ml_team.packages import (
     build_package,
     hand_built_hypothesis,
@@ -457,6 +458,9 @@ def _executor(settings: Settings, engine: Engine) -> Executor:
 def _report(record: Run) -> None:
     reason = f": {record.status_reason}" if record.status_reason else ""
     typer.echo(f"Status: {record.status}{reason} (attempt {record.attempt})")
+    with Session(_engine()) as session:
+        experiment = current(session, record.id).experiment
+    typer.echo(f"Outcome: {experiment.status}")
     typer.echo(f"Cost: ${record.cost_usd:.2f}")
 
 
