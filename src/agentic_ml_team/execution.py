@@ -275,7 +275,9 @@ class Executor:
             run = lock_run(session, run_id)
             was_active = run.status in ACTIVE
             change(session, run)
-            job_ref = _job_ref(jobs.current(session, run.id).attempt)
+            # Everything the change wrote is flushed by the commit, together.
+            with session.no_autoflush:
+                job_ref = _job_ref(jobs.current(session, run.id).attempt)
         # The transaction is committed here. Until then, the job is the only record of its end.
         if was_active and run.status not in ACTIVE:
             self._worker.remove(job_ref)
