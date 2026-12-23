@@ -84,7 +84,7 @@ Git; never commit credentials.
 | `MLTEAM_MLFLOW_URL` | MLflow tracking server. Required |
 | `MLTEAM_RUNS_DIR` | Where run directories go. Default: `runs/` in the current folder |
 | `MLTEAM_WORKER_*` | Memory, CPU and time limits for each job. See `.env.example` |
-| `MLTEAM_HAND_BUILT_MAX_BYTES` | Most bytes a hand-built package adds to its job's command line. Default: 16384; at most 24576 |
+| `MLTEAM_HAND_BUILT_MAX_BYTES` | Most bytes in a hand-built package. Default: 10000000 |
 | `MLTEAM_EVALUATION_DIR` | Split manifests, training rows and sealed test sets, including labels. Keep it private. Default: `evaluation/` in the current folder |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
@@ -124,11 +124,10 @@ A run can also use a package you wrote, in place of the agents' baseline:
 uv run mlteam run --data data/titanic/train.csv --brief "Predict survival" --package examples/titanic-hand-built
 ```
 
-The folder holds `predict.py`, `requirements.txt` and any other text files, without subfolders.
-The files reach the run's job on its command line, base64-encoded, and may add at most
-`MLTEAM_HAND_BUILT_MAX_BYTES` to it: about three quarters of that in ordinary code, less if
-the files are full of quotes or backslashes. No agent is asked anything. The run's job leaves the
-files as its package, which is then built and scored as usual. The run key's hypothesis is
+The folder holds `predict.py`, `requirements.txt` and any other text files, without subfolders,
+up to `MLTEAM_HAND_BUILT_MAX_BYTES` in all. No agent is asked anything. `mlteam` copies the files
+it read into the run's directory, under `inputs/`, and the run's job sees that copy read-only at
+`/package`, with no network as usual. The job leaves the files as its package, which is then built and scored as usual. The run key's hypothesis is
 `hand-` and a hash of the files, so changing a file starts a new run, and repeating the command
 with the same files reports or resumes the same one.
 `uv run mlteam package <folder> --tag <name>`

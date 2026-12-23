@@ -6,6 +6,7 @@ attempt (see ``jobs``): its state, backend ID, cost and reservation are kept on 
 """
 
 import math
+import shutil
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -36,7 +37,8 @@ IMAGE = "python:3.12-slim-bookworm"
 
 # Stands in for real work until the baseline builder writes code (#16). Given the baseline
 # builder's choice, it leaves a model package that makes that one prediction for every row.
-# Given the files of a hand-built package (`mlteam run --package`), it leaves those instead.
+# Given a hand-built package (`mlteam run --package`), mounted read-only at /package, it leaves
+# a copy of that instead.
 _PREDICT = """
 import argparse, pyarrow as pa, pyarrow.parquet as pq
 parser = argparse.ArgumentParser()
@@ -59,12 +61,9 @@ PLACEHOLDER_STEP = (
     "Path('/output/artifacts').mkdir()\n"
     "names = sorted(p.relative_to('/data').as_posix() for p in files)\n"
     "Path('/output/artifacts/data_files.txt').write_text('\\n'.join(names) + '\\n')\n"
-    "if sys.argv[1:2] == ['--files']:\n"
-    "    import base64\n"
-    "    package = Path('/output/package')\n"
-    "    package.mkdir()\n"
-    "    for name, content in json.loads(base64.b64decode(sys.argv[2])).items():\n"
-    "        (package / Path(name).name).write_text(content, encoding='utf-8')\n"
+    "if sys.argv[1:2] == ['--package']:\n"
+    "    import shutil\n"
+    "    shutil.copytree('/package', '/output/package')\n"
     "elif len(sys.argv) > 1:\n"
     "    model = json.loads(sys.argv[1])\n"
     "    package = Path('/output/package')\n"
@@ -101,12 +100,19 @@ class Executor:
         self._warn = warn
 
     def submit(
-        self, run_id: UUID, data: Path, limits: Limits, arguments: tuple[str, ...] = ()
+        self,
+        run_id: UUID,
+        data: Path,
+        limits: Limits,
+        arguments: tuple[str, ...] = (),
+        package: dict[str, str] | None = None,
     ) -> Run:
         """Start the run's job, unless that already happened.
 
         ``data`` must hold the frozen training rows only; see ``frozen.training_rows``.
-        ``arguments`` are added to the step's command.
+        ``arguments`` are added to the step's command. ``package`` holds a hand-built package's
+        files; they are written to the run's directory and mounted read-only at ``/package``,
+        so the command line stays short whatever their size.
         """
 
         def change(session: Session, run: Run) -> None:
@@ -118,7 +124,16 @@ class Executor:
             attempt = records.attempt
             jobs.reserve(session, run, attempt, self._cost(allowed.timeout_s))
             command = (*PLACEHOLDER_STEP, *arguments)
-            job = Job(attempt.submission_id, IMAGE, command, data, self._output(run), allowed)
+            staged = None if package is None else self._stage(run, package)
+            job = Job(
+                attempt.submission_id,
+                IMAGE,
+                command,
+                data,
+                self._output(run),
+                allowed,
+                package=staged,
+            )
             attempt.backend_id = self._worker.submit(job)
             attempt.state = AttemptState.RUNNING
             jobs.set_outcome(records, Outcome.RUNNING)
@@ -292,6 +307,16 @@ class Executor:
         path = self._log_path(run)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(output, encoding="utf-8", newline="\n")
+
+    def _stage(self, run: Run, files: dict[str, str]) -> Path:
+        """Write a hand-built package's files where its job can mount them."""
+        folder = self._runs_dir / str(run.id) / "inputs" / f"attempt-{run.attempt}" / "package"
+        if folder.exists():
+            shutil.rmtree(folder)  # Left by a submit that was interrupted.
+        folder.mkdir(parents=True)
+        for name, content in files.items():
+            (folder / Path(name).name).write_bytes(content.encode("utf-8"))
+        return folder
 
     def _output(self, run: Run) -> Path:
         return self._runs_dir / str(run.id) / "outputs" / f"attempt-{run.attempt}"
