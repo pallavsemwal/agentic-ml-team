@@ -326,7 +326,10 @@ def test_cancel_after_an_interrupted_submit_removes_the_container(
         result = run_step(patch, data, "import time; time.sleep(300)")
     assert result.exit_code == 130
     assert "mlteam cancel" in result.output
-    assert (row(db)["status"], row(db)["job_id"]) == ("created", None)
+    assert row(db)["status"] == "created"
+    with db.connect() as connection:
+        attempts = connection.execute(text("SELECT state, backend_id FROM attempts")).all()
+    assert [tuple(attempt) for attempt in attempts] == [("queued", None)]
     assert len(containers(db)) == 1
 
     cancelled = mlteam("cancel", row(db)["run_key"])

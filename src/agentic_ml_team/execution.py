@@ -1,7 +1,8 @@
 """Executing runs: submit a run's job, follow it, and record how it ended.
 
 Each change to a run happens while holding its row lock, so commands working on the same run
-at the same time submit its job once and record its end once.
+at the same time submit its job once and record its end once. The job is the run's current
+attempt (see ``jobs``): its state, backend ID, cost and reservation are kept on that attempt.
 """
 
 import math
@@ -15,9 +16,19 @@ from uuid import UUID
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
+from agentic_ml_team import jobs
 from agentic_ml_team.packages import PackageError, build_package
 from agentic_ml_team.spend import Caps, cap_reached, charge_compute, check_caps, remaining
-from agentic_ml_team.store import ACTIVE, Run, RunStatus, Score, lock_run
+from agentic_ml_team.store import (
+    ACTIVE,
+    Attempt,
+    AttemptState,
+    Outcome,
+    Run,
+    RunStatus,
+    Score,
+    lock_run,
+)
 from agentic_ml_team.tracking import Tracker, TrackingError
 from agentic_ml_team.worker import Job, JobState, JobStatus, Limits, Worker
 
@@ -103,9 +114,14 @@ class Executor:
                 return
             check_caps(session, run, self._caps)
             allowed = replace(limits, timeout_s=self._affordable_s(session, run, limits))
+            records = jobs.current(session, run.id)
+            attempt = records.attempt
+            jobs.reserve(session, run, attempt, self._cost(allowed.timeout_s))
             command = (*PLACEHOLDER_STEP, *arguments)
-            job = Job(_job_name(run), IMAGE, command, data, self._output(run), allowed)
-            run.job_id = self._worker.submit(job)
+            job = Job(attempt.submission_id, IMAGE, command, data, self._output(run), allowed)
+            attempt.backend_id = self._worker.submit(job)
+            attempt.state = AttemptState.RUNNING
+            jobs.set_outcome(records, Outcome.RUNNING)
             run.status = RunStatus.RUNNING
 
         return self._update(run_id, change)
@@ -126,30 +142,46 @@ class Executor:
             self._record_progress(session, run)
             if run.status not in ACTIVE:
                 return
-            # Even without a recorded job ID, an interrupted submit may have started the job.
-            self._worker.cancel(_job_ref(run))
-            charge_compute(session, run, self._compute_cost(self._worker.status(_job_ref(run))))
-            self._save_logs(run)
-            run.status = RunStatus.CANCELLED
-            run.status_reason = "cancelled by the user"
+            records = jobs.current(session, run.id)
+            attempt = records.attempt
+            # Even without a recorded backend ID, an interrupted submit may have started the job.
+            self._worker.cancel(_job_ref(attempt))
+            status = self._worker.status(_job_ref(attempt))
+            self._charge(session, run, attempt, status)
+            self._save_logs(run, attempt)
+            reason = "cancelled by the user"
+            jobs.end_attempt(session, attempt, AttemptState.FAILED, reason)
+            jobs.set_outcome(records, Outcome.CANCELLED, reason)
+            run.status, run.status_reason = RunStatus.CANCELLED, reason
 
         return self._update(run_id, change)
 
-    def fail(self, run_id: UUID, reason: str) -> Run:
+    def fail(self, run_id: UUID, reason: str, outcome: Outcome) -> Run:
         """Mark a run failed that has no job running: one not started yet, or one whose package
-        could not be scored.
+        could not be scored. ``outcome`` says why, for its experiment.
         """
 
         def change(session: Session, run: Run) -> None:
-            if run.status in (RunStatus.CREATED, RunStatus.SUCCEEDED):
-                run.status, run.status_reason = RunStatus.FAILED, reason
+            if run.status not in (RunStatus.CREATED, RunStatus.SUCCEEDED):
+                return
+            records = jobs.current(session, run.id)
+            if run.status == RunStatus.CREATED:
+                # The attempt was never submitted.
+                jobs.end_attempt(session, records.attempt, AttemptState.FAILED, reason)
+                jobs.set_outcome(records, outcome, reason)
+            else:
+                # The job did its part; what failed is the experiment.
+                records.experiment.status, records.experiment.status_reason = outcome, reason
+            run.status, run.status_reason = RunStatus.FAILED, reason
 
         return self._update(run_id, change)
 
     def logs(self, run: Run) -> str:
         """Return the logs of the run's current attempt."""
         if run.status == RunStatus.RUNNING:
-            output = self._worker.logs(_job_ref(run))
+            with Session(self._engine) as session:
+                attempt = jobs.current(session, run.id).attempt
+            output = self._worker.logs(_job_ref(attempt))
             if output is not None:
                 return output
         path = self._log_path(run)
@@ -176,35 +208,56 @@ class Executor:
     def _record_progress(self, session: Session, run: Run) -> None:
         if run.status != RunStatus.RUNNING:
             return
-        job = self._worker.status(_job_ref(run))
-        charge_compute(session, run, self._compute_cost(job))
+        records = jobs.current(session, run.id)
+        attempt = records.attempt
+        job = self._worker.status(_job_ref(attempt))
+        self._charge(session, run, attempt, job)
         cap = cap_reached(session, run, self._caps)
         if job.state is JobState.RUNNING:
             if cap is None:
                 return
-            self._worker.cancel(_job_ref(run))
-        self._save_logs(run)
+            self._worker.cancel(_job_ref(attempt))
+        self._save_logs(run, attempt)
         if job.state is JobState.SUCCEEDED:
+            jobs.end_attempt(session, attempt, AttemptState.FINISHED, None)
             run.status, run.status_reason = RunStatus.SUCCEEDED, None
-            self._record_package(run)
+            jobs.set_outcome(records, Outcome.FINISHED)
+            self._record_package(session, run, records)
         else:
-            run.status, run.status_reason = RunStatus.FAILED, cap or job.reason
+            reason = cap or job.reason
+            jobs.end_attempt(session, attempt, AttemptState.FAILED, reason)
+            # A job that fails on its own runs code the agents chose.
+            outcome = Outcome.STOPPED if cap else Outcome.IMPLEMENTATION_FAILED
+            jobs.set_outcome(records, outcome, reason)
+            run.status, run.status_reason = RunStatus.FAILED, reason
 
-    def _record_package(self, run: Run) -> None:
-        """Build the package the run left in its output, if any, and tie it to the run."""
+    def _record_package(self, session: Session, run: Run, records: jobs.Current) -> None:
+        """Build the package the attempt left in its output, if any, and record it as the
+        attempt's result.
+        """
         folder = self._output(run) / "package"
         if not folder.exists(follow_symlinks=False):
             return
         try:
             tag = f"mlteam-package:{run.id}-{run.attempt}"
-            run.package = build_package(folder, tag, self._build_limits)
+            package = build_package(folder, tag, self._build_limits)
         except PackageError as error:
             run.status, run.status_reason = RunStatus.FAILED, error.summary
+            jobs.set_outcome(records, Outcome.INVALID_PACKAGE, error.summary)
             with self._log_path(run).open("a", encoding="utf-8", newline="\n") as log:
                 log.write(f"\n{error}\n")
+            return
+        if jobs.record_result(session, records.attempt, package).authoritative:
+            run.package = package
 
-    def _compute_cost(self, job: JobStatus) -> Decimal:
-        hours = Decimal(job.runtime_s) / 3600
+    def _charge(self, session: Session, run: Run, attempt: Attempt, job: JobStatus) -> None:
+        """Bring the compute charged for the attempt up to what it has cost so far."""
+        cost = self._cost(job.runtime_s)
+        charge_compute(session, run, cost)
+        attempt.cost_usd = max(attempt.cost_usd, cost)
+
+    def _cost(self, seconds: float) -> Decimal:
+        hours = Decimal(seconds) / 3600
         return (self._usd_per_hour * hours).quantize(Decimal("0.000001"))
 
     def _affordable_s(self, session: Session, run: Run, limits: Limits) -> int:
@@ -222,15 +275,16 @@ class Executor:
             run = lock_run(session, run_id)
             was_active = run.status in ACTIVE
             change(session, run)
+            job_ref = _job_ref(jobs.current(session, run.id).attempt)
         # The transaction is committed here. Until then, the job is the only record of its end.
         if was_active and run.status not in ACTIVE:
-            self._worker.remove(_job_ref(run))
+            self._worker.remove(job_ref)
             # The run's end is already recorded, and its results are safe on disk.
             self.try_publish(run)
         return run
 
-    def _save_logs(self, run: Run) -> None:
-        output = self._worker.logs(_job_ref(run))
+    def _save_logs(self, run: Run, attempt: Attempt) -> None:
+        output = self._worker.logs(_job_ref(attempt))
         if output is None:
             return  # Keep whatever was saved before the job disappeared.
         path = self._log_path(run)
@@ -244,9 +298,5 @@ class Executor:
         return self._runs_dir / str(run.id) / "logs" / f"attempt-{run.attempt}.log"
 
 
-def _job_name(run: Run) -> str:
-    return f"mlteam-{run.id}-{run.attempt}"
-
-
-def _job_ref(run: Run) -> str:
-    return run.job_id or _job_name(run)
+def _job_ref(attempt: Attempt) -> str:
+    return attempt.backend_id or attempt.submission_id

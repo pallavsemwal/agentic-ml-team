@@ -10,6 +10,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from agentic_ml_team import jobs
 from agentic_ml_team.approvals import Gate, require_approval
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import ROW_ID, Evaluator
@@ -31,7 +32,7 @@ from agentic_ml_team.splits import (
     write_manifest,
     write_rows,
 )
-from agentic_ml_team.store import EvaluationRules, Run, RunStatus, Score
+from agentic_ml_team.store import EvaluationRules, Outcome, Run, RunStatus, Score, lock_run
 
 
 class ScoringError(MlteamError):
@@ -39,7 +40,7 @@ class ScoringError(MlteamError):
 
 
 @dataclass(frozen=True)
-class Outcome:
+class Scored:
     score: Score
     created: bool
 
@@ -119,7 +120,7 @@ def score_run(
     run: Run,
     data: Path,
     package: str | None = None,
-) -> Outcome:
+) -> Scored:
     """Score the model package a run produced on validation, once.
 
     If ``package`` is given, it must be that package.
@@ -135,7 +136,7 @@ def score_run(
     if package is not None and package != own_package:
         raise ScoringError("this run produced a different model package; only that one is scored")
     if existing is not None:
-        return Outcome(existing, created=False)
+        return Scored(existing, created=False)
 
     value = evaluator.score(
         resolve_package(own_package),
@@ -145,6 +146,8 @@ def score_run(
         rules.metric,
     )
     with Session(engine, expire_on_commit=False) as session, session.begin():
+        # Taken first, as every change to a run's records does.
+        lock_run(session, run.id)
         created = session.scalars(
             insert(Score)
             .values(
@@ -159,10 +162,12 @@ def score_run(
             .returning(Score)
         ).one_or_none()
         if created is not None:
-            return Outcome(created, created=True)
+            experiment = jobs.current(session, run.id).experiment
+            experiment.status, experiment.status_reason = Outcome.EVALUATED, None
+            return Scored(created, created=True)
         existing = _find_score(session, run)
         assert existing is not None
-        return Outcome(existing, created=False)
+        return Scored(existing, created=False)
 
 
 def score_test_set(

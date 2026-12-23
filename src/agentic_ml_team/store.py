@@ -4,6 +4,9 @@
   notebook. MLflow holds metrics and artifacts only.
 - A run has a UUID run ID and a run key, ``dataset@version/hypothesis/seed/rung``,
   which is unique in Postgres.
+- A run tests experiments. Each experiment has logical jobs, one per (experiment, fold, seed),
+  and each try at a logical job is an attempt row under it (ADR 0009). The attempt number is
+  not part of any key. Postgres allows one authoritative result per logical job.
 """
 
 from datetime import date, datetime
@@ -13,11 +16,14 @@ from uuid import UUID
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Double,
     Engine,
+    Enum,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Index,
     Numeric,
@@ -45,6 +51,61 @@ class RunStatus(StrEnum):
 ACTIVE = (RunStatus.CREATED, RunStatus.RUNNING)
 
 
+class Outcome(StrEnum):
+    """Where an experiment or a logical job stands, and why it ended (planning doc 8.3).
+
+    REJECTED is kept for a valid evaluation that fails the acceptance rule. A technical failure
+    is one of the ``*_FAILED`` outcomes or INVALID_PACKAGE, so that a broken implementation is
+    never mistaken for a rejected hypothesis.
+    """
+
+    PENDING = "pending"
+    RUNNING = "running"
+    # The job ended and left its result, which is not scored yet.
+    FINISHED = "finished"
+    # Scored on validation; no acceptance rule has judged it yet.
+    EVALUATED = "evaluated"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    IMPLEMENTATION_FAILED = "implementation_failed"
+    INVALID_PACKAGE = "invalid_package"
+    INFRASTRUCTURE_FAILED = "infrastructure_failed"
+    EVALUATION_FAILED = "evaluation_failed"
+    # A failure whose cause could not be told; it pauses for review (planning doc 8.3).
+    UNDETERMINED = "undetermined"
+    CANCELLED = "cancelled"
+    # Stopped at a spend cap.
+    STOPPED = "stopped"
+
+
+class AttemptState(StrEnum):
+    """ADR 0009. UNKNOWN means contact was lost, not that the job died."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    UNKNOWN = "unknown"
+    FINISHED = "finished"
+    FAILED = "failed"
+    LOST = "lost"
+
+
+ATTEMPT_ACTIVE = (AttemptState.QUEUED, AttemptState.RUNNING, AttemptState.UNKNOWN)
+
+
+class ReservationState(StrEnum):
+    """A reservation is settled when its attempt ends, or reconciled by the operator. Nothing
+    releases one on a timer (ADR 0009).
+    """
+
+    OPEN = "open"
+    SETTLED = "settled"
+    RECONCILED = "reconciled"
+
+
+def _enum(kind: type[StrEnum], name: str) -> Enum:
+    return Enum(kind, name=name, values_callable=lambda members: [m.value for m in members])
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -69,10 +130,175 @@ class Run(Base):
     attempt: Mapped[int] = mapped_column(server_default="1")
     status: Mapped[str] = mapped_column(Text, server_default=RunStatus.CREATED.value)
     status_reason: Mapped[str | None] = mapped_column(Text)
-    job_id: Mapped[str | None] = mapped_column(Text)
     # Image ID of the model package the run produced.
     package: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Experiment(Base):
+    """One proposal tested within a run. Today each run tests one: its run key's hypothesis."""
+
+    __tablename__ = "experiments"
+    __table_args__ = (
+        UniqueConstraint("run_id", "number", name="uq_experiments_number"),
+        CheckConstraint("number >= 1", name="ck_experiments_number"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", name="fk_experiments_run_id"))
+    # Counts the run's experiments from 1.
+    number: Mapped[int]
+    # The champion it was built on and compared against. None for a baseline.
+    parent_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("experiments.id", name="fk_experiments_parent_id")
+    )
+    hypothesis: Mapped[str] = mapped_column(Text)
+    status: Mapped[Outcome] = mapped_column(
+        _enum(Outcome, "outcome"), server_default=Outcome.PENDING.value
+    )
+    status_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LogicalJob(Base):
+    """One fit: an experiment on one fold with one seed. Its tries are attempts.
+
+    Until folds exist, fold 0 is the frozen holdout split.
+    """
+
+    __tablename__ = "logical_jobs"
+    __table_args__ = (
+        UniqueConstraint("experiment_id", "fold", "seed", name="uq_logical_jobs_key"),
+        CheckConstraint("fold >= 0", name="ck_logical_jobs_fold"),
+        CheckConstraint("seed >= 0", name="ck_logical_jobs_seed"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    experiment_id: Mapped[UUID] = mapped_column(
+        ForeignKey("experiments.id", name="fk_logical_jobs_experiment_id")
+    )
+    fold: Mapped[int]
+    seed: Mapped[int]
+    status: Mapped[Outcome] = mapped_column(
+        _enum(Outcome, "outcome"), server_default=Outcome.PENDING.value
+    )
+    status_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Attempt(Base):
+    """One try at a logical job. A retry adds a row; the job's key stays the same."""
+
+    __tablename__ = "attempts"
+    __table_args__ = (
+        UniqueConstraint("logical_job_id", "number", name="uq_attempts_number"),
+        UniqueConstraint("submission_id", name="uq_attempts_submission_id"),
+        # Lets a result name its attempt and logical job together.
+        UniqueConstraint("id", "logical_job_id", name="uq_attempts_id_logical_job_id"),
+        CheckConstraint("number >= 1", name="ck_attempts_number"),
+        CheckConstraint("cost_usd >= 0", name="ck_attempts_cost_usd"),
+        Index(
+            "uq_attempts_one_active",
+            "logical_job_id",
+            unique=True,
+            postgresql_where=text("state IN ('queued', 'running', 'unknown')"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    logical_job_id: Mapped[UUID] = mapped_column(
+        ForeignKey("logical_jobs.id", name="fk_attempts_logical_job_id")
+    )
+    number: Mapped[int]
+    state: Mapped[AttemptState] = mapped_column(
+        _enum(AttemptState, "attempt_state"), server_default=AttemptState.QUEUED.value
+    )
+    # Deterministic, so the backend can be asked about the attempt even without its backend ID.
+    submission_id: Mapped[str] = mapped_column(Text)
+    backend_id: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+    # Compute charged for this attempt so far.
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Result(Base):
+    """What an attempt left: the image ID of its model package.
+
+    At most one result per logical job is authoritative, and Postgres enforces it. A result
+    from an attempt that is no longer current is kept for audit but does not count.
+    """
+
+    __tablename__ = "results"
+    __table_args__ = (
+        UniqueConstraint("attempt_id", name="uq_results_attempt_id"),
+        ForeignKeyConstraint(
+            ["attempt_id", "logical_job_id"],
+            ["attempts.id", "attempts.logical_job_id"],
+            name="fk_results_attempt",
+        ),
+        CheckConstraint(
+            "NOT (authoritative AND superseded_at IS NOT NULL)", name="ck_results_superseded"
+        ),
+        Index(
+            "uq_results_one_authoritative",
+            "logical_job_id",
+            unique=True,
+            postgresql_where=text("authoritative"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    logical_job_id: Mapped[UUID] = mapped_column(
+        ForeignKey("logical_jobs.id", name="fk_results_logical_job_id")
+    )
+    attempt_id: Mapped[UUID]
+    package: Mapped[str] = mapped_column(Text)
+    authoritative: Mapped[bool] = mapped_column(Boolean)
+    # Set when the user retried after this result failed to score: it stops counting.
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Reservation(Base):
+    """Spend set aside for an attempt when it is submitted.
+
+    It is settled with what the attempt cost when it ends, or reconciled by the operator, who
+    must give a reason. Nothing releases it on a timer (ADR 0009).
+    """
+
+    __tablename__ = "reservations"
+    __table_args__ = (
+        UniqueConstraint("attempt_id", name="uq_reservations_attempt_id"),
+        CheckConstraint("usd >= 0", name="ck_reservations_usd"),
+        CheckConstraint("settled_usd >= 0", name="ck_reservations_settled_usd"),
+        CheckConstraint(
+            "(state = 'open') = (closed_at IS NULL AND settled_usd IS NULL)",
+            name="ck_reservations_closed",
+        ),
+        CheckConstraint(
+            "state <> 'reconciled' OR num_nulls(closed_by, reason) = 0",
+            name="ck_reservations_reconciled",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    attempt_id: Mapped[UUID] = mapped_column(
+        ForeignKey("attempts.id", name="fk_reservations_attempt_id")
+    )
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", name="fk_reservations_run_id"))
+    usd: Mapped[Decimal] = mapped_column(Numeric(12, 6))
+    state: Mapped[ReservationState] = mapped_column(
+        _enum(ReservationState, "reservation_state"),
+        server_default=ReservationState.OPEN.value,
+    )
+    settled_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Who reconciled it, and why. Empty when it was settled.
+    closed_by: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
 
 
 class EvaluationRules(Base):
@@ -212,7 +438,7 @@ def retry_run(session: Session, run_key: str) -> Run | None:
     statement = (
         update(Run)
         .where(Run.run_key == run_key, Run.status.in_([RunStatus.FAILED, RunStatus.CANCELLED]))
-        .values(attempt=Run.attempt + 1, status=RunStatus.CREATED, status_reason=None, job_id=None)
+        .values(attempt=Run.attempt + 1, status=RunStatus.CREATED, status_reason=None)
         .returning(Run)
         .execution_options(populate_existing=True)
     )

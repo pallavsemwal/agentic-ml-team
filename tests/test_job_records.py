@@ -1,0 +1,408 @@
+"""Experiments, logical jobs and attempts: how ``mlteam run`` records its work (ADR 0009)."""
+
+from collections.abc import Callable, Iterator
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Engine, make_url, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from typer.testing import CliRunner, Result
+
+from agentic_ml_team.cli import app
+from agentic_ml_team.config import load_settings
+from agentic_ml_team.store import Outcome, connect
+from fake_claude import FakeClaude, Reply
+
+Freeze = Callable[[Path, str], None]
+ROOT = Path(__file__).parent.parent
+
+
+@pytest.fixture
+def data(tmp_path: Path, freeze: Freeze) -> Path:
+    path = tmp_path / "titanic.csv"
+    path.write_bytes(b"age,survived\n" + b"22,0\n38,1\n40,1\n" * 4)
+    freeze(path, "survived")
+    return path
+
+
+def mlteam(*args: str) -> Result:
+    return CliRunner().invoke(app, args)
+
+
+def mlteam_run(data: Path, *extra: str) -> Result:
+    return mlteam("run", "--data", str(data), "--brief", "Predict survival", *extra)
+
+
+def query(db: Engine, sql: str, **params: Any) -> list[dict[str, Any]]:
+    with db.connect() as connection:
+        return [dict(row) for row in connection.execute(text(sql), params).mappings()]
+
+
+def records(db: Engine) -> list[dict[str, Any]]:
+    """Every attempt with its logical job and experiment, oldest first."""
+    return query(
+        db,
+        """
+        SELECT r.id AS run_id, e.id AS experiment_id, e.number AS experiment, e.hypothesis,
+               e.parent_id, e.status::text AS experiment_status, j.id AS job_id, j.fold, j.seed,
+               j.status::text AS job_status, a.number AS attempt, a.state::text AS state,
+               a.submission_id, a.backend_id, a.reason
+        FROM runs r
+        JOIN experiments e ON e.run_id = r.id
+        JOIN logical_jobs j ON j.experiment_id = e.id
+        JOIN attempts a ON a.logical_job_id = j.id
+        ORDER BY a.number
+        """,
+    )
+
+
+def test_a_run_is_one_experiment_with_one_logical_job(
+    db: Engine, runs_root: Path, data: Path
+) -> None:
+    result = mlteam_run(data, "--seed", "7")
+
+    assert result.exit_code == 0, result.output
+    [record] = records(db)
+    [run] = query(db, "SELECT * FROM runs")
+    assert record["run_id"] == run["id"]
+    assert (record["experiment"], record["hypothesis"], record["parent_id"]) == (1, "h000", None)
+    assert (record["fold"], record["seed"]) == (0, 7)
+    assert (record["attempt"], record["state"]) == (1, "finished")
+    assert (record["experiment_status"], record["job_status"]) == ("evaluated", "finished")
+    assert record["submission_id"] == f"mlteam-{run['id']}-x1-f0-s7-a1"
+    assert record["backend_id"] is not None
+
+    [result_row] = query(db, "SELECT * FROM results")
+    assert result_row["logical_job_id"] == record["job_id"]
+    assert result_row["package"] == run["package"]
+    assert result_row["authoritative"] is True
+
+    [reservation] = query(db, "SELECT * FROM reservations")
+    assert reservation["state"] == "settled"
+    assert reservation["settled_usd"] == 0
+    assert reservation["closed_at"] is not None
+    assert "Outcome: evaluated" in result.output
+
+
+def test_a_retry_adds_an_attempt_under_the_same_logical_job(
+    db: Engine, runs_root: Path, data: Path
+) -> None:
+    code = "import sys; sys.exit(3)"
+    failed = mlteam_run_with_step(data, code)
+    assert failed.exit_code == 1, failed.output
+    [first] = records(db)
+    assert (first["state"], first["experiment_status"]) == ("failed", "implementation_failed")
+    assert first["reason"] == "exited with code 3"
+
+    retried = mlteam_run(data, "--retry")
+
+    assert retried.exit_code == 0, retried.output
+    earlier, latest = records(db)
+    # The first attempt is kept as it ended.
+    for field in ("attempt", "state", "submission_id", "backend_id", "reason"):
+        assert earlier[field] == first[field]
+    # Same experiment and logical job: the attempt number is not part of the key.
+    for field in ("run_id", "experiment_id", "job_id", "fold", "seed"):
+        assert latest[field] == first[field]
+    assert (latest["attempt"], latest["state"]) == (2, "finished")
+    assert latest["submission_id"] == first["submission_id"].removesuffix("-a1") + "-a2"
+    assert (latest["experiment_status"], latest["job_status"]) == ("evaluated", "finished")
+    [run] = query(db, "SELECT attempt, status FROM runs")
+    assert (run["attempt"], run["status"]) == (2, "succeeded")
+    assert len(query(db, "SELECT 1 FROM reservations WHERE state = 'settled'")) == 2
+
+
+def mlteam_run_with_step(data: Path, code: str) -> Result:
+    from agentic_ml_team import execution
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(execution, "PLACEHOLDER_STEP", ("python", "-c", code))
+        return mlteam_run(data)
+
+
+def execute(db: Engine, sql: str, **params: Any) -> None:
+    with db.begin() as connection:
+        connection.execute(text(sql), params)
+
+
+ADD_RESULT = (
+    "INSERT INTO results (logical_job_id, attempt_id, package, authoritative) "
+    "SELECT logical_job_id, id, :package, :authoritative FROM attempts WHERE number = :number"
+)
+
+
+def test_postgres_refuses_a_second_authoritative_result(
+    db: Engine, runs_root: Path, data: Path
+) -> None:
+    failed = mlteam_run_with_step(data, "import sys; sys.exit(1)")
+    assert failed.exit_code == 1, failed.output
+    # A second attempt, as a supervisor that took over would add.
+    execute(
+        db,
+        "INSERT INTO attempts (id, logical_job_id, number, state, submission_id) "
+        "SELECT :id, logical_job_id, 2, 'finished', 'second' FROM attempts",
+        id=uuid4(),
+    )
+    execute(db, ADD_RESULT, package="sha256:first", authoritative=True, number=1)
+
+    with pytest.raises(IntegrityError, match="uq_results_one_authoritative"):
+        execute(db, ADD_RESULT, package="sha256:second", authoritative=True, number=2)
+
+    # A late output is kept for the record, as long as it does not count.
+    execute(db, ADD_RESULT, package="sha256:second", authoritative=False, number=2)
+    found = query(db, "SELECT package FROM results WHERE authoritative")
+    assert found == [{"package": "sha256:first"}]
+
+
+def test_a_logical_job_has_one_active_attempt_and_one_key(
+    db: Engine, runs_root: Path, data: Path
+) -> None:
+    failed = mlteam_run_with_step(data, "import sys; sys.exit(1)")
+    assert failed.exit_code == 1, failed.output
+    [record] = records(db)
+
+    with pytest.raises(IntegrityError, match="uq_logical_jobs_key"):
+        execute(
+            db,
+            "INSERT INTO logical_jobs (id, experiment_id, fold, seed) "
+            "VALUES (:id, :experiment, :fold, :seed)",
+            id=uuid4(),
+            experiment=record["experiment_id"],
+            fold=record["fold"],
+            seed=record["seed"],
+        )
+    add_attempt = (
+        "INSERT INTO attempts (id, logical_job_id, number, state, submission_id) "
+        "VALUES (:id, :job, :number, 'queued', :submission)"
+    )
+    execute(db, add_attempt, id=uuid4(), job=record["job_id"], number=2, submission="b")
+    with pytest.raises(IntegrityError, match="uq_attempts_one_active"):
+        execute(db, add_attempt, id=uuid4(), job=record["job_id"], number=3, submission="c")
+
+
+def test_statuses_are_an_enum(db: Engine) -> None:
+    [row] = query(db, "SELECT enum_range(NULL::outcome)::text[] AS values")
+    assert set(row["values"]) == {outcome.value for outcome in Outcome}
+    for required in (
+        "rejected",
+        "implementation_failed",
+        "invalid_package",
+        "infrastructure_failed",
+        "evaluation_failed",
+    ):
+        assert required in row["values"]
+    with pytest.raises(DBAPIError, match="invalid input value for enum outcome"):
+        query(db, "SELECT 'failed'::outcome")
+    [states] = query(db, "SELECT enum_range(NULL::attempt_state)::text[] AS values")
+    assert states["values"] == ["queued", "running", "unknown", "finished", "failed", "lost"]
+
+
+def test_reservations_close_only_by_settling_or_reconciling(
+    db: Engine, runs_root: Path, data: Path
+) -> None:
+    failed = mlteam_run_with_step(data, "import sys; sys.exit(1)")
+    assert failed.exit_code == 1, failed.output
+    [reservation] = query(db, "SELECT * FROM reservations")
+    assert (reservation["state"], reservation["usd"]) == ("settled", 0)
+    [states] = query(db, "SELECT enum_range(NULL::reservation_state)::text[] AS values")
+    assert states["values"] == ["open", "settled", "reconciled"]
+
+    with pytest.raises(IntegrityError, match="ck_reservations_closed"):
+        execute(db, "UPDATE reservations SET state = 'open'")
+    # Reconciling names who did it and why.
+    reconcile = "UPDATE reservations SET state = 'reconciled', closed_by = :by, reason = :reason"
+    with pytest.raises(IntegrityError, match="ck_reservations_reconciled"):
+        execute(db, reconcile, by="pallav", reason=None)
+    execute(db, reconcile, by="pallav", reason="charge confirmed")
+
+
+def test_an_unusable_agent_reply_is_an_implementation_failure(
+    db: Engine, runs_root: Path, data: Path, claude: FakeClaude
+) -> None:
+    # The baseline builder never gives a usable reply, so the job is never submitted.
+    claude.script("baseline", *[Reply({"strategy": "mean", "reason": "x"})] * 3)
+    assert mlteam_run(data).exit_code == 1
+    [record] = records(db)
+    assert (record["state"], record["backend_id"]) == ("failed", None)
+    assert record["experiment_status"] == record["job_status"] == "implementation_failed"
+    assert query(db, "SELECT * FROM reservations") == []
+
+    run_key = query(db, "SELECT run_key FROM runs")[0]["run_key"]
+    status = mlteam("status", run_key)
+    assert "Outcome: implementation_failed" in status.output
+
+
+def test_validation_failure_is_not_a_rejection(
+    db: Engine, runs_root: Path, data: Path, tmp_path: Path
+) -> None:
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "requirements.txt").write_text("")
+    (package / "predict.py").write_text("raise SystemExit('no predictions')\n")
+
+    result = mlteam_run(data, "--package", str(package))
+
+    assert result.exit_code == 1, result.output
+    [record] = records(db)
+    # The job ran and left its package; the experiment's evaluation is what failed.
+    assert (record["state"], record["job_status"]) == ("finished", "finished")
+    assert record["experiment_status"] == "evaluation_failed"
+    assert len(query(db, "SELECT 1 FROM results WHERE authoritative")) == 1
+
+
+def test_a_reservation_is_settled_at_what_the_job_cost(
+    db: Engine, runs_root: Path, data: Path
+) -> None:
+    from agentic_ml_team import execution
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(execution, "PLACEHOLDER_STEP", ("python", "-c", "import time; time.sleep(5)"))
+        patch.setenv("MLTEAM_DOCKER_USD_PER_HOUR", "3.6")
+        started = mlteam_run(data)
+    assert started.exit_code == 0, started.output
+    [reservation] = query(db, "SELECT * FROM reservations")
+    [attempt] = query(db, "SELECT cost_usd FROM attempts")
+    # Reserved for the whole time limit, settled at what the job cost.
+    assert reservation["usd"] == Decimal("1.8")  # 30 minutes at $3.60 an hour
+    assert reservation["state"] == "settled"
+    assert reservation["settled_usd"] == attempt["cost_usd"] > 0
+
+
+# Migrating runs recorded before this change.
+
+
+@pytest.fixture
+def old_schema() -> Iterator[Engine]:
+    """A throwaway database at the revision before job records."""
+    server = make_url(load_settings().database_url.get_secret_value())
+    name = f"mlteam_test_{uuid4().hex}"
+    url = server.set(database=name).render_as_string(hide_password=False)
+    admin = connect(server.render_as_string(hide_password=False)).execution_options(
+        isolation_level="AUTOCOMMIT"
+    )
+    with admin.connect() as connection:
+        connection.execute(text(f"CREATE DATABASE {name}"))
+    engine = connect(url)
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("MLTEAM_DATABASE_URL", url)
+            command.upgrade(Config(ROOT / "alembic.ini"), "0005")
+            yield engine
+    finally:
+        engine.dispose()
+        with admin.connect() as connection:
+            connection.execute(text(f"DROP DATABASE {name} WITH (FORCE)"))
+        admin.dispose()
+
+
+OLD_RUNS = [
+    # status, attempt, reason, job ID, package, validation score
+    ("created", 1, None, None, None, False),
+    ("running", 1, None, "abc123", None, False),
+    ("succeeded", 2, None, "def456", "sha256:pkg", True),
+    ("succeeded", 1, None, "ghi789", None, False),
+    ("failed", 1, "exited with code 1", "jkl012", None, False),
+    ("failed", 1, "reached the run cap of $3.00", "mno345", None, False),
+    ("cancelled", 3, "cancelled by the user", "pqr678", None, False),
+]
+
+
+def test_migration_moves_existing_runs(old_schema: Engine) -> None:
+    ids = {}
+    with old_schema.begin() as connection:
+        for number, (status, attempt, reason, job, package, scored) in enumerate(OLD_RUNS):
+            run_id = uuid4()
+            ids[status, attempt, reason] = run_id
+            connection.execute(
+                text(
+                    "INSERT INTO runs (id, run_key, data_hash, brief, budget_usd, attempt, "
+                    "status, status_reason, job_id, package) VALUES (:id, :key, 'h', 'b', 5, "
+                    ":attempt, :status, :reason, :job, :package)"
+                ),
+                {
+                    "id": run_id,
+                    "key": f"titanic@abcdef12/h00{number}/s{40 + number}/full",
+                    "attempt": attempt,
+                    "status": status,
+                    "reason": reason,
+                    "job": job,
+                    "package": package,
+                },
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO costs (run_id, attempt, month, kind, usd) "
+                    "VALUES (:id, :attempt, '2026-12-01', 'compute', 0.25)"
+                ),
+                {"id": run_id, "attempt": attempt},
+            )
+            if scored:
+                connection.execute(
+                    text(
+                        "INSERT INTO scores (run_id, split, data_hash, package, metric, value) "
+                        "VALUES (:id, 'validation', 'h', :package, 'accuracy', 0.8)"
+                    ),
+                    {"id": run_id, "package": package},
+                )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("MLTEAM_DATABASE_URL", old_schema.url.render_as_string(hide_password=False))
+        command.upgrade(Config(ROOT / "alembic.ini"), "0006")
+
+    every = records(old_schema)
+    # Ordered by attempt number, so each run's latest attempt comes last.
+    latest = {row["run_id"]: row for row in every}
+    assert set(latest) == set(ids.values())
+    expected = {
+        ("created", 1, None): ("pending", "pending", "queued"),
+        ("running", 1, None): ("running", "running", "running"),
+        ("succeeded", 2, None): ("evaluated", "finished", "finished"),
+        ("succeeded", 1, None): ("finished", "finished", "finished"),
+        ("failed", 1, "exited with code 1"): ("undetermined", "undetermined", "failed"),
+        ("failed", 1, "reached the run cap of $3.00"): ("stopped", "stopped", "failed"),
+        ("cancelled", 3, "cancelled by the user"): ("cancelled", "cancelled", "failed"),
+    }
+    for old, (experiment, job, state) in expected.items():
+        row = latest[ids[old]]
+        assert (row["experiment_status"], row["job_status"], row["state"]) == (
+            experiment,
+            job,
+            state,
+        ), old
+        assert row["attempt"] == old[1]
+        assert row["submission_id"] == f"mlteam-{ids[old]}-{old[1]}"
+        assert row["fold"] == 0
+
+    cancelled_id = ids["cancelled", 3, "cancelled by the user"]
+    cancelled = [row for row in every if row["run_id"] == cancelled_id]
+    assert [(row["attempt"], row["state"]) for row in cancelled] == [
+        (1, "failed"),
+        (2, "failed"),
+        (3, "failed"),
+    ]
+    assert {row["experiment_id"] for row in cancelled} == {cancelled[0]["experiment_id"]}
+    assert {row["job_id"] for row in cancelled} == {cancelled[0]["job_id"]}
+    running = latest[ids["running", 1, None]]
+    assert running["backend_id"] == "abc123"
+    assert running["seed"] == 41
+    assert running["hypothesis"] == "h001"
+
+    [result] = query(old_schema, "SELECT * FROM results")
+    assert result["package"] == "sha256:pkg"
+    assert result["authoritative"] is True
+    assert result["logical_job_id"] == latest[ids["succeeded", 2, None]]["job_id"]
+    queued = "SELECT cost_usd FROM attempts WHERE state = 'queued'"
+    assert query(old_schema, queued) == [{"cost_usd": Decimal("0.25")}]
+    assert "job_id" not in query(old_schema, "SELECT * FROM runs")[0]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("MLTEAM_DATABASE_URL", old_schema.url.render_as_string(hide_password=False))
+        command.downgrade(Config(ROOT / "alembic.ini"), "0005")
+    jobs = {row["id"]: row["job_id"] for row in query(old_schema, "SELECT id, job_id FROM runs")}
+    assert jobs[ids["running", 1, None]] == "abc123"
+    assert jobs[ids["cancelled", 3, "cancelled by the user"]] == "pqr678"

@@ -47,6 +47,15 @@ Then the supervisor graph runs its steps in a fixed order:
    choice into a model package.
 4. **evaluate**: the evaluator scores the package on the validation split.
 
+Postgres records the run as an experiment, its hypothesis, with one logical job: one fit on the
+holdout split with the run's seed. Each try at that job is an attempt under it, with its own
+state, container, cost and spend reservation, so a retry adds an attempt and never changes the
+job. Only one result per logical job counts, and Postgres enforces it. The reservation is
+settled when the attempt ends; nothing releases it on a timer. `mlteam status` shows the
+experiment's outcome: a technical failure (`implementation_failed`, `invalid_package`,
+`infrastructure_failed`, `evaluation_failed`) is kept apart from `rejected`, which is reserved
+for a valid evaluation that fails the acceptance rule.
+
 Steps are checkpointed in Postgres. If `mlteam` stops, for any reason, repeating the command
 continues after the last finished step, and never submits a job twice. Only one command drives
 a run at a time; others wait.
