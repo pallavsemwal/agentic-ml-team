@@ -28,6 +28,11 @@ Decisions: `docs/adr/`. Setup and commands: `README.md`.
   request against the issue's acceptance criteria one by one and against `docs/planning/`,
   and posts its findings on the pull request. The author fixes them before the pull request
   goes to Pallav.
+- **No full local test run inside a ticket.** Run only the tests for the files you changed,
+  plus any the issue names, and rely on CI for the full suite. The gate (`pytest -m gate`)
+  runs only when the ticket asks for it.
+- **One review round per pull request.** The reviewer checks once, the author fixes everything
+  in one push, and Pallav merges on green CI.
 
 ## Tests
 
