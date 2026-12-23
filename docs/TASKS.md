@@ -1,25 +1,23 @@
 # Implementation tasks — Phase 0 and 1
 
+Ticket IDs follow the implementation plan in the planning doc ("ML Agent Research and Planning"). Decisions: ADR 0004 (package contract v2), ADR 0007 (acceptance rule), ADR 0009 (job recovery).
+
 ## Phase 0: Foundations
-1. Repo skeleton: Python package, `uv` lockfile, pre-commit, CI running tests.
-2. CLI (`mlteam run --data --brief --refs --budget`): parses inputs, creates a run directory and local Git branch.
-3. Postgres schema: `runs` (UUID, run key unique, attempt, status, cost), `proposals`, `decisions`, `notebook_entries` (typed, full-text index). Migrations with Alembic.
-4. Run key builder and idempotent submit: look up key before creating a run.
-5. MLflow tracking server (local), linked to Postgres by run ID.
-6. Worker interface with `docker` backend: submit, status, logs, cancel, resource limits, read-only data mount.
-7. Network policy: agent sandbox allowlist (PyPI, Hugging Face Hub); evaluator sandbox with no network.
-8. Model package contract: base Dockerfile, `predict --input --output` Parquet spec, build step.
-9. Evaluator: frozen split manifest, metric registry, sealed test set store, validation scoring of a model package, one-shot test scoring behind an approval gate.
-10. Spend cap enforcement: per-run and monthly counters, kill on breach.
-11. Gate test: evaluator scores a hand-built Titanic model and blocks any test-label access.
+
+- **T0.1 Foundations.** Repo skeleton and CI, `mlteam run` CLI, Postgres schema with Alembic, run key and idempotent submit, MLflow linked by run ID, `docker` worker backend with limits and read-only mounts, network policy (agent sandbox reaches only PyPI and the Hugging Face Hub, evaluator sandbox has no network), evaluator with frozen split and sealed test set behind an approval gate, spend caps. Gate: the evaluator scores a hand-built Titanic model and blocks any test-label access.
 
 ## Phase 1: Core loop
-12. LangGraph supervisor with Postgres checkpointer; shared state holds spec and notebook pointer.
-13. Model spec schema (Problem, Data, Preprocessing, Model, Evaluation, Evidence) as a validated object.
-14. Data detective node: script library with options (duplicates, leaky columns, missing values, groups, time order), recommended split; code-writing fallback for unusual data, logged.
-15. Baseline builder node: AutoGluon tool with time limit; writes a runnable project and model package.
-16. Approval gate mechanism in the graph (pause, notify, resume).
-17. Notebook query tool for agents.
-17a. Node output schemas (DataReport, BaselineResult, Proposal, CriticVerdict) with validation and two retries.
-17b. Coding-loop harness for coding nodes: sandbox file and exec tools, turn limit.
-18. Gate test: Titanic, Ames and Adult baselines reproduce within 1% on a fresh rerun.
+
+- **T1.1 Supervisor graph.** LangGraph supervisor with Postgres checkpointer, fixed edges detect → baseline → diagnose → propose → run → evaluate → critique, and one tool registry that refuses approve and final-test.
+- **T1.2 Job ledger.** Logical jobs (experiment, fold, seed) with one authoritative result, attempts as rows, fencing tokens on every protected write, reservations released only on a known terminal state (ADR 0009).
+- **T1.3 Reconciliation.** UNKNOWN attempts reconciled with the backend before any retry. Heartbeat is the supervisor's last successful status read.
+- **T1.4 Package contract v2.** One image per experiment, fold and seed artifacts mounted read-only, per-row probabilities out, contract checks that end in `INVALID_PACKAGE` (ADR 0004).
+- **T1.5 Grouped CV and paired seeds.** Frozen grouped K-fold manifest and S paired seeds per experiment (defaults 5 × 5, config).
+- **T1.6 Acceptance rule.** Paired gain, row plus seed noise SE, threshold from the false-accept budget and proposal cap, `min_gain` and guard limits from measured baseline noise, log loss default and swappable, accuracy guard; all values in config (ADR 0007).
+- **T1.7 Outcome statuses.** `REJECTED`, `IMPLEMENTATION_FAILED`, `INVALID_PACKAGE`, `INFRASTRUCTURE_FAILED`, `EVALUATION_FAILED`, recorded in Postgres and the lab notebook.
+- **T1.8 Data detective.** Script library (duplicates, leaky columns, missing values, groups, time order) and recommended split; code-writing fallback for unusual data, logged.
+- **T1.9 Baseline builder.** AutoGluon with a time limit; writes a runnable project and a v2 model package, scored across folds and seeds.
+- **T1.10 Approval gate.** The graph pauses, notifies and resumes.
+- **T1.11 Agent tools.** Lab notebook write and search tool; coding-loop harness with sandbox file and exec tools and a turn limit; node output schemas with validation and two retries.
+- **T1.12 Docs.** ADRs, glossary and this list brought in line with decisions D-001 to D-006.
+- **T1.13 Phase 1 gate.** Titanic, Ames and Adult baselines reproduce within the rerun tolerance on a fresh rerun.
