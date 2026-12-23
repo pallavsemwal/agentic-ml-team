@@ -1,11 +1,12 @@
 """Frozen data: a run may only start once its data's evaluation rules are fixed.
 
-The split manifest, the training rows and the sealed test set are files; Postgres holds their
-hashes. Only the training rows are ever given to a run. The test set, with its labels, is read
-by the evaluator alone, which never passes the labels on.
+The split manifest, the fold manifest, the training rows and the sealed test set are files;
+Postgres holds their hashes. Only the training rows are ever given to a run. The test set, with
+its labels, is read by the evaluator alone, which never passes the labels on.
 """
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
@@ -14,6 +15,9 @@ from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.run_key import hash_file
 from agentic_ml_team.store import EvaluationRules
 
+if TYPE_CHECKING:
+    from agentic_ml_team.splits import Folds
+
 
 class FrozenDataError(MlteamError):
     """The data is not frozen, or its frozen files cannot be trusted."""
@@ -21,6 +25,10 @@ class FrozenDataError(MlteamError):
 
 def manifest_path(evaluation_dir: Path, data_hash: str) -> Path:
     return evaluation_dir / data_hash / "split.parquet"
+
+
+def folds_path(evaluation_dir: Path, data_hash: str) -> Path:
+    return evaluation_dir / data_hash / "folds.parquet"
 
 
 def training_path(evaluation_dir: Path, data_hash: str) -> Path:
@@ -56,6 +64,22 @@ def sealed_test_set(evaluation_dir: Path, rules: EvaluationRules) -> Path:
             "Repeat its mlteam freeze command to seal it; the rules and split stay the same"
         )
     return _unchanged(test_set_path(evaluation_dir, rules.data_hash), rules.test_hash, "test rows")
+
+
+def development_folds(evaluation_dir: Path, rules: EvaluationRules) -> "Folds":
+    """Return the cross-validation fold of each development row, as frozen."""
+    # Imported late because the numeric libraries are slow to load.
+    from agentic_ml_team.splits import SplitError, load_folds
+
+    if rules.folds_hash is None:
+        raise FrozenDataError(
+            "this data was frozen before cross-validation folds were added. "
+            "Repeat its mlteam freeze command to add them; the rules and split stay the same"
+        )
+    try:
+        return load_folds(folds_path(evaluation_dir, rules.data_hash), rules.folds_hash)
+    except SplitError as error:
+        raise FrozenDataError(str(error)) from error
 
 
 def _unchanged(path: Path, expected: str, what: str) -> Path:

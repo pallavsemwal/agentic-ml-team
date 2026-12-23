@@ -15,6 +15,7 @@ from agentic_ml_team.approvals import Gate, require_approval
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import ROW_ID, Evaluator
 from agentic_ml_team.frozen import (
+    folds_path,
     manifest_path,
     require_rules,
     sealed_test_set,
@@ -26,9 +27,13 @@ from agentic_ml_team.packages import resolve_package
 from agentic_ml_team.run_key import hash_data
 from agentic_ml_team.splits import (
     Split,
+    SplitError,
+    assign_folds,
+    development_rows,
     load_manifest,
     read_table,
     rows_in,
+    write_folds,
     write_manifest,
     write_rows,
 )
@@ -45,10 +50,26 @@ class Scored:
     created: bool
 
 
+@dataclass(frozen=True)
+class FoldRules:
+    """How the development rows are split for cross-validation (D-002)."""
+
+    n_folds: int
+    n_seeds: int
+    group_column: str | None = None
+
+
 def freeze_rules(
-    engine: Engine, evaluation_dir: Path, *, data: Path, target: str, metric: str, seed: int
+    engine: Engine,
+    evaluation_dir: Path,
+    *,
+    data: Path,
+    target: str,
+    metric: str,
+    seed: int,
+    folds: FoldRules,
 ) -> tuple[EvaluationRules, bool]:
-    """Fix the target, metric and split for a dataset version. They cannot change afterwards."""
+    """Fix the target, metric, split and folds for a dataset version. They cannot change."""
     if metric not in METRICS:
         raise ScoringError(f"unknown metric {metric}; choose from {', '.join(METRICS)}")
     data_hash, table = hash_data(data), read_table(data)
@@ -56,9 +77,10 @@ def freeze_rules(
         raise ScoringError(f"the data has no column {target}")
     if ROW_ID in table.column_names:
         raise ScoringError(f"the data may not have a column named {ROW_ID}")
+    _check_group_column(table, target, folds.group_column)
 
     with Session(engine, expire_on_commit=False) as session, session.begin():
-        # Holding the new row keeps a second command from writing the manifest too.
+        # Holding the new row keeps a second command from writing the manifests too.
         inserted = session.scalars(
             insert(EvaluationRules)
             .values(
@@ -68,24 +90,31 @@ def freeze_rules(
                 seed=seed,
                 manifest_hash="",
                 training_hash="",
+                n_folds=folds.n_folds,
+                n_seeds=folds.n_seeds,
+                group_column=folds.group_column,
+                folds_hash="",
             )
             .on_conflict_do_nothing()
             .returning(EvaluationRules)
         ).one_or_none()
         if inserted is None:
             rules = session.get_one(EvaluationRules, data_hash)
-            if (rules.target, rules.metric, rules.seed) != (target, metric, seed):
-                raise ScoringError(
-                    "this data is already frozen with other rules: "
-                    f"target {rules.target}, metric {rules.metric}, seed {rules.seed}"
-                )
-            if rules.test_hash is None:  # Frozen before test sets were sealed.
+            if rules.test_hash is None or rules.folds_hash is None:
+                # Frozen before test sets were sealed, or before folds were added.
                 session.refresh(rules, with_for_update=True)
+            _refuse_other_rules(rules, target, metric, seed, folds)
+            if rules.test_hash is None or rules.folds_hash is None:
                 manifest = load_manifest(
                     manifest_path(evaluation_dir, data_hash), rules.manifest_hash
                 )
-                sealed = test_set_path(evaluation_dir, data_hash)
-                rules.test_hash = write_rows(sealed, table, manifest, Split.TEST)
+                if rules.test_hash is None:
+                    sealed = test_set_path(evaluation_dir, data_hash)
+                    rules.test_hash = write_rows(sealed, table, manifest, Split.TEST)
+                if rules.folds_hash is None:
+                    rules.n_folds, rules.n_seeds = folds.n_folds, folds.n_seeds
+                    rules.group_column = folds.group_column
+                    rules.folds_hash = _write_folds(evaluation_dir, table, manifest, rules)
             return rules, False
         path = manifest_path(evaluation_dir, data_hash)
         inserted.manifest_hash = write_manifest(path, table.num_rows, seed)
@@ -95,7 +124,61 @@ def freeze_rules(
         inserted.training_hash = write_rows(training, table, manifest, Split.TRAIN)
         sealed = test_set_path(evaluation_dir, data_hash)
         inserted.test_hash = write_rows(sealed, table, manifest, Split.TEST)
+        inserted.folds_hash = _write_folds(evaluation_dir, table, manifest, inserted)
     return inserted, True
+
+
+def _check_group_column(table: pa.Table, target: str, group_column: str | None) -> None:
+    if group_column is None:
+        return
+    if group_column not in table.column_names:
+        raise ScoringError(f"the data has no group column {group_column}")
+    if group_column == target:
+        raise ScoringError("the group column cannot be the target")
+
+
+def _refuse_other_rules(
+    rules: EvaluationRules, target: str, metric: str, seed: int, folds: FoldRules
+) -> None:
+    if (rules.target, rules.metric, rules.seed) != (target, metric, seed):
+        raise ScoringError(
+            "this data is already frozen with other rules: "
+            f"target {rules.target}, metric {rules.metric}, seed {rules.seed}"
+        )
+    if rules.folds_hash is None:
+        return
+    assert rules.n_folds is not None and rules.n_seeds is not None
+    frozen = FoldRules(rules.n_folds, rules.n_seeds, rules.group_column)
+    if frozen != folds:
+        raise ScoringError(
+            "this data is already frozen with other rules: "
+            f"{_describe_folds(frozen)}. Set MLTEAM_N_FOLDS, MLTEAM_N_SEEDS and "
+            "MLTEAM_GROUP_COLUMN to match"
+        )
+
+
+def _describe_folds(folds: FoldRules) -> str:
+    grouping = f"grouped by {folds.group_column}" if folds.group_column else "not grouped"
+    return f"{folds.n_folds} folds, {grouping}, {folds.n_seeds} seeds"
+
+
+def _write_folds(
+    evaluation_dir: Path, table: pa.Table, manifest: pa.ChunkedArray, rules: EvaluationRules
+) -> str:
+    """Split the development rows into folds; the sealed test rows are never part of them."""
+    assert rules.n_folds is not None
+    rows = development_rows(manifest)
+    groups = None
+    if rules.group_column is not None:
+        groups = table.column(rules.group_column).take(pa.array(rows))
+    try:
+        fold = assign_folds(rows, rules.n_folds, rules.seed, groups)
+    except SplitError as error:
+        raise ScoringError(f"the development rows cannot be split into folds: {error}") from error
+    labels = table.column(rules.target)
+    for number in range(rules.n_folds):
+        _check_scorable(labels.take(pa.array(rows[fold == number])), rules, f"fold {number}")
+    return write_folds(folds_path(evaluation_dir, rules.data_hash), rows, fold)
 
 
 def _check_labels(
@@ -103,13 +186,16 @@ def _check_labels(
 ) -> None:
     """Make sure perfect predictions can be scored, so a later failure is the package's."""
     for split in (Split.VALIDATION, Split.TEST):
-        truth = labels.take(pa.array(rows_in(manifest, split)))
-        try:
-            METRICS[rules.metric].score(truth, truth)
-        except MetricError as error:
-            raise ScoringError(
-                f"{rules.metric} does not suit target {rules.target} ({split} rows): {error}"
-            ) from error
+        _check_scorable(labels.take(pa.array(rows_in(manifest, split))), rules, f"{split} rows")
+
+
+def _check_scorable(truth: pa.ChunkedArray, rules: EvaluationRules, where: str) -> None:
+    try:
+        METRICS[rules.metric].score(truth, truth)
+    except MetricError as error:
+        raise ScoringError(
+            f"{rules.metric} does not suit target {rules.target} ({where}): {error}"
+        ) from error
 
 
 def score_run(
