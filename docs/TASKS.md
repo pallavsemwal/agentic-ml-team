@@ -1,25 +1,34 @@
 # Implementation tasks — Phase 0 and 1
 
+Spec: #2. Ticket IDs are those of the implementation plan; decisions are in the planning doc ("ML Agent Research and Planning", D-001 to D-006). Pick a ticket whose blockers are all closed.
+
+Already done under phase 0: #3 run records, #4 Docker worker, #5 MLflow, #6 evaluator, #7 sealed test set, #8 spend caps, #10 supervisor graph.
+
 ## Phase 0: Foundations
-1. Repo skeleton: Python package, `uv` lockfile, pre-commit, CI running tests.
-2. CLI (`mlteam run --data --brief --refs --budget`): parses inputs, creates a run directory and local Git branch.
-3. Postgres schema: `runs` (UUID, run key unique, attempt, status, cost), `proposals`, `decisions`, `notebook_entries` (typed, full-text index). Migrations with Alembic.
-4. Run key builder and idempotent submit: look up key before creating a run.
-5. MLflow tracking server (local), linked to Postgres by run ID.
-6. Worker interface with `docker` backend: submit, status, logs, cancel, resource limits, read-only data mount.
-7. Network policy: agent sandbox allowlist (PyPI, Hugging Face Hub); evaluator sandbox with no network.
-8. Model package contract: base Dockerfile, `predict --input --output` Parquet spec, build step.
-9. Evaluator: frozen split manifest, metric registry, sealed test set store, validation scoring of a model package, one-shot test scoring behind an approval gate.
-10. Spend cap enforcement: per-run and monthly counters, kill on breach.
-11. Gate test: evaluator scores a hand-built Titanic model and blocks any test-label access.
+
+| Plan | Issue | Title | Blocked by |
+|---|---|---|---|
+| T0.0 | #30 | `mlteam data fetch` downloads a Kaggle competition's data and records its version | — |
+| T0.1 | #9 | Phase 0 gate: score a hand-built Titanic model and block test-label access | #30 |
 
 ## Phase 1: Core loop
-12. LangGraph supervisor with Postgres checkpointer; shared state holds spec and notebook pointer.
-13. Model spec schema (Problem, Data, Preprocessing, Model, Evaluation, Evidence) as a validated object.
-14. Data detective node: script library with options (duplicates, leaky columns, missing values, groups, time order), recommended split; code-writing fallback for unusual data, logged.
-15. Baseline builder node: AutoGluon tool with time limit; writes a runnable project and model package.
-16. Approval gate mechanism in the graph (pause, notify, resume).
-17. Notebook query tool for agents.
-17a. Node output schemas (DataReport, BaselineResult, Proposal, CriticVerdict) with validation and two retries.
-17b. Coding-loop harness for coding nodes: sandbox file and exec tools, turn limit.
-18. Gate test: Titanic, Ames and Adult baselines reproduce within 1% on a fresh rerun.
+
+| Plan | Issue | Title | Blocked by |
+|---|---|---|---|
+| T1.1 | #31 | `mlteam run` records its work as an experiment, logical jobs and attempts | #9 |
+| T1.2 | #32 | A lease with a fencing token decides which command drives a run | #31 |
+| T1.3 | #33 | Jobs go through backend interface v2, tested against a fake backend that misbehaves | #31 |
+| T1.4 | #34 | Freezing data splits the development rows into grouped folds | #9 |
+| T1.5 | #35 | Model packages give per-row probabilities and are scored per fold and seed | #33, #34 |
+| T1.6 | #36 | Agents see evaluation errors only as a category and a safe message | #35 |
+| T1.7 | #13 | Coding nodes run code in the agent sandbox with a turn limit | #33 |
+| T1.8 | #14 | The agent sandbox can reach only PyPI and the Hugging Face Hub | #13 |
+| T1.9 | #11 | The data detective reports data problems and chooses the fold grouping | #34, #13 |
+| T1.10 | #16 | The baseline builder produces a runnable AutoGluon project and a scored model package | #35, #14, #11 |
+| T1.11 | #37 | The baseline is scored as an experiment with noise estimates and becomes champion 1 | #16 |
+| T1.12 | #38 | The ADRs, glossary and task list match decisions D-001 to D-006 | #37 |
+| T1.13 | #18 | Phase 1 gate: a cross-validated Titanic baseline reproduces within the rerun tolerance | #37 |
+
+## Later phases
+
+Phases 2 to 5 (the loop, recovery and failure paths, node context and tool boundaries, the cloud backend) are in spec #29. Their tickets are written once phase 1 is done. #12 (lab notebook) and #17 (approval gate pause and resume) moved there.

@@ -2,7 +2,27 @@
 
 **Run** — One execution of one hypothesis on one dataset version, at one seed and one ladder rung. Identified by a run key.
 
-**Run key** — The natural key of a run: `dataset@version_hash / hypothesis_id / seed / rung`, e.g. `titanic@a1b2c3d4/h007/s42/full`. Unique in Postgres; a resumed graph looks it up before submitting. Retries of the same run share the key and carry an attempt number.
+**Run key** — The natural key of a run: `dataset@version_hash / hypothesis_id / seed / rung`, e.g. `titanic@a1b2c3d4/h007/s42/full`. Unique in Postgres; a resumed graph looks it up before submitting. The attempt number is not part of the key: retries are attempt rows under a logical job (ADR 0009).
+
+**Logical job** — The unit of work: (experiment, fold, seed). Postgres allows it at most one authoritative result, however many attempts it takes (ADR 0009).
+
+**Experiment** — One proposal (or the baseline) evaluated as one model package image across all folds and seeds. It records its lineage: parent, data, fold and test-split hashes, config hash, code commit and image digest.
+
+**Attempt** — One try at a logical job, stored as its own row with state, submission ID, backend ID and cost. A retry adds an attempt. Only the current eligible attempt may commit a result; late outputs are kept for audit. States: queued, running, unknown, finished, failed, lost.
+
+**Fencing token** — A number on the run's lease that goes up by one on every takeover. Every protected write (attempt state, results, spend, the spec) carries it, and Postgres refuses a write with an old one, so a stale supervisor cannot write.
+
+**UNKNOWN** — An attempt whose heartbeat is older than the lease expiry: contact is lost, not the job. It is reconciled with the backend before any retry; if the backend cannot answer, the run pauses for Pallav.
+
+**Heartbeat** — The supervisor's last successful status read of the job, stamped with Postgres time. Jobs never write to Postgres.
+
+**Statuses** — How an experiment ends when it does not pass (planning doc 8.3). Only a valid evaluation can be `REJECTED`, so the notebook never records a broken implementation as a rejected hypothesis. None of these changes the champion.
+- `REJECTED` — a valid evaluation that fails the acceptance rule.
+- `IMPLEMENTATION_FAILED` — the agent's code could not be built or run within its repair limit.
+- `INVALID_PACKAGE` — the model package broke its output contract.
+- `INFRASTRUCTURE_FAILED` — a backend, sandbox or network fault; it advances no agent-failure or no-progress counter.
+- `EVALUATION_FAILED` — the evaluator or the data failed, not the candidate; the run pauses.
+- `UNDETERMINED` — a scoring failure whose cause the evidence cannot settle; the run pauses for review and no agent failure is charged.
 
 **Run ID** — Opaque UUID primary key for a run row. Used in MLflow and object storage paths.
 
@@ -12,7 +32,7 @@
 
 **Source of truth** — Postgres owns runs, proposals and decisions (and the lab notebook). MLflow holds only metrics and artifacts.
 
-**Model package** — A Docker image built from the run's pinned environment, exposing one `predict` command: reads a Parquet file of inputs, writes a Parquet file of predictions.
+**Model package** — One Docker image per experiment, built from the run's pinned environment (contract v2, ADR 0004). The evaluator runs it once per logical job, with that fold and seed's artifacts mounted read-only. `predict` writes `mlteam_row_id` and one probability per class, and the evaluator computes every metric from them.
 
 **Worker backend** — An implementation of the worker interface. `docker` (local development) and `runpod` (first cloud backend).
 
@@ -28,11 +48,19 @@
 
 **Decision** — A request for approval and the user's answer: who, what and when. Kept in Postgres.
 
-**Accepted change** — Mean paired gain over 3 seeds greater than twice the seed spread.
+**Accepted change** — A proposal that passes the acceptance rule (ADR 0007): over grouped 5-fold CV × 5 paired seeds, `t = mean gain / SE` is above `accept_t` (SE from row noise plus seed noise), the mean gain is at least `min_gain`, and no guard fails. `accept_t` comes from the run's false-accept budget and the proposal cap. Pallav sets `min_gain` and the guard hard limits from the measured baseline noise. Every number is a config value.
+
+**Primary metric** — The per-row score the acceptance rule tests. Log loss by default, swappable in config to any per-row score, such as Brier.
+
+**Guard metric** — A metric that must not get significantly worse (its t below `-guard_t`) or worse by more than its hard limit. Accuracy by default, plus at most 2 more.
+
+**False-accept budget** — `family_alpha`: the run's allowed chance of accepting at least one change that is only noise (default 0.05). Split across `max_proposals` (default 10), it gives `accept_t` (2.58).
+
+**Champion** — The last accepted experiment. A rejected or failed experiment never changes it. The baseline is champion 1.
 
 **Rerun tolerance** — A fresh rerun must match the recorded score within 1% relative.
 
-**Spend cap** — $10 per run and $150 per month during the prototype, enforced outside the model.
+**Spend cap** — $10 per run and $150 per month during the prototype, enforced outside the model. Unresolved reservations count against both until reconciled.
 
 **Script-first node** — A node that runs a library of predetermined scripts with options (profiling, error slicing) and has the LLM read the output. If the data does not fit any script, it may fall back to writing code in the agent sandbox, and the fallback is logged in the lab notebook. Data detective and diagnostician are script-first.
 
@@ -40,6 +68,8 @@
 
 **Node output** — A validated schema (e.g. `DataReport`, `Proposal`, `CriticVerdict`). Two retries on invalid output, then the run is marked failed.
 
-**Fixed edges** — Graph order is fixed: detect → baseline → diagnose → propose → critique → run → evaluate. The lead chooses only which proposal runs and when to stop.
+**Fixed edges** — Graph order is fixed: detect → baseline → diagnose → propose → run → evaluate → critique. The lead chooses only which proposal runs and when to stop.
 
-**Critic context** — The critic starts fresh with only the evidence (spec, diffs, scores, logs), never the proposer's reasoning.
+**Critic** — Runs after scoring, not before the run. It reviews the proposal, code diff, evaluation method, criteria, scores and guard measurements, and may flag concerns for review. The deterministic acceptance rule decides.
+
+**Critic context** — The critic starts fresh with only the evidence. It never sees the initial verdict, the lead's reasoning, other proposals or historical memory (planning doc 9.2).
