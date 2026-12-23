@@ -34,6 +34,8 @@
 
 **Model package** — One Docker image per experiment, built from the run's pinned environment (contract v2, ADR 0004). The evaluator runs it once per logical job, with that fold and seed's artifacts mounted read-only. `predict` writes `mlteam_row_id` and one probability per class, and the evaluator computes every metric from them.
 
+**Hand-built package** — A model package the user wrote, given with `mlteam run --package`. The run skips the agents and its job leaves those files as its package, which is built and scored like any other. The run key's hypothesis is `hand-` plus a hash of the files. The phase 0 gate uses one for Titanic.
+
 **Worker backend** — An implementation of the worker interface. `docker` (local development) and `runpod` (first cloud backend).
 
 **Agent sandbox** — Where agent-written code runs. Network allowed only to PyPI and the Hugging Face Hub.

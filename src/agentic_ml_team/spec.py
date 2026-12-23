@@ -75,7 +75,9 @@ class Preprocessing(Strict):
 
 
 class Model(Strict):
-    strategy: Strategy | None = None
+    # "hand_built": the user gave the package with `mlteam run --package`. No agent can choose
+    # it, as BaselineResult allows only the constant strategies.
+    strategy: Strategy | Literal["hand_built"] | None = None
     prediction: str | int | float | bool | None = None
 
 

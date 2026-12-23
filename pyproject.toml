@@ -33,7 +33,9 @@ packages = ["src/agentic_ml_team"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers --strict-config"
+# The phase 0 gate downloads Titanic, so it runs only on demand: uv run pytest -m gate
+addopts = "-ra --strict-markers --strict-config -m 'not gate'"
+markers = ["gate: phase gates on real data; not part of CI"]
 
 [tool.ruff]
 line-length = 100

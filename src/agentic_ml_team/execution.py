@@ -12,12 +12,12 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from agentic_ml_team.packages import PackageError, build_package
 from agentic_ml_team.spend import Caps, cap_reached, charge_compute, check_caps, remaining
-from agentic_ml_team.store import ACTIVE, Run, RunStatus, lock_run
+from agentic_ml_team.store import ACTIVE, Run, RunStatus, Score, lock_run
 from agentic_ml_team.tracking import Tracker, TrackingError
 from agentic_ml_team.worker import Job, JobState, JobStatus, Limits, Worker
 
@@ -25,6 +25,7 @@ IMAGE = "python:3.12-slim-bookworm"
 
 # Stands in for real work until the baseline builder writes code (#16). Given the baseline
 # builder's choice, it leaves a model package that makes that one prediction for every row.
+# Given the files of a hand-built package (`mlteam run --package`), it leaves those instead.
 _PREDICT = """
 import argparse, pyarrow as pa, pyarrow.parquet as pq
 parser = argparse.ArgumentParser()
@@ -47,7 +48,13 @@ PLACEHOLDER_STEP = (
     "Path('/output/artifacts').mkdir()\n"
     "names = sorted(p.relative_to('/data').as_posix() for p in files)\n"
     "Path('/output/artifacts/data_files.txt').write_text('\\n'.join(names) + '\\n')\n"
-    "if len(sys.argv) > 1:\n"
+    "if sys.argv[1:2] == ['--files']:\n"
+    "    import base64\n"
+    "    package = Path('/output/package')\n"
+    "    package.mkdir()\n"
+    "    for name, content in json.loads(base64.b64decode(sys.argv[2])).items():\n"
+    "        (package / Path(name).name).write_text(content, encoding='utf-8')\n"
+    "elif len(sys.argv) > 1:\n"
     "    model = json.loads(sys.argv[1])\n"
     "    package = Path('/output/package')\n"
     "    package.mkdir()\n"
@@ -149,8 +156,22 @@ class Executor:
         return path.read_text(encoding="utf-8") if path.exists() else ""
 
     def publish(self, run: Run) -> None:
-        """Copy an ended run's results to MLflow."""
-        self._tracker.publish(run, self._output(run))
+        """Copy an ended run's results to MLflow, with the scores of its model package."""
+        with Session(self._engine) as session:
+            recorded = session.scalars(
+                select(Score).where(Score.run_id == run.id, Score.package == run.package)
+            )
+            scores = {f"{score.split}_{score.metric}": score.value for score in recorded}
+        self._tracker.publish(run, self._output(run), scores)
+
+    def try_publish(self, run: Run) -> None:
+        """Publish, and if MLflow does not take the results, warn instead of failing: the run
+        is recorded in Postgres either way, and ``mlteam publish`` can copy them later.
+        """
+        try:
+            self.publish(run)
+        except TrackingError as error:
+            self._warn(f"{error}. To copy the results later: mlteam publish {run.id}")
 
     def _record_progress(self, session: Session, run: Run) -> None:
         if run.status != RunStatus.RUNNING:
@@ -204,11 +225,8 @@ class Executor:
         # The transaction is committed here. Until then, the job is the only record of its end.
         if was_active and run.status not in ACTIVE:
             self._worker.remove(_job_ref(run))
-            try:
-                self.publish(run)
-            except TrackingError as error:
-                # The run's end is already recorded, and its results are safe on disk.
-                self._warn(f"{error}. To copy the results later: mlteam publish {run.id}")
+            # The run's end is already recorded, and its results are safe on disk.
+            self.try_publish(run)
         return run
 
     def _save_logs(self, run: Run) -> None:

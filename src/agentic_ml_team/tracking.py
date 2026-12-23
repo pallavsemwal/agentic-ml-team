@@ -8,6 +8,11 @@ A step reports by writing to its output folder:
 - ``metrics.json``: an object of metric names and finite numbers.
 - ``artifacts/``: files to keep.
 
+The evaluator's scores of the run's model package are added as ``<split>_<metric>``, for example
+``validation_accuracy``, once they are recorded in Postgres. Only the evaluator writes names that
+start with a split: a step's metrics with such names are left out and listed in the
+``mlteam.ignored_metrics`` tag, so a step cannot pass off a number of its own as a score.
+
 That folder is written by code we do not trust, so links are never followed.
 """
 
@@ -16,6 +21,7 @@ import io
 import json
 import math
 import os
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -29,6 +35,8 @@ from agentic_ml_team.untrusted import is_plain_file, is_plain_folder
 RUN_ID_TAG = "mlteam.run_id"
 ATTEMPT_TAG = "mlteam.attempt"
 COMPLETE_TAG = "mlteam.complete"
+IGNORED_TAG = "mlteam.ignored_metrics"
+SCORE_PREFIXES = ("validation_", "test_")
 
 _MAX_METRICS_BYTES = 1_000_000
 _MLFLOW_STATUS = {
@@ -43,15 +51,18 @@ class TrackingError(MlteamError):
 
 
 class Tracker(Protocol):
-    def publish(self, run: Run, output: Path) -> None:
-        """Copy the results of the run's current attempt, unless that already happened."""
+    def publish(self, run: Run, output: Path, scores: dict[str, float]) -> None:
+        """Copy the results of the run's current attempt, unless that already happened, and
+        any of its scores that are not there yet.
+        """
 
 
 class MlflowTracker:
     def __init__(self, url: str) -> None:
         self._url = url.rstrip("/")
 
-    def publish(self, run: Run, output: Path) -> None:
+    def publish(self, run: Run, output: Path, scores: dict[str, float]) -> None:
+        assert all(name.startswith(SCORE_PREFIXES) for name in scores), scores
         metrics = read_metrics(output)
         self._check_reachable()
 
@@ -63,11 +74,13 @@ class MlflowTracker:
         try:
             # MLflow prints links with emoji, which some Windows terminals cannot show.
             with contextlib.redirect_stdout(io.StringIO()):
-                self._publish(run, output, metrics)
+                self._publish(run, output, metrics, scores)
         except (MlflowException, OSError) as error:
             raise TrackingError(f"MLflow did not accept the results: {error}") from error
 
-    def _publish(self, run: Run, output: Path, metrics: dict[str, float]) -> None:
+    def _publish(
+        self, run: Run, output: Path, metrics: dict[str, float], scores: dict[str, float]
+    ) -> None:
         from mlflow import MlflowClient
         from mlflow.entities import Metric, Param
 
@@ -81,9 +94,18 @@ class MlflowTracker:
         query = " and ".join(f"tags.`{tag}` = '{value}'" for tag, value in tags.items())
         for earlier in client.search_runs([experiment_id], query):
             if earlier.data.tags.get(COMPLETE_TAG) == "true":
+                missing = {k: v for k, v in scores.items() if k not in earlier.data.metrics}
+                now_ms = int(time.time() * 1000)
+                new = [Metric(key, value, now_ms, 0) for key, value in missing.items()]
+                if new:
+                    client.log_batch(earlier.info.run_id, metrics=new)
                 return
             client.delete_run(earlier.info.run_id)  # Left by an interrupted publish.
 
+        ignored = sorted(name for name in metrics if name.startswith(SCORE_PREFIXES))
+        metrics = {name: value for name, value in metrics.items() if name not in ignored}
+        if ignored:
+            tags[IGNORED_TAG] = ", ".join(ignored)[:5000]
         started_ms = int(run.created_at.timestamp() * 1000)
         created = client.create_run(
             experiment_id, start_time=started_ms, tags=tags, run_name=str(run.id)
@@ -98,7 +120,9 @@ class MlflowTracker:
         }
         client.log_batch(
             mlflow_id,
-            metrics=[Metric(key, value, started_ms, 0) for key, value in metrics.items()],
+            metrics=[
+                Metric(key, value, started_ms, 0) for key, value in {**metrics, **scores}.items()
+            ],
             params=[Param(key, value) for key, value in params.items()],
         )
         for path, folder in find_artifacts(output):
