@@ -17,6 +17,8 @@ from agentic_ml_team import execution, worker
 from agentic_ml_team.cli import app
 from agentic_ml_team.spend import record_llm_cost
 
+pytestmark = pytest.mark.slow  # uses Postgres and Docker
+
 SLEEP = ("python", "-c", "import time; time.sleep(300)")
 
 

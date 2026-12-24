@@ -196,11 +196,33 @@ checks use a made-up Titanic-shaped table, new each time.
 
 ```sh
 uv run mlteam --help            # CLI
-uv run pytest                   # tests (Postgres and Docker must be running; no API key)
+uv run pytest                   # quick tests, in parallel (no Docker, Postgres or API key)
+uv run pytest --full            # every test, as CI runs them (start Postgres first, below)
+uv run pytest tests/test_run.py # just the tests named, slow or not
 uv run ruff check .             # lint
 uv run ruff format .            # format
 uv run mypy                     # type-check
 ```
+
+The quick set leaves out tests marked `slow`: those that use Docker, Postgres or the network.
+A file whose tests are all slow says so with `pytestmark = pytest.mark.slow`, and a test that
+uses the Postgres or MLflow fixtures counts as slow without a marker. In the quick set, a test
+that starts Docker or connects to Postgres fails at once and asks to be marked slow. The quick
+set takes under a minute; the full set takes much longer. Naming files, tests or
+a `-m` expression runs exactly what is named, so `uv run pytest tests/test_run.py` runs that file's
+slow tests too. CI always runs the full set.
+
+Before a full run, or any run of slow tests, start Postgres; Docker must be running too:
+
+```sh
+docker compose up -d --wait postgres
+```
+
+Both sets run in parallel with pytest-xdist: `quick_workers` (8) and `full_workers` (4) under
+`[tool.pytest.ini_options]` in `pyproject.toml` set the number of workers, and `-n` on the
+command line overrides them (`-n 0` runs in one process). Workers do not get in each other's
+way: each has its own throwaway database, containers and images are named after a run ID or a
+fresh UUID, and the tests that use MLflow share one worker, so a run starts MLflow once.
 
 ## Layout
 

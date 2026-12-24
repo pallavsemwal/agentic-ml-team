@@ -20,6 +20,8 @@ from typer.testing import CliRunner, Result
 from agentic_ml_team import execution
 from agentic_ml_team.cli import app
 
+pytestmark = pytest.mark.slow  # uses Postgres and Docker
+
 Freeze = Callable[[Path, str], None]
 StartRun = Callable[..., str]
 

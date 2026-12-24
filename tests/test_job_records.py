@@ -18,6 +18,8 @@ from agentic_ml_team.config import load_settings
 from agentic_ml_team.store import Outcome, connect
 from fake_claude import FakeClaude, Reply
 
+pytestmark = pytest.mark.slow  # uses Postgres
+
 Freeze = Callable[[Path, str], None]
 ROOT = Path(__file__).parent.parent
 
