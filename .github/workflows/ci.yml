@@ -27,6 +27,7 @@ jobs:
       - run: uv run mypy
       - run: cp .env.example .env # placeholders; this Postgres lasts only for the job
       - run: docker compose up -d --wait postgres
-      - run: uv run pytest --full # every test, slow ones included
+      # One process: on this 2-CPU runner, 4 workers were slower than serial and hit the time limit.
+      - run: uv run pytest --full -n 0 # every test, slow ones included
       - if: failure() # Postgres's own errors, which mlteam reports only as a failed connection
         run: "docker compose logs postgres | grep -E 'FATAL|ERROR|too many' | grep -v 'administrator command' | head -40"
