@@ -27,4 +27,5 @@ jobs:
       - run: uv run mypy
       - run: cp .env.example .env # placeholders; this Postgres lasts only for the job
       - run: docker compose up -d --wait postgres
-      - run: uv run pytest --full # every test, slow ones included
+      - run: free -m && nproc
+      - run: uv run pytest --full -x --tb=short -rfE # every test, slow ones included
