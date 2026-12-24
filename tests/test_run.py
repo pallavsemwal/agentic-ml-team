@@ -212,3 +212,18 @@ def test_missing_database_url_is_explained(
 
 def test_models_match_migrations(db: Engine) -> None:
     command.check(Config(Path(__file__).parent.parent / "alembic.ini"))
+
+
+def test_commands_leave_no_connections_open(db: Engine, runs_root: Path, data: Path) -> None:
+    def connections() -> int:
+        with db.connect() as connection:
+            count = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+            return int(connection.execute(text(count)).scalar_one())
+
+    before = connections()
+    assert mlteam_run(data).exit_code == 0
+    for _ in range(5):
+        assert CliRunner().invoke(app, ["status", rows(db)[0]["run_key"]]).exit_code == 0
+
+    # Only the connection counting them is open, as before the commands ran.
+    assert connections() == before

@@ -38,6 +38,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from sqlalchemy.pool import NullPool
 
 
 class RunStatus(StrEnum):
@@ -408,7 +409,13 @@ class Decision(Base):
 
 
 def connect(url: str) -> Engine:
-    return create_engine(url, connect_args={"connect_timeout": 5})
+    """An engine whose connections close when they are returned.
+
+    Each command makes its own engines and never disposes of them. Pooled, their idle
+    connections stayed open as long as the process did, which ran a test session (many commands
+    in one process) out of Postgres connections. A command is short-lived, so a pool saved little.
+    """
+    return create_engine(url, poolclass=NullPool, connect_args={"connect_timeout": 5})
 
 
 def insert_run(
