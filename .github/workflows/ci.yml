@@ -30,4 +30,4 @@ jobs:
       - run: free -m && nproc
       - run: uv run pytest --full -x --tb=short -rfE # every test, slow ones included
       - if: failure()
-        run: "docker compose logs postgres | grep -v ' LOG: ' | tail -40"
+        run: "docker compose logs postgres | grep -E 'FATAL|ERROR|too many' | grep -v 'administrator command' | head -40"
