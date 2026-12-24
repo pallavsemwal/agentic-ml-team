@@ -29,3 +29,5 @@ jobs:
       - run: docker compose up -d --wait postgres
       - run: free -m && nproc
       - run: uv run pytest --full -x --tb=short -rfE # every test, slow ones included
+      - if: failure()
+        run: docker compose logs postgres | grep -v ' LOG: ' | tail -40
