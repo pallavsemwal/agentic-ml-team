@@ -32,7 +32,7 @@ from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.frozen import require_rules, training_rows
-from agentic_ml_team.llm import InvalidOutput, Llm, check_model
+from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
 from agentic_ml_team.packages import PackageError
 from agentic_ml_team.scoring import ScoringError, score_run
 from agentic_ml_team.spec import (
@@ -66,9 +66,10 @@ class Models:
     detect: str
     baseline: str
 
-    def check(self) -> None:
-        check_model(self.detect)
-        check_model(self.baseline)
+    def check(self, access: LlmAccess, *, keys: bool) -> None:
+        """Refuse models without a price and, if the run asks them anything, without a key."""
+        for model in (self.detect, self.baseline):
+            access.check(model, key=keys)
 
 
 @dataclass
@@ -79,7 +80,7 @@ class Team:
     executor: Executor
     evaluator: Evaluator
     caps: Caps
-    llm_key: Any
+    llm: LlmAccess
     models: Models
     evaluation_dir: Path
     limits: Limits
@@ -104,7 +105,7 @@ def needs_driving(engine: Engine, database_url: str, run: Run) -> bool:
 
 def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Run:
     """Run the run's remaining steps, then return it as it ended."""
-    team.models.check()
+    team.models.check(team.llm, keys=team.hand_built is None)
     with _run_lock(team.engine, team.run_id, waiting), _checkpointer(database_url) as saver:
         run = team.executor.refresh(team.run_id)
         if not (run.status in ACTIVE or run.status == RunStatus.SUCCEEDED):
@@ -277,7 +278,7 @@ def _check_active(team: Team) -> None:
 
 
 def _llm(team: Team) -> Llm:
-    return Llm(team.engine, team.llm_key, lambda: _check_active(team))
+    return Llm(team.engine, team.llm, lambda: _check_active(team))
 
 
 def _training(team: Team) -> pa.Table:

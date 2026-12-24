@@ -1,4 +1,4 @@
-"""Agents: what each node asks Claude, and the work around it.
+"""Agents: what each node asks its model, and the work around it.
 
 These are minimal: the data detective describes the columns, and the baseline builder picks a
 constant prediction. Later tickets give them scripts, code and AutoGluon.
@@ -20,7 +20,7 @@ _CLASS_METRICS = {"accuracy", "f1_macro"}
 
 
 def describe_columns(training: pa.Table) -> list[Column]:
-    """Names, types and missing counts. No values, so none are sent to Claude."""
+    """Names, types and missing counts. No values, so none are sent to a provider."""
     return [
         Column(name=field.name, type=str(field.type), missing=training.column(i).null_count)
         for i, field in enumerate(training.schema)

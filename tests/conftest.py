@@ -28,6 +28,8 @@ from agentic_ml_team.cli import app
 from agentic_ml_team.config import load_settings
 from agentic_ml_team.store import connect
 from fake_claude import FakeClaude, serve
+from fake_openai import FakeOpenAi
+from fake_openai import serve as serve_openai
 
 ROOT = Path(__file__).parent.parent
 
@@ -165,8 +167,31 @@ def claude(claude_server: FakeClaude, monkeypatch: pytest.MonkeyPatch) -> FakeCl
     return claude_server
 
 
+@pytest.fixture(scope="session")
+def openai_server() -> Iterator[FakeOpenAi]:
+    fake, server = serve_openai()
+    yield fake
+    server.shutdown()
+
+
 @pytest.fixture
-def db(migrated_url: str, claude: FakeClaude, monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
+def openai_api(openai_server: FakeOpenAi, monkeypatch: pytest.MonkeyPatch) -> FakeOpenAi:
+    """Scripted OpenAI replies, as for Claude."""
+    openai_server.reset()
+    monkeypatch.setenv("OPENAI_BASE_URL", openai_server.url)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    for name in ("OPENAI_API_BASE", "OPENAI_ORG_ID", "OPENAI_ORGANIZATION", "OPENAI_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    return openai_server
+
+
+@pytest.fixture
+def db(
+    migrated_url: str,
+    claude: FakeClaude,
+    openai_api: FakeOpenAi,  # so that no test can reach the real API with the key in .env
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Engine]:
     monkeypatch.setenv("MLTEAM_DATABASE_URL", migrated_url)
     # Nothing listens here; tests that need MLflow use the mlflow fixture.
     monkeypatch.setenv("MLTEAM_MLFLOW_URL", "http://127.0.0.1:1")

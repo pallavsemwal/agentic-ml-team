@@ -3,10 +3,11 @@
 from decimal import Decimal
 from pathlib import Path
 
-from pydantic import Field, SecretStr, ValidationError
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict, SettingsError
 
 from agentic_ml_team.errors import MlteamError
+from agentic_ml_team.models import Price, parse_model
 
 
 class ConfigError(MlteamError):
@@ -55,16 +56,32 @@ class Settings(BaseSettings):
 
     # Claude. Without a key, the sign-in from `ant auth login` is used.
     anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
-    # The model for each node; defaults from ADR 0008.
+    openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")
+    # The model for each node, as provider:model (ADR 0010); defaults from ADR 0008.
     detect_model: str = "claude-sonnet-5-5"
     baseline_model: str = "claude-sonnet-5-5"
+    # Prices by model name, as JSON. They add to the built-in ones, or replace them.
+    model_prices: dict[str, Price] = {}
+
+    @field_validator("model_prices")
+    @classmethod
+    def _names_are_models(cls, prices: dict[str, Price]) -> dict[str, Price]:
+        for name in prices:
+            parse_model(name)
+        return prices
 
 
 def load_settings() -> Settings:
     try:
         return Settings()
     except ValidationError as error:
-        names = ", ".join(f"MLTEAM_{e['loc'][0]}".upper() for e in error.errors())
+        found = (f"MLTEAM_{e['loc'][0]}".upper() for e in error.errors())
+        names = ", ".join(dict.fromkeys(found))
         raise ConfigError(
             f"missing or invalid setting: {names}. Set it in .env; .env.example shows how"
+        ) from None
+    except SettingsError:
+        # The only setting read as JSON.
+        raise ConfigError(
+            "MLTEAM_MODEL_PRICES is not valid JSON. Fix it in .env; .env.example shows how"
         ) from None

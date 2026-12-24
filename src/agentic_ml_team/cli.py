@@ -35,7 +35,7 @@ from agentic_ml_team.worker import DockerWorker, Limits
 from agentic_ml_team.workspace import branch_name
 
 if TYPE_CHECKING:
-    from agentic_ml_team import graph
+    from agentic_ml_team import graph, llm
 
 app = typer.Typer(
     help="Agentic ML Team.", no_args_is_help=True, pretty_exceptions_show_locals=False
@@ -150,7 +150,7 @@ def run(
         from agentic_ml_team import graph
 
         settings = load_settings()
-        _models(settings).check()
+        _models(settings).check(_llm_access(settings), keys=package is None)
         hand_built = (
             None if package is None else read_hand_built(package, settings.hand_built_max_bytes)
         )
@@ -401,6 +401,12 @@ def _models(settings: Settings) -> "graph.Models":
     return graph.Models(detect=settings.detect_model, baseline=settings.baseline_model)
 
 
+def _llm_access(settings: Settings) -> "llm.LlmAccess":
+    from agentic_ml_team import llm
+
+    return llm.LlmAccess(settings.anthropic_api_key, settings.openai_api_key, settings.model_prices)
+
+
 def _team(
     settings: Settings,
     engine: Engine,
@@ -418,7 +424,7 @@ def _team(
         executor=_executor(settings, engine),
         evaluator=Evaluator(DockerWorker(), folder / "work", _limits(settings)),
         caps=_caps(settings),
-        llm_key=settings.anthropic_api_key,
+        llm=_llm_access(settings),
         models=_models(settings),
         evaluation_dir=folder,
         limits=_limits(settings),

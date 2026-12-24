@@ -1,4 +1,4 @@
-"""``mlteam run`` through the supervisor graph, with scripted Claude replies."""
+"""``mlteam run`` through the supervisor graph, with scripted Claude and OpenAI replies."""
 
 import json
 import os
@@ -21,6 +21,7 @@ from agentic_ml_team import execution, graph
 from agentic_ml_team.cli import app
 from agentic_ml_team.spec import ModelSpec
 from fake_claude import FakeClaude, Reply
+from fake_openai import FakeOpenAi, OpenAiReply
 
 pytestmark = pytest.mark.slow  # uses Postgres
 
@@ -120,6 +121,128 @@ def test_claude_sees_the_columns_but_no_values(
     assert "1.5" not in json.dumps(detect)
     assert detect["model"] == baseline["model"] == "claude-sonnet-5-5"
     assert detect["output_config"]["format"]["type"] == "json_schema"
+
+
+OPENAI_PRICES = {"openai:gpt-test": {"input": 2, "output": 10, "cache_write": 2.5}}
+
+
+@pytest.fixture
+def gpt(openai_api: FakeOpenAi, monkeypatch: pytest.MonkeyPatch) -> FakeOpenAi:
+    """Both nodes use an OpenAI model."""
+    monkeypatch.setenv("MLTEAM_DETECT_MODEL", "openai:gpt-test")
+    monkeypatch.setenv("MLTEAM_BASELINE_MODEL", "openai:gpt-test")
+    monkeypatch.setenv("MLTEAM_MODEL_PRICES", json.dumps(OPENAI_PRICES))
+    return openai_api
+
+
+def test_openai_sees_the_columns_but_no_values(
+    db: Engine, runs_root: Path, frozen: Path, claude: FakeClaude, gpt: FakeOpenAi
+) -> None:
+    result = mlteam_run(frozen)
+
+    assert result.exit_code == 0, result.output
+    assert "Validation: accuracy 0.75" in result.output
+    assert claude.nodes() == []
+    [(_, detect), (_, baseline)] = gpt.requests
+    prompt = detect["input"][0]["content"]
+    prompt = prompt if isinstance(prompt, str) else prompt[0]["text"]
+    assert "Predict survival" in prompt
+    assert '"name": "fare"' in prompt
+    assert '"missing": ' in prompt
+    assert "1.5" not in json.dumps(detect)
+    assert "1.5" not in json.dumps(baseline)
+    assert detect["model"] == baseline["model"] == "gpt-test"
+    assert detect["text"]["format"]["type"] == "json_schema"
+
+
+def test_third_invalid_openai_output_fails_the_run(
+    db: Engine, runs_root: Path, frozen: Path, gpt: FakeOpenAi
+) -> None:
+    gpt.script("baseline", *[Reply({"strategy": "mean", "reason": "x"})] * 3)
+
+    assert mlteam_run(frozen).exit_code == 1
+
+    assert gpt.nodes() == ["detect", "baseline", "baseline", "baseline"]
+    run = row(db)
+    assert run["status"] == "failed"
+    assert run["status_reason"] == (
+        "the baseline builder gave no valid reply in 3 tries: accuracy needs a predicted "
+        "class: most_frequent"
+    )
+    last = gpt.requests[-1][1]["input"][0]["content"]
+    assert "not accepted: accuracy needs a predicted class" in json.dumps(last)
+
+
+@pytest.mark.parametrize("cap", ["run", "monthly"])
+def test_openai_cost_counts_towards_the_caps(
+    db: Engine,
+    runs_root: Path,
+    frozen: Path,
+    gpt: FakeOpenAi,
+    monkeypatch: pytest.MonkeyPatch,
+    cap: str,
+) -> None:
+    monkeypatch.setenv("MLTEAM_RUN_CAP_USD" if cap == "run" else "MLTEAM_MONTH_CAP_USD", "3")
+    gpt.script("detect", OpenAiReply(output_tokens=400_000))
+
+    assert mlteam_run(frozen).exit_code == 1
+
+    run = row(db)
+    assert (run["status"], run["status_reason"]) == ("failed", f"reached the {cap} cap of $3.00")
+    assert run["cost_usd"] == 4
+    assert query(db, "SELECT kind, usd FROM costs") == [("llm", 4)]
+    assert gpt.nodes() == ["detect"]
+
+
+def test_openai_key_problems_name_the_setting(
+    db: Engine,
+    runs_root: Path,
+    frozen: Path,
+    gpt: FakeOpenAi,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)  # Away from any real .env, which could hold a key.
+    monkeypatch.delenv("OPENAI_API_KEY")
+    missing = mlteam_run(frozen)
+    assert missing.exit_code == 1
+    assert "OPENAI_API_KEY is not set" in missing.output
+    assert query(db, "SELECT id FROM runs") == []
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-do-not-print")
+    gpt.script("detect", OpenAiReply(status=401))
+    refused = mlteam_run(frozen)
+    assert refused.exit_code == 1
+    assert "OpenAI refused the key" in refused.output
+    assert "OPENAI_API_KEY" in refused.output
+    assert "do-not-print" not in refused.output
+
+    # With a good key, the same run carries on.
+    assert mlteam_run(frozen).exit_code == 0
+
+
+def test_each_node_can_use_its_own_provider(
+    db: Engine,
+    runs_root: Path,
+    frozen: Path,
+    claude: FakeClaude,
+    gpt: FakeOpenAi,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MLTEAM_DETECT_MODEL", "anthropic:claude-haiku-5-5")
+    monkeypatch.setenv("MLTEAM_MODEL_PRICES", "{}")
+    unpriced = mlteam_run(frozen)
+    assert unpriced.exit_code == 1
+    assert "unknown model openai:gpt-test" in unpriced.output
+    assert "MLTEAM_MODEL_PRICES" in unpriced.output
+    assert query(db, "SELECT id FROM runs") == []
+
+    monkeypatch.setenv("MLTEAM_MODEL_PRICES", json.dumps(OPENAI_PRICES))
+    assert mlteam_run(frozen).exit_code == 0
+    assert [(node, body["model"]) for node, body in claude.requests] == [
+        ("detect", "claude-haiku-5-5")
+    ]
+    assert [(node, body["model"]) for node, body in gpt.requests] == [("baseline", "gpt-test")]
 
 
 @pytest.mark.parametrize(
