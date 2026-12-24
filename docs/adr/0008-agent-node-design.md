@@ -7,7 +7,7 @@ Status: accepted (Dec 18, 2026)
 - Fixed graph edges; the lead decides only which proposal runs and when to stop.
 - Every node returns a validated schema; two retries, then fail.
 - The critic gets a fresh context with evidence only.
-- Model per node: Sonnet for lead, engineer, researcher, critic; Haiku for write-ups and logs (prices to be rechecked).
+- Model per node: Sonnet for lead, engineer, researcher, critic; Haiku for write-ups and logs (prices to be rechecked). The provider is chosen per node too, with Anthropic as the default: see [ADR 0010](0010-llm-providers.md).
 
 Why: predictable, testable behaviour early; LLM freedom only where the task needs code.
 Trade-off: fixed edges can't skip steps; revisit once phase 2 runs are logged.

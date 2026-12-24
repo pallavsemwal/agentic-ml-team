@@ -63,9 +63,10 @@ Steps are checkpointed in Postgres. If `mlteam` stops, for any reason, repeating
 continues after the last finished step, and never submits a job twice. Only one command drives
 a run at a time; others wait.
 
-The agents use Claude. Set `ANTHROPIC_API_KEY` in `.env`, or sign in with `ant auth login`. Claude
-gets the brief, the target, the metric and the column names and types, never values from the
-data. Each node's reply must fit its schema; an unusable reply is asked for again twice, and then
+The agents use Claude by default. Set `ANTHROPIC_API_KEY` in `.env`, or sign in with
+`ant auth login`. Each agent can use an OpenAI model instead (see [OpenAI models](#openai-models)).
+Either provider gets the brief, the target, the metric and the column names and types, never
+values from the data. Each node's reply must fit its schema; an unusable reply is asked for again twice, and then
 the run fails with the reason. What each call costs counts towards the spend caps.
 
 Repeating the command with the same data and seed reports the existing run, or goes back to
@@ -92,7 +93,9 @@ Git; never commit credentials.
 | `MLTEAM_N_FOLDS`, `MLTEAM_N_SEEDS`, `MLTEAM_GROUP_COLUMN` | Cross-validation, fixed when data is frozen. Defaults: 5 folds, 5 seeds, no group column (plain k-fold) |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
-| `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL` | The model for each agent. Default: `claude-sonnet-5-5` |
+| `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
+| `OPENAI_API_KEY` | OpenAI. Needed only if an agent uses an `openai:` model |
+| `MLTEAM_MODEL_PRICES` | Model prices, as JSON. Claude's are built in; OpenAI models need theirs here |
 | `MLTEAM_DOCKER_USD_PER_HOUR` | Price of local compute. Default: 0 |
 | `KAGGLE_API_TOKEN`, or `KAGGLE_USERNAME` and `KAGGLE_KEY` | Kaggle, for `mlteam data fetch`. Or `access_token` or `kaggle.json` in `~/.kaggle` |
 | `MLTEAM_DATA_DIR` | Where fetched data goes. Default: `data/` in the current folder |
@@ -104,9 +107,26 @@ default, tagged `mlteam.run_id`. Its scores follow once they are recorded, as
 metrics named like that are left out, and listed in the `mlteam.ignored_metrics` tag. If MLflow is down, the run is still recorded, and
 `uv run mlteam publish <run>` copies the results later.
 
+### OpenAI models
+
+Set `OPENAI_API_KEY`, name the model for one or more agents, and add its price in US dollars per
+million tokens, from OpenAI's pricing page. In `.env`, with your own model and prices:
+
+```sh
+MLTEAM_BASELINE_MODEL=openai:<model>
+MLTEAM_MODEL_PRICES={"openai:<model>": {"input": <price>, "output": <price>, "cache_write": <price>}}
+```
+
+A model without a price is refused before the run starts, because its spend could not count
+towards the caps. OpenAI caches prompts by itself, and some models charge more for that; if yours
+lists no cache write price, repeat the input price. If long prompts cost more, also set
+`long_prompt_tokens` (the size above which they do), `long_input`, `long_output` and
+`long_cache_write`. Calls use OpenAI's standard service tier, so give the standard prices, plus
+any regional surcharge your account pays. Cached input is counted at the full input price.
+
 ### Spend caps
 
-A run's cost is its compute plus its Claude calls. A run stops when it has cost $10, or when all runs together have cost $150 in a calendar month
+A run's cost is its compute plus its LLM calls. A run stops when it has cost $10, or when all runs together have cost $150 in a calendar month
 (UTC). `--budget` can lower the cap for a run but not raise it. Local Docker time costs $0.
 
 ### Scoring a model package
@@ -231,9 +251,11 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/cli.py` | Command-line entry point |
 | `src/agentic_ml_team/kaggle_data.py` | Downloading Kaggle data and recording its version |
 | `src/agentic_ml_team/graph.py` | The supervisor graph: steps, checkpoints and resuming |
-| `src/agentic_ml_team/agents.py` | What each agent asks Claude |
+| `src/agentic_ml_team/agents.py` | What each agent asks its model |
 | `src/agentic_ml_team/spec.py` | The model spec and each node's output schema |
-| `src/agentic_ml_team/llm.py` | Calls to Claude, their cost and retries |
+| `src/agentic_ml_team/llm.py` | Calls to an LLM, their cost and retries |
+| `src/agentic_ml_team/providers.py` | The LLM providers: Claude and OpenAI |
+| `src/agentic_ml_team/models.py` | Model names and prices |
 | `src/agentic_ml_team/execution.py` | Submitting, following and cancelling a run's job |
 | `src/agentic_ml_team/worker.py` | Worker interface and the Docker backend |
 | `src/agentic_ml_team/network.py` | Hosts that sandboxes may reach |
