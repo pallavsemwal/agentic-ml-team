@@ -17,6 +17,8 @@ from agentic_ml_team.network import AGENT_SANDBOX, PACKAGE_BUILD, PYPI
 from agentic_ml_team.packages import PackageError, build_package
 from agentic_ml_team.worker import DockerWorker, Job, JobState, JobStatus, Limits, run_job
 
+pytestmark = pytest.mark.slow  # builds and runs Docker images
+
 IMAGE = "python:3.12-slim-bookworm"
 
 RunCode = Callable[..., tuple[JobStatus, str]]

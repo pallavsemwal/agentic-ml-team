@@ -36,6 +36,10 @@ testpaths = ["tests"]
 # The phase 0 gate downloads Titanic, so it runs only on demand: uv run pytest -m gate
 addopts = "-ra --strict-markers --strict-config -m 'not gate'"
 markers = ["gate: phase gates on real data; not part of CI"]
+# pytest-xdist workers for a bare `uv run pytest`, and when slow tests run; -n overrides both.
+# Fixed numbers: "auto" (a worker per CPU) started 32 on a 16 GB PC and ran it out of memory.
+quick_workers = "8"
+full_workers = "4"
 
 [tool.ruff]
 line-length = 100
@@ -59,5 +63,6 @@ dev = [
     "mypy>=2.5.0",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
     "ruff>=0.17.8",
 ]

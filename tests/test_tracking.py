@@ -17,6 +17,8 @@ from typer.testing import CliRunner, Result
 from agentic_ml_team import execution
 from agentic_ml_team.cli import app
 
+pytestmark = pytest.mark.slow  # uses Postgres, and MLflow in Docker
+
 
 @pytest.fixture
 def data(tmp_path: Path, freeze: Callable[[Path, str], None]) -> Path:

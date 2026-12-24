@@ -18,6 +18,8 @@ from agentic_ml_team.evaluator import EvaluationError, Evaluator
 from agentic_ml_team.packages import build_package
 from agentic_ml_team.worker import DockerWorker, Limits
 
+pytestmark = pytest.mark.slow  # builds and runs Docker images
+
 Build = Callable[..., str]
 
 # Predicts x > 0, which is right except where the test data says otherwise.

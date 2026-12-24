@@ -18,6 +18,8 @@ from typer.testing import CliRunner, Result
 from agentic_ml_team.cli import app
 from agentic_ml_team.run_key import dataset_name, hash_data
 
+pytestmark = pytest.mark.slow  # uses Postgres
+
 Freeze = Callable[[Path, str], None]
 
 

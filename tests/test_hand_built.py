@@ -15,6 +15,8 @@ from typer.testing import CliRunner, Result
 from agentic_ml_team.cli import app
 from fake_claude import FakeClaude
 
+pytestmark = pytest.mark.slow  # uses Postgres and Docker
+
 Freeze = Callable[[Path, str], None]
 
 # Predicts x > 0, which is wrong for every tenth row of the data.

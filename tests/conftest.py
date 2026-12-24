@@ -1,6 +1,11 @@
 """Fixtures. Tests use a real Postgres: ``docker compose up -d --wait``.
 
 The server comes from ``MLTEAM_DATABASE_URL``, in the environment or ``.env``.
+
+``uv run pytest`` is the quick set: tests marked ``slow`` are left out. Naming tests, files or a
+``-m`` expression runs what is named, slow or not. ``uv run pytest --full`` runs every test, as
+CI does. Both run in parallel with pytest-xdist; ``quick_workers`` and ``full_workers`` in
+pyproject.toml set how many workers, and ``-n`` overrides them.
 """
 
 import os
@@ -8,8 +13,10 @@ import socket
 import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any, NoReturn
 from uuid import uuid4
 
+import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -23,6 +30,99 @@ from agentic_ml_team.store import connect
 from fake_claude import FakeClaude, serve
 
 ROOT = Path(__file__).parent.parent
+
+# A test that uses these needs Postgres, or MLflow in Docker, so it is slow without saying so.
+SLOW_FIXTURES = {"migrated_url", "mlflow_server"}
+DEFAULT_MARKS = "not gate"  # addopts in pyproject.toml
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--full",
+        action="store_true",
+        help="run every test, slow ones included, as CI does (the gate still needs -m gate)",
+    )
+    parser.addini("quick_workers", "pytest-xdist workers for the quick set", default="8")
+    parser.addini("full_workers", "pytest-xdist workers when slow tests run", default="4")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "slow: uses Docker, Postgres or the network; left out of a bare `uv run pytest`",
+    )
+
+
+def _quick(config: pytest.Config) -> bool:
+    """True for a bare ``uv run pytest``: no --full, no tests named, no -m of its own."""
+    named = config.args_source is pytest.Config.ArgsSource.ARGS
+    return not config.getoption("full") and not named and config.option.markexpr == DEFAULT_MARKS
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config: pytest.Config) -> None:
+    """Leaves slow tests out of the quick set, and picks the number of workers.
+
+    Workers are kept apart: each has its own throwaway database (``migrated_url``), every
+    container and image is named after a run ID or a fresh UUID, and the tests that need
+    MLflow share one worker, so the session starts MLflow once.
+    """
+    # pytest-xdist workers parse the same command line, so they leave out the same tests.
+    quick = _quick(config)
+    if quick:
+        config.option.markexpr = f"{DEFAULT_MARKS} and not slow"
+    if hasattr(config, "workerinput") or not hasattr(config.option, "numprocesses"):
+        return  # a worker, which the controller set up, or pytest-xdist off (-p no:xdist)
+    if config.option.numprocesses is None:
+        workers = str(config.getini("quick_workers" if quick else "full_workers"))
+        config.option.numprocesses = workers if workers == "auto" else int(workers)
+    if config.option.dist == "no" and config.option.numprocesses:
+        config.option.dist = "loadgroup"
+
+
+def _quick_run(config: pytest.Config) -> bool:
+    return "not slow" in config.option.markexpr  # set by pytest_cmdline_main
+
+
+def pytest_report_header(config: pytest.Config) -> str:
+    if _quick_run(config):
+        return "quick run: tests marked slow are left out; uv run pytest --full runs them too"
+    return "full run: slow tests included"
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Marks tests slow by the fixtures they use, before ``-m`` picks tests."""
+    for item in items:
+        fixtures = set(getattr(item, "fixturenames", ()))
+        if SLOW_FIXTURES & fixtures:
+            item.add_marker(pytest.mark.slow)
+        if "mlflow_server" in fixtures:
+            item.add_marker(pytest.mark.xdist_group("mlflow"))
+
+
+@pytest.fixture(autouse=True)
+def quick_tests_stay_quick(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a quick run, a test that starts Docker or connects to Postgres fails at once."""
+    if not _quick_run(request.config):
+        return
+
+    def refuse(what: str) -> NoReturn:
+        # pytest.fail raises BaseException, which ``except Exception`` in the code cannot hide.
+        pytest.fail(f"{what} in the quick set: mark the test @pytest.mark.slow", pytrace=False)
+
+    class Popen(subprocess.Popen):  # type: ignore[type-arg]
+        def __init__(self, args: Any, *rest: Any, **options: Any) -> None:
+            program = args if isinstance(args, str) else str(next(iter(args), ""))
+            if Path(program.split(" ")[0]).stem == "docker":
+                refuse("Docker")
+            super().__init__(args, *rest, **options)
+
+    def connect(*args: Any, **options: Any) -> NoReturn:
+        refuse("Postgres")
+
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    monkeypatch.setattr(psycopg, "connect", connect)
 
 
 @pytest.fixture(scope="session")

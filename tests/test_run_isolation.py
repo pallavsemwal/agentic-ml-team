@@ -17,6 +17,8 @@ from agentic_ml_team import execution
 from agentic_ml_team.cli import app
 from agentic_ml_team.packages import build_package
 
+pytestmark = pytest.mark.slow  # uses Postgres and Docker
+
 Freeze = Callable[[Path, str], None]
 
 PREDICT = """

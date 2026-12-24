@@ -18,6 +18,8 @@ from agentic_ml_team import execution, worker
 from agentic_ml_team.cli import app
 from agentic_ml_team.store import Run
 
+pytestmark = pytest.mark.slow  # uses Postgres and Docker
+
 DATA = b"x\n" + b"1\n" * 10
 
 

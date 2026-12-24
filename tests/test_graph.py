@@ -22,6 +22,8 @@ from agentic_ml_team.cli import app
 from agentic_ml_team.spec import ModelSpec
 from fake_claude import FakeClaude, Reply
 
+pytestmark = pytest.mark.slow  # uses Postgres
+
 Freeze = Callable[[Path, str], None]
 
 
