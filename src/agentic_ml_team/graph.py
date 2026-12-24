@@ -33,7 +33,7 @@ from agentic_ml_team.evaluator import EvaluationError, Evaluator
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.frozen import require_rules, training_rows
 from agentic_ml_team.llm import InvalidOutput, Llm, check_model
-from agentic_ml_team.packages import PackageError, hand_built_argument
+from agentic_ml_team.packages import PackageError
 from agentic_ml_team.scoring import ScoringError, score_run
 from agentic_ml_team.spec import (
     BaselineResult,
@@ -228,11 +228,12 @@ def _run(team: Team, state: State) -> State:
             raise MlteamError(
                 "this run has a hand-built package: repeat the command with --package"
             )
-        arguments: tuple[str, ...] = ("--files", hand_built_argument(team.hand_built))
+        team.executor.submit(
+            team.run_id, training, team.limits, ("--package",), package=team.hand_built
+        )
     else:
         model = {"prediction": spec.model.prediction, "pyarrow": pa.__version__}
-        arguments = (json.dumps(model),)
-    team.executor.submit(team.run_id, training, team.limits, arguments)
+        team.executor.submit(team.run_id, training, team.limits, (json.dumps(model),))
     if team.executor.wait(team.run_id).status != RunStatus.SUCCEEDED:
         raise RunEnded("the run's job did not succeed")
     return state

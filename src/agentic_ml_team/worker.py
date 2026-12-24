@@ -44,7 +44,8 @@ class Job:
     ``/data``. ``output`` is a local folder that receives what the job writes to ``/output``; it
     is complete once ``status`` reports that the job has ended. Both paths are only used while
     submitting and are never part of recorded run state. ``hosts`` are the only hosts the job can
-    reach, over HTTPS; normally none.
+    reach, over HTTPS; normally none. ``package``, if given, is a local folder that the
+    backend makes available, read-only, under ``/package``: a hand-built model package's files.
     """
 
     name: str
@@ -54,6 +55,7 @@ class Job:
     output: Path
     limits: Limits
     hosts: tuple[str, ...] = ()
+    package: Path | None = None
 
 
 class JobState(StrEnum):
@@ -245,6 +247,11 @@ def _create_args(job: Job) -> list[str]:
         *_network_args(job),
         _mount(f"source={job.data}", f"target={target}", "readonly"),
         _mount(f"source={job.output}", "target=/output"),
+        *(
+            []
+            if job.package is None
+            else [_mount(f"source={job.package}", "target=/package", "readonly")]
+        ),
         f"--user={_user()}",
         "--read-only",
         "--tmpfs=/tmp",
