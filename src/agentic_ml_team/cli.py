@@ -209,24 +209,38 @@ def freeze(
     metric: Annotated[str, typer.Option(help="accuracy, f1_macro, roc_auc, mae or rmse.")],
     seed: Annotated[int, typer.Option(min=0, help="Seed for the random split.")] = 42,
 ) -> None:
-    """Fix the target, metric and split for a dataset. They cannot be changed afterwards."""
+    """Fix the target, metric, split and folds for a dataset. They cannot be changed afterwards.
+
+    The folds come from MLTEAM_N_FOLDS, MLTEAM_N_SEEDS and MLTEAM_GROUP_COLUMN.
+    """
     with _explain_errors():
         # Imported late because the numeric libraries are slow to load.
-        from agentic_ml_team.scoring import freeze_rules
+        from agentic_ml_team.frozen import development_folds
+        from agentic_ml_team.scoring import FoldRules, freeze_rules
 
         settings = load_settings()
+        evaluation_dir = settings.evaluation_dir.resolve()
         rules, created = freeze_rules(
             connect(settings.database_url.get_secret_value()),
-            settings.evaluation_dir.resolve(),
+            evaluation_dir,
             data=data,
             target=target,
             metric=metric,
             seed=seed,
+            folds=FoldRules(settings.n_folds, settings.n_seeds, settings.group_column),
         )
+        sizes = development_folds(evaluation_dir, rules).sizes()
     typer.echo("Frozen" if created else "This data is already frozen with these rules")
     typer.echo(f"  Target: {rules.target}")
     typer.echo(f"  Metric: {rules.metric}")
     typer.echo(f"  Split:  random, seed {rules.seed}: 60% train, 20% validation, 20% test")
+    grouping = f"grouped by {rules.group_column}" if rules.group_column else "not grouped"
+    typer.echo(
+        f"  Folds:  {rules.n_folds} folds over the {sum(sizes)} development rows (all but test), "
+        f"{grouping}, {rules.n_seeds} seeds each"
+    )
+    typer.echo(f"  Fold sizes: {', '.join(map(str, sizes))}")
+    typer.echo(f"  Fold hash:  {rules.folds_hash}")
 
 
 @app.command()

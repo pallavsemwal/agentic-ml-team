@@ -34,7 +34,10 @@ file, or added one with the same name as a new Kaggle file, the fetch stops and 
 and is never printed or recorded.
 
 `freeze` fixes the target, metric and split for that version of the data, once. A run is
-refused until its data is frozen, and then gets only the training rows. The data must be one
+refused until its data is frozen, and then gets only the training rows. Freezing also splits the
+development rows (all rows outside the sealed test set) into cross-validation folds, records the
+fold manifest's hash with the rules and reports the folds' sizes. Rows that share a value of
+`MLTEAM_GROUP_COLUMN` stay in one fold; a row with no value there is a group of its own. The data must be one
 `.csv` or `.parquet` file; folders of tables are not supported yet.
 
 `run` records a run in Postgres and creates its directory (a Git repo with a branch for the run).
@@ -86,6 +89,7 @@ Git; never commit credentials.
 | `MLTEAM_WORKER_*` | Memory, CPU and time limits for each job. See `.env.example` |
 | `MLTEAM_HAND_BUILT_MAX_BYTES` | Most bytes a hand-built package adds to its job's command line. Default: 16384; at most 24576 |
 | `MLTEAM_EVALUATION_DIR` | Split manifests, training rows and sealed test sets, including labels. Keep it private. Default: `evaluation/` in the current folder |
+| `MLTEAM_N_FOLDS`, `MLTEAM_N_SEEDS`, `MLTEAM_GROUP_COLUMN` | Cross-validation, fixed when data is frozen. Defaults: 5 folds, 5 seeds, no group column (plain k-fold) |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL` | The model for each agent. Default: `claude-sonnet-5-5` |

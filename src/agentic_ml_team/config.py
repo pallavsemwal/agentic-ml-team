@@ -30,6 +30,13 @@ class Settings(BaseSettings):
     # Split manifests and scoring files. Never made available to agents.
     evaluation_dir: Path = Path("evaluation")
 
+    # Cross-validation over the development rows (every row outside the sealed test set), from
+    # D-002. Fixed when data is frozen. With a group column, rows that share its value stay in
+    # one fold; without one, folds are plain k-fold.
+    n_folds: int = Field(default=5, ge=2)
+    n_seeds: int = Field(default=5, ge=1)
+    group_column: str | None = None
+
     # Limits for each job a worker runs.
     worker_memory_mb: int = Field(default=2048, ge=16)
     worker_cpus: float = Field(default=2, gt=0)

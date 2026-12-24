@@ -305,6 +305,12 @@ class EvaluationRules(Base):
     """How a dataset version is scored. Never changed once written."""
 
     __tablename__ = "evaluation_rules"
+    __table_args__ = (
+        CheckConstraint(
+            "num_nulls(n_folds, n_seeds, folds_hash) IN (0, 3)",
+            name="ck_evaluation_rules_folds",
+        ),
+    )
 
     data_hash: Mapped[str] = mapped_column(Text, primary_key=True)
     target: Mapped[str] = mapped_column(Text)
@@ -314,6 +320,12 @@ class EvaluationRules(Base):
     training_hash: Mapped[str] = mapped_column(Text)
     # Missing for data frozen before test sets were sealed; freezing again fills it in.
     test_hash: Mapped[str | None] = mapped_column(Text)
+    # Cross-validation over the development rows. All null for data frozen before folds were
+    # added; freezing again fills them in. ``group_column`` is null for plain k-fold.
+    n_folds: Mapped[int | None]
+    n_seeds: Mapped[int | None]
+    group_column: Mapped[str | None] = mapped_column(Text)
+    folds_hash: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
