@@ -99,7 +99,8 @@ def test_run_is_recorded_without_docker_or_mlflow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("MLTEAM_WORKER_BACKEND", "local")
-    monkeypatch.setenv("MLTEAM_MLFLOW_URL", "")
+    monkeypatch.delenv("MLTEAM_MLFLOW_URL")
+    monkeypatch.chdir(tmp_path)  # no .env here, which could turn MLflow on
     data = tmp_path / "titanic.parquet"
     pq.write_table(table, data)
     freeze(data, "survived")
