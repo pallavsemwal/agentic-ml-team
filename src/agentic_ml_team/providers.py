@@ -57,7 +57,8 @@ class Claude:
             return _message(self._chat.invoke([HumanMessage(prompt)]))
         except TypeError as error:
             # What the SDK raises, before sending anything, when it finds no key or sign-in.
-            if "Could not resolve authentication method" not in str(error):
+            # langchain-anthropic raises its own TypeError from it, with other wording.
+            if "Could not resolve authentication method" not in str(error.__cause__ or error):
                 raise
             raise LlmError(
                 "ANTHROPIC_API_KEY is not set, and a Claude model is chosen. Set it in .env, "
