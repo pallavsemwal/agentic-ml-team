@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from agentic_ml_team import baseline, jobs
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
-from agentic_ml_team.execution import Executor, Fit
+from agentic_ml_team.execution import Executor, Fit, StaleAttempt
 from agentic_ml_team.frozen import development_folds, require_rules
 from agentic_ml_team.metrics import ROW_LOSSES
 from agentic_ml_team.noise import Noise, measure
@@ -98,7 +98,8 @@ def cross_validate(
             training, target=rules.target, metric=TRAINING_METRIC, limits=limits, seed=seed
         )
 
-    _record_lineage(engine, run, _config_hash(files(None)))
+    config_hash = _config_hash(files(None))
+    _record_lineage(engine, executor, run, config_hash)
     with Session(engine) as session, session.begin():
         lock_run(session, run.id)
         experiment = jobs.current(session, run.id).experiment
@@ -123,6 +124,7 @@ def cross_validate(
                 engine, executor, evaluator, evaluation_dir,
                 run=run, package=package, table=table, rules=rules, folds=folds,
                 fold=fold, seed=seed, files=files(seed), training=training, limits=limits,
+                config_hash=config_hash,
             )  # fmt: skip
             done.add((fold, seed))
             say(
@@ -149,6 +151,7 @@ def _score_fold(
     files: dict[str, str],
     training: TrainingSettings,
     limits: Limits,
+    config_hash: str,
 ) -> tuple[dict[str, np.ndarray], float]:
     """Train on the other folds, and record this fold's probabilities and losses."""
     held_out = folds.rows_in(fold)
@@ -161,7 +164,7 @@ def _score_fold(
     ) as folder:
         path = Path(folder) / "train.parquet"
         pq.write_table(table.take(pa.array(np.compress(folds.fold != fold, folds.rows))), path)
-        fit = executor.fit(run.id, fold, seed, path, files, limits, training)
+        fit = executor.fit(run.id, fold, seed, path, files, limits, training, config_hash)
     artifacts = fit.output / "package"
     try:
         probabilities = evaluator.probabilities(
@@ -208,12 +211,14 @@ def code_commit() -> str | None:
         return None
 
 
-def _record_lineage(engine: Engine, run: Run, config_hash: str) -> None:
+def _record_lineage(engine: Engine, executor: Executor, run: Run, config_hash: str) -> None:
     with Session(engine) as session, session.begin():
         lock_run(session, run.id)
         experiment = jobs.current(session, run.id).experiment
         if (experiment.config_hash, experiment.package) != (config_hash, run.package):
-            # Folds from another configuration do not belong to this experiment.
+            # Folds from another configuration do not belong to this experiment, nor does one that
+            # a killed command left training.
+            executor.stop_folds(session, run, "replaced by other training settings")
             jobs.supersede_folds(session, experiment)
         rules = require_rules(session, run.data_hash)
         experiment.data_hash, experiment.test_hash = run.data_hash, rules.test_hash
@@ -251,7 +256,7 @@ def _record(
     """Record the fold's result and its losses together, so that one never lacks the other."""
     with Session(engine) as session, session.begin():
         lock_run(session, run.id)
-        attempt = session.get_one(Attempt, fit.attempt_id)
+        attempt = _current_attempt(session, run, fit)
         result = jobs.record_result(session, attempt, package)
         session.add(
             FoldPrediction(
@@ -271,9 +276,22 @@ def _record(
 def _record_failure(engine: Engine, run: Run, fit: Fit, cause: Outcome, reason: str) -> None:
     with Session(engine) as session, session.begin():
         lock_run(session, run.id)
-        attempt = session.get_one(Attempt, fit.attempt_id)
+        attempt = _current_attempt(session, run, fit)
         job = session.get_one(LogicalJob, attempt.logical_job_id)
         job.status, job.status_reason = cause, reason
+
+
+def _current_attempt(session: Session, run: Run, fit: Fit) -> Attempt:
+    """The fit's attempt, if it may still write. The error names it, and is kept with the run's
+    steps in Postgres. Its files stay in its own folder.
+    """
+    attempt = session.get_one(Attempt, fit.attempt_id)
+    if not jobs.is_current(session, run.id, attempt, fit.config_hash):
+        raise StaleAttempt(
+            f"attempt {attempt.id} ended too late: another command has replaced it or its "
+            "settings, so what it left was refused"
+        )
+    return attempt
 
 
 def _crown(engine: Engine, run: Run) -> None:
