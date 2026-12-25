@@ -153,7 +153,7 @@ the first line:
 
 ```powershell
 @'
-RUN = "train@7d118fef/ag-0a1b2c3d4e5f/s42/full"
+RUN = "titanic@7d118fef/ag-0a1b2c3d4e5f/s42/full"
 
 import json
 from sqlalchemy.orm import Session

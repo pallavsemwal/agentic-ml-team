@@ -52,7 +52,7 @@ def serve(monkeypatch: pytest.MonkeyPatch, content: bytes, status: int = 200) ->
         assert url == uci_data.URL
         return httpx.Response(status, content=content)
 
-    monkeypatch.setattr(uci_data.httpx, "get", get)
+    monkeypatch.setattr(httpx, "get", get)
 
 
 def fetch() -> Result:
