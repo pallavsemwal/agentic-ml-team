@@ -32,6 +32,7 @@ from agentic_ml_team.spend import (
 )
 from agentic_ml_team.store import (
     ACTIVE,
+    ATTEMPT_ACTIVE,
     Attempt,
     AttemptState,
     LogicalJob,
@@ -96,11 +97,16 @@ class FitError(MlteamError):
     """Training on a cross-validation fold failed."""
 
 
+class StaleAttempt(FitError):
+    """Another command replaced or ended this attempt, so nothing it leaves counts."""
+
+
 @dataclass(frozen=True)
 class Fit:
     """A fold's finished training job."""
 
     attempt_id: UUID
+    config_hash: str  # Of the settings it trained with.
     output: Path
     train_s: float
 
@@ -247,17 +253,19 @@ class Executor:
         files: dict[str, str],
         limits: Limits,
         training: TrainingSettings,
+        config_hash: str,
         poll_s: float = 0.5,
     ) -> Fit:
         """Train on one cross-validation fold and seed, and wait for it.
 
         The run itself has succeeded by then and stays so: a fold that fails raises ``FitError``,
         and its next call makes a new attempt. Ctrl+C stops the job. If this process is killed
-        instead, the next call goes on with the same job.
+        instead, the next call goes on with the same job. ``config_hash`` must be that of the
+        experiment, or another command has changed its settings since.
         """
         image = self._prepare(baseline.requirements(), self._build_limits)
         attempt_id, name = self._submit_fit(
-            run_id, fold, seed, data, files, limits, training, image
+            run_id, fold, seed, data, files, limits, training, config_hash, image
         )
         output = self._runs_dir / str(run_id) / "outputs" / name
         what = f"training on fold {fold + 1} with seed {seed}"
@@ -270,7 +278,23 @@ class Executor:
         if status.state is not JobState.SUCCEEDED:
             log = _log_named(self._runs_dir, run_id, name)
             raise FitError(f"{what} {status.reason}. Its log: {log}")
-        return Fit(attempt_id, output, status.runtime_s)
+        return Fit(attempt_id, config_hash, output, status.runtime_s)
+
+    def stop_folds(self, session: Session, run: Run, reason: str) -> int:
+        """Stop the training of the run's folds, and return how many were in progress. The caller
+        must hold the run's row lock.
+        """
+        attempts = jobs.active_folds(session, jobs.current(session, run.id).experiment)
+        for attempt in attempts:
+            self._advance_fit(session, run, attempt, reason, Outcome.CANCELLED)
+            self._worker.remove(_job_ref(attempt))
+        return len(attempts)
+
+    def cancel_folds(self, run_id: UUID) -> int:
+        """Stop the cross-validation of a run that has itself succeeded, as ``stop_folds``."""
+        with Session(self._engine) as session, session.begin():
+            run = lock_run(session, run_id)
+            return self.stop_folds(session, run, "cancelled by the user")
 
     def _submit_fit(
         self,
@@ -281,6 +305,7 @@ class Executor:
         files: dict[str, str],
         limits: Limits,
         training: TrainingSettings,
+        config_hash: str,
         image: str,
     ) -> tuple[UUID, str]:
         with Session(self._engine) as session, session.begin():
@@ -288,7 +313,11 @@ class Executor:
             if run.status != RunStatus.SUCCEEDED:
                 raise FitError(f"the run is {run.status}")
             check_caps(session, run, self._caps)
+            if jobs.current(session, run.id).experiment.config_hash != config_hash:
+                raise FitError("another command changed the training settings meanwhile")
             records = jobs.fold_job(session, run, fold, seed)
+            if jobs.has_result(session, records.job):
+                raise FitError("another command has scored this fold meanwhile")
             started = jobs.current(session, run.id).attempt.created_at
             if records.attempt.created_at < started:
                 # Left active by a killed command before the run was retried: other settings.
@@ -297,7 +326,7 @@ class Executor:
                 jobs.end_attempt(session, records.attempt, AttemptState.FAILED, reason)
                 records = jobs.fold_job(session, run, fold, seed)
             attempt = records.attempt
-            name = f"cv-f{fold}-s{seed}-a{attempt.number}"
+            name = _fit_name(records.job, attempt)
             if attempt.state != AttemptState.QUEUED:
                 return attempt.id, name
             allowed = replace(limits, timeout_s=self._affordable_s(session, run, limits))
@@ -307,9 +336,10 @@ class Executor:
             # killed before it was recorded, perhaps with other settings. Nothing waits for it.
             output = self._runs_dir / str(run.id) / "outputs" / name
             self._worker.remove(attempt.submission_id)
-            for left in (self._inputs(run, name), output):
-                if left.exists():
-                    shutil.rmtree(left)
+            label = _fit_label(records.job, attempt)
+            for kind in ("inputs", "outputs"):
+                for left in (self._runs_dir / str(run.id) / kind).glob(f"{label}-*"):
+                    shutil.rmtree(left, ignore_errors=True)  # In use if a process outlived it.
             job = Job(
                 attempt.submission_id,
                 image,
@@ -319,7 +349,11 @@ class Executor:
                 allowed,
                 package=self._stage(run, files, name),
             )
-            attempt.backend_id = self._worker.submit(job)
+            try:
+                attempt.backend_id = self._worker.submit(job)
+            except KeyboardInterrupt:
+                self._worker.remove(attempt.submission_id)  # It would run on, with no record.
+                raise
             attempt.state = AttemptState.RUNNING
             records.job.status, records.job.status_reason = Outcome.RUNNING, None
             return attempt.id, name
@@ -333,35 +367,53 @@ class Executor:
         with Session(self._engine) as session, session.begin():
             run = lock_run(session, run_id)
             attempt = session.get_one(Attempt, attempt_id)
-            ref = _job_ref(attempt)
-            status = self._worker.status(ref)
-            cost = self._cost(status.runtime_s)
-            add_compute(session, run, cost - attempt.cost_usd)
-            attempt.cost_usd = max(attempt.cost_usd, cost)
-            cap = cap_reached(session, run, self._caps)
-            if status.state is JobState.RUNNING:
-                if (reason := stop or cap) is None:
+            if attempt.state not in ATTEMPT_ACTIVE:
+                if stop is not None:
                     return None
-                self._worker.cancel(ref)
-                status = JobStatus(JobState.FAILED, reason, status.runtime_s)
-            output = self._worker.logs(ref)
-            if output is not None:
-                path = _log_named(self._runs_dir, run_id, name)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(output, encoding="utf-8", newline="\n")
-            succeeded = status.state is JobState.SUCCEEDED
-            state = AttemptState.FINISHED if succeeded else AttemptState.FAILED
-            failed = Outcome.STOPPED if stop or cap else Outcome.IMPLEMENTATION_FAILED
-            if status.lost:
-                state, failed = AttemptState.LOST, Outcome.INFRASTRUCTURE_FAILED
-            jobs.end_attempt(session, attempt, state, status.reason)
-            session.get_one(Training, attempt_id).train_s = status.runtime_s or None
-            job = session.get_one(LogicalJob, attempt.logical_job_id)
-            job.status = Outcome.FINISHED if succeeded else failed
-            job.status_reason = status.reason
+                why = attempt.reason or "it finished"
+                raise StaleAttempt(f"another command ended attempt {attempt_id}: {why}")
+            ref = _job_ref(attempt)
+            status = self._advance_fit(session, run, attempt, stop, Outcome.STOPPED)
+            if status is None:
+                return None
+            cap = cap_reached(session, run, self._caps)
         self._worker.remove(ref)
-        if cap is not None and not succeeded:
+        if cap is not None and status.state is not JobState.SUCCEEDED:
             raise CapError(cap)
+        return status
+
+    def _advance_fit(
+        self, session: Session, run: Run, attempt: Attempt, stop: str | None, stopped: Outcome
+    ) -> JobStatus | None:
+        """What ``_follow_fit`` does to the records. ``stopped`` is the fold's outcome if ``stop``
+        or a cap ends it.
+        """
+        job = session.get_one(LogicalJob, attempt.logical_job_id)
+        ref = _job_ref(attempt)
+        status = self._worker.status(ref)
+        cost = self._cost(status.runtime_s)
+        add_compute(session, run, cost - attempt.cost_usd)
+        attempt.cost_usd = max(attempt.cost_usd, cost)
+        cap = cap_reached(session, run, self._caps)
+        if status.state is JobState.RUNNING:
+            if (reason := stop or cap) is None:
+                return None
+            self._worker.cancel(ref)
+            status = JobStatus(JobState.FAILED, reason, status.runtime_s)
+        output = self._worker.logs(ref)
+        if output is not None:
+            path = _log_named(self._runs_dir, run.id, _fit_name(job, attempt))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(output, encoding="utf-8", newline="\n")
+        succeeded = status.state is JobState.SUCCEEDED
+        state = AttemptState.FINISHED if succeeded else AttemptState.FAILED
+        failed = stopped if stop or cap else Outcome.IMPLEMENTATION_FAILED
+        if status.lost:
+            state, failed = AttemptState.LOST, Outcome.INFRASTRUCTURE_FAILED
+        jobs.end_attempt(session, attempt, state, status.reason)
+        session.get_one(Training, attempt.id).train_s = status.runtime_s or None
+        job.status = Outcome.FINISHED if succeeded else failed
+        job.status_reason = status.reason
         return status
 
     def logs(self, run: Run) -> str:
@@ -545,6 +597,18 @@ def _log_file(runs_dir: Path, run_id: UUID, number: int) -> Path:
 
 def _log_named(runs_dir: Path, run_id: UUID, name: str) -> Path:
     return runs_dir / str(run_id) / "logs" / f"{name}.log"
+
+
+def _fit_label(job: LogicalJob, attempt: Attempt) -> str:
+    return f"cv-f{job.fold}-s{job.seed}-a{attempt.number}"
+
+
+def _fit_name(job: LogicalJob, attempt: Attempt) -> str:
+    """What a fold's files are named after. It has the attempt's own ID, as its number is used
+    again if a submit is killed before the attempt is recorded. A process that such a submit left
+    behind then never shares a folder with the attempt that replaces it.
+    """
+    return f"{_fit_label(job, attempt)}-{attempt.id.hex[:8]}"
 
 
 def _training_record(attempt: Attempt, training: TrainingSettings) -> Training:

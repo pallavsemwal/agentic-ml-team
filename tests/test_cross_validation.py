@@ -7,6 +7,7 @@ install only pyarrow. ``test_autogluon_baseline`` runs the real one.
 import json
 import shutil
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -20,7 +21,7 @@ from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
-from agentic_ml_team import baseline, cross_validation
+from agentic_ml_team import baseline, cross_validation, graph
 from agentic_ml_team.cli import app
 from agentic_ml_team.cross_validation import code_commit, loss_table
 from agentic_ml_team.evaluator import Evaluator
@@ -444,6 +445,230 @@ def test_submit_killed_before_it_was_recorded_is_done_again(
 
     assert result.exit_code == 0, result.output
     assert len(query(db, FITS)) == FOLDS * SEEDS
+
+
+def die(*_: Any, **__: Any) -> None:
+    raise SystemExit(9)  # Nothing is cleaned up, as if the process were killed.
+
+
+def change_training(data: Path, more: str = "# changed") -> None:
+    script = data.parent / "scripts" / "train.py"
+    script.write_text(f"{script.read_text()}\n{more}\n")
+
+
+def while_first_fold_is_scored(
+    monkeypatch: pytest.MonkeyPatch, meanwhile: Callable[[], None]
+) -> None:
+    """Has something happen while a command scores its first fold. The command has lost its lock on
+    the run by then, as when a laptop sleeps, so another command can drive the run.
+    """
+    score = Evaluator.probabilities
+    waiting = [meanwhile]
+
+    def score_late(self: Evaluator, *given: Any) -> Any:
+        probabilities = score(self, *given)
+        if waiting:
+            waiting.pop()()
+        return probabilities
+
+    monkeypatch.setattr(graph, "_run_lock", lambda *_: nullcontext())
+    monkeypatch.setattr(Evaluator, "probabilities", score_late)
+
+
+def assert_refused(db: Engine, result: Result, attempt_id: UUID) -> None:
+    """The late attempt stopped its command, left no result, and is named in the run's records."""
+    assert result.exit_code == 1, result.output
+    assert str(attempt_id) in result.output
+    assert query(db, f"SELECT 1 FROM results WHERE attempt_id = '{attempt_id}'") == []
+    errors = [step["error"] for step in query(db, "SELECT error FROM steps") if step["error"]]
+    assert any(str(attempt_id) in error for error in errors)
+
+
+def test_late_result_of_an_older_attempt_is_refused(
+    db: Engine, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def newer_attempt_starts() -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(Executor, "_follow_fit", die)
+            assert run(data).exit_code == 9
+
+    while_first_fold_is_scored(monkeypatch, newer_attempt_starts)
+    late = run(data)
+
+    old, new = query(db, FITS)
+    assert_refused(db, late, old["attempt_id"])
+    assert (old["number"], new["number"]) == (1, 2)
+    assert new["status"] == "running"  # The old attempt did not mark the fold as done.
+    assert query(db, "SELECT 1 FROM champions") == []
+
+    result = run(data)
+
+    assert result.exit_code == 0, result.output
+    counted = [fit["attempt_id"] for fit in query(db, FITS) if fit["authoritative"]]
+    assert len(counted) == FOLDS * SEEDS
+    assert new["attempt_id"] in counted and old["attempt_id"] not in counted
+
+
+def test_late_result_with_replaced_settings_is_refused(
+    db: Engine, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def settings_change() -> None:
+        change_training(data)
+        with monkeypatch.context() as patch:
+            patch.setattr(Executor, "fit", die)  # before it starts an attempt of its own
+            assert run(data).exit_code == 9
+
+    while_first_fold_is_scored(monkeypatch, settings_change)
+    late = run(data)
+
+    [old] = query(db, FITS)
+    assert_refused(db, late, old["attempt_id"])
+    assert old["status"] == "pending"
+
+
+def test_late_failure_of_an_older_attempt_is_refused(
+    db: Engine, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = data.parent / "scripts" / "predict.py"
+    script.write_text(PREDICT.replace("[1 - p for p in ones]", "ones"))
+    score = Evaluator.probabilities
+
+    def fail_late(self: Evaluator, *given: Any) -> Any:
+        try:
+            return score(self, *given)
+        finally:
+            with monkeypatch.context() as patch:
+                patch.setattr(Executor, "_follow_fit", die)
+                assert run(data).exit_code == 9
+
+    monkeypatch.setattr(graph, "_run_lock", lambda *_: nullcontext())
+    monkeypatch.setattr(Evaluator, "probabilities", fail_late)
+    late = run(data)
+
+    old, new = query(db, FITS)
+    assert_refused(db, late, old["attempt_id"])
+    assert (new["status"], new["state"]) == ("running", "running")
+
+
+def test_job_with_other_settings_is_not_resumed(
+    db: Engine, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        patch.setattr(Executor, "_follow_fit", die)
+        assert run(data).exit_code == 9
+    [left] = query(db, FITS)
+    change_training(data)
+
+    result = run(data)
+
+    assert result.exit_code == 0, result.output
+    fits = query(db, FITS)
+    assert fits[0]["attempt_id"] == left["attempt_id"]
+    assert fits[0]["authoritative"] is None
+    counted = [(f["seed"], f["fold"], f["number"]) for f in fits if f["authoritative"]]
+    assert counted == [(0, 0, 2), (0, 1, 1), (1, 0, 1), (1, 1, 1)]
+
+
+def test_output_of_a_job_that_outlived_its_command_is_never_read(
+    db: Engine, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    submit, score = LocalWorker.submit, Evaluator.probabilities
+    orphans: list[Path] = []
+
+    def submit_and_die(self: LocalWorker, job: Job) -> str:
+        job_id = submit(self, job)
+        if "-cv-" in job.name:
+            orphans.append(job.output)
+            raise SystemExit(9)
+        return job_id
+
+    def orphan_writes_first(self: Evaluator, *given: Any) -> Any:
+        [output] = orphans
+        (output / "package").mkdir(parents=True, exist_ok=True)
+        # The model of the wrong rows, which predict.py refuses to score.
+        model = {"ids": list(range(60)), "0": 0.5, "1": 0.5}
+        (output / "package" / "model.json").write_text(json.dumps(model))
+        return score(self, *given)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalWorker, "submit", submit_and_die)
+        assert run(data).exit_code == 9
+    monkeypatch.setattr(Evaluator, "probabilities", orphan_writes_first)
+
+    result = run(data)
+
+    assert result.exit_code == 0, result.output
+
+
+SLOW_FOLDS = """
+if settings["metric"] == "log_loss":
+    import time
+    time.sleep(60)
+"""
+
+
+def local_jobs(runs_root: Path) -> list[str]:
+    return [path.name for path in (runs_root / ".local" / "jobs").iterdir()]
+
+
+def test_cancel_stops_the_fold_in_progress(
+    db: Engine, data: Path, runs_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change_training(data, SLOW_FOLDS)
+    follow = Executor._follow_fit
+    cancelled: list[Result] = []
+
+    def cancel_first(self: Executor, run_id: UUID, *rest: Any, **options: Any) -> Any:
+        if not cancelled:
+            cancelled.append(mlteam("cancel", str(run_id)))
+        return follow(self, run_id, *rest, **options)
+
+    monkeypatch.setattr(Executor, "_follow_fit", cancel_first)
+    result = run(data)
+
+    assert cancelled[0].exit_code == 0, cancelled[0].output
+    assert "Stopped the fold in progress" in cancelled[0].output
+    assert result.exit_code == 1
+    assert "cancelled by the user" in result.output
+    [fit] = query(db, FITS)
+    assert (fit["state"], fit["reason"]) == ("failed", "cancelled by the user")
+    assert query(db, "SELECT 1 FROM reservations WHERE state = 'open'") == []
+    assert local_jobs(runs_root) == []
+    [row] = query(db, "SELECT id, status FROM runs")
+    assert row["status"] == "succeeded"  # Its own model is fine, and the command can go on.
+    again = mlteam("cancel", str(row["id"]))
+    assert again.exit_code == 1
+    assert "already ended" in again.output
+
+
+@pytest.mark.parametrize("during", ["starting", "training"])
+def test_ctrl_c_stops_the_fold_in_progress(
+    db: Engine, data: Path, runs_root: Path, monkeypatch: pytest.MonkeyPatch, during: str
+) -> None:
+    change_training(data, SLOW_FOLDS)
+    submit, follow = LocalWorker.submit, Executor._follow_fit
+
+    def interrupt_submit(self: LocalWorker, job: Job) -> str:
+        job_id = submit(self, job)
+        if "-cv-" in job.name:
+            raise KeyboardInterrupt
+        return job_id
+
+    def interrupt_wait(self: Executor, *given: Any, **options: Any) -> Any:
+        if "stop" not in options:
+            raise KeyboardInterrupt
+        return follow(self, *given, **options)
+
+    if during == "starting":
+        monkeypatch.setattr(LocalWorker, "submit", interrupt_submit)
+    else:
+        monkeypatch.setattr(Executor, "_follow_fit", interrupt_wait)
+    result = run(data)
+
+    assert result.exit_code == 130, result.output
+    assert local_jobs(runs_root) == []
+    stopped = [(fit["state"], fit["reason"]) for fit in query(db, FITS)]
+    assert stopped == ([] if during == "starting" else [("failed", "stopped with Ctrl+C")])
 
 
 def test_number_of_seeds_is_a_setting_that_a_started_run_keeps(

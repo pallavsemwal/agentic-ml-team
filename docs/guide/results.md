@@ -19,7 +19,7 @@ MLflow, at http://127.0.0.1:5001.
 | Status, scores, costs, approvals | Postgres |
 | What the agents said | Postgres, schema `mlteam_graph` |
 | Job output and generated `predict.py` | `runs/<run ID>/outputs/attempt-<n>/` |
-| Job logs | `runs/<run ID>/logs/attempt-<n>.log`, and `cv-f<fold>-s<seed>-a<attempt>.log` for each fold (from 0) |
+| Job logs | `runs/<run ID>/logs/attempt-<n>.log`, and `cv-f<fold>-s<seed>-a<attempt>-<start of the attempt's ID>.log` for each fold (from 0) |
 | Splits, folds and the sealed test set | `evaluation/<data hash>/`. Has the labels: keep it private and never show it to an agent |
 
 ## What did the agents say?

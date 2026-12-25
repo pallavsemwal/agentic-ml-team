@@ -204,6 +204,41 @@ def fold_job(session: Session, run: Run, fold: int, seed: int) -> Current:
     return Current(experiment, job, attempt)
 
 
+def active_folds(session: Session, experiment: Experiment) -> list[Attempt]:
+    """The attempts at the experiment's folds that have not ended."""
+    found = session.scalars(
+        select(Attempt)
+        .join(LogicalJob, LogicalJob.id == Attempt.logical_job_id)
+        .where(
+            LogicalJob.experiment_id == experiment.id,
+            LogicalJob.split == JobSplit.CV,
+            Attempt.state.in_(ATTEMPT_ACTIVE),
+        )
+    )
+    return list(found)
+
+
+def is_current(session: Session, run_id: UUID, attempt: Attempt, config_hash: str) -> bool:
+    """Whether a fold's attempt may still change its logical job: it is the job's latest, the run
+    was not retried since it began, and the experiment still has the settings it trained with.
+    """
+    latest = session.scalar(
+        select(func.max(Attempt.number)).where(Attempt.logical_job_id == attempt.logical_job_id)
+    )
+    records = current(session, run_id)
+    return (
+        attempt.number == latest
+        and attempt.created_at >= records.attempt.created_at
+        and records.experiment.config_hash == config_hash
+    )
+
+
+def has_result(session: Session, job: LogicalJob) -> bool:
+    """Whether the logical job has a result that counts."""
+    found = select(Result.id).where(Result.logical_job_id == job.id, Result.authoritative)
+    return session.scalar(found) is not None
+
+
 def set_outcome(records: Current, outcome: Outcome, reason: str | None = None) -> None:
     """Record where the logical job and its experiment stand."""
     for record in (records.experiment, records.job):

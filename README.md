@@ -155,10 +155,15 @@ primary metric and `min_gain`. "Reseed gain" is how far the mean moves when only
 gain much smaller than that says nothing. With only 2 seeds, both it and seed noise are rough guesses.
 
 Allow (time limit + about 20 s) x folds x seeds. AutoGluon often uses its whole time limit, so for a
-quick run set `MLTEAM_BASELINE_TIME_LIMIT_S=30`. Ctrl+C stops the fit in progress; `mlteam cancel`
-does not, as the run itself has ended by then. Repeating the command goes on with the folds that are
-missing, and so does repeating it after a fold failed. Hand-built packages, constant baselines and
+quick run set `MLTEAM_BASELINE_TIME_LIMIT_S=30`. Ctrl+C stops the fit in progress, and so
+does `mlteam cancel` from another terminal, also after the command itself was killed. Between two fits
+there is nothing for `cancel` to stop; repeat it. Repeating the run command goes on with the folds that
+are missing, and so does repeating it after a fold failed. Hand-built packages, constant baselines and
 data frozen with `mae` or `rmse` are not cross-validated.
+
+Only the current attempt at a fold can record a result. One that was replaced, or whose settings have
+changed since, is refused if it finishes late, with an error that names the attempt; the debug page
+keeps that error with the step.
 
 ### Debug page
 

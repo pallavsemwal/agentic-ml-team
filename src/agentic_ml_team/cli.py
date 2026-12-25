@@ -414,6 +414,12 @@ def cancel(run: RunName) -> None:
         executor, record = _open_run(run)
         ended = executor.refresh(record.id).status not in ACTIVE
         record = executor.cancel(record.id)
+        if ended and executor.cancel_folds(record.id):
+            typer.echo(
+                "Stopped the fold in progress. The run's own model and its finished folds are "
+                "kept. To go on, repeat the mlteam run command"
+            )
+            return
     _report(record)
     if ended or record.status != RunStatus.CANCELLED:
         raise _fail("the run had already ended")
