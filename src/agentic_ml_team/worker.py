@@ -1,6 +1,7 @@
 """Workers: execute jobs behind one backend interface.
 
-- Docker is the first backend; RunPod comes later behind the same interface.
+- Docker is the first backend; RunPod comes later behind the same interface. ``local`` holds one
+  without a sandbox, for development.
 - Jobs have no network, unless they list the hosts they need; see ``network``.
 """
 

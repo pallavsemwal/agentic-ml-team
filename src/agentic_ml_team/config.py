@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict, SettingsError
@@ -26,7 +27,8 @@ class Settings(BaseSettings):
     # No default: it holds a password. SecretStr keeps it out of logs and error messages.
     database_url: SecretStr
     runs_dir: Path = Path("runs")
-    mlflow_url: str
+    # Without one, results are not copied to MLflow; Postgres has the record either way.
+    mlflow_url: str | None = None
 
     # Split manifests and scoring files. Never made available to agents.
     evaluation_dir: Path = Path("evaluation")
@@ -38,7 +40,10 @@ class Settings(BaseSettings):
     n_seeds: int = Field(default=5, ge=1)
     group_column: str | None = None
 
-    # Limits for each job a worker runs.
+    # What runs jobs and model packages. `local` has no sandbox: for development only (ADR 0011).
+    worker_backend: Literal["docker", "local"] = "docker"
+
+    # Limits for each job a worker runs. The local backend enforces only the time limit.
     worker_memory_mb: int = Field(default=2048, ge=16)
     worker_cpus: float = Field(default=2, gt=0)
     worker_timeout_s: int = Field(default=1800, ge=1)

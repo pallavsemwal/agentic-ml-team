@@ -1,4 +1,4 @@
-"""Fixtures. Tests use a real Postgres: ``docker compose up -d --wait``.
+"""Fixtures. Tests use a real Postgres: a native server, or ``docker compose up -d --wait``.
 
 The server comes from ``MLTEAM_DATABASE_URL``, in the environment or ``.env``.
 
@@ -127,6 +127,12 @@ def quick_tests_stay_quick(request: pytest.FixtureRequest, monkeypatch: pytest.M
     monkeypatch.setattr(psycopg, "connect", connect)
 
 
+@pytest.fixture(autouse=True)
+def docker_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests use the Docker backend unless they ask for another, whatever .env says."""
+    monkeypatch.setenv("MLTEAM_WORKER_BACKEND", "docker")
+
+
 @pytest.fixture(scope="session")
 def migrated_url() -> Iterator[str]:
     """A throwaway database, so tests never touch recorded runs."""
@@ -205,7 +211,9 @@ def db(
         )
     yield engine
     with engine.connect() as connection:
-        built = connection.execute(text("SELECT id, attempt FROM runs WHERE package IS NOT NULL"))
+        built = connection.execute(
+            text("SELECT id, attempt FROM runs WHERE package LIKE 'sha256:%'")
+        )
         tags = [f"mlteam-package:{run.id}-{run.attempt}" for run in built]
     if tags:
         subprocess.run(["docker", "image", "rm", "--force", *tags], capture_output=True)

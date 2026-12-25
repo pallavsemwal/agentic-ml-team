@@ -38,7 +38,7 @@ IMAGE = "python:3.12-slim-bookworm"
 # Stands in for real work until the baseline builder writes code (#16). Given the baseline
 # builder's choice, it leaves a model package that makes that one prediction for every row.
 # Given a hand-built package (`mlteam run --package`), mounted read-only at /package, it leaves
-# a copy of that instead.
+# a copy of that instead. The local backend has other paths, which it gives in the environment.
 _PREDICT = """
 import argparse, pyarrow as pa, pyarrow.parquet as pq
 parser = argparse.ArgumentParser()
@@ -51,22 +51,24 @@ pq.write_table(pa.table({'mlteam_row_id': ids, 'prediction': predictions}), args
 PLACEHOLDER_STEP = (
     "python",
     "-c",
-    "import json, sys\n"
+    "import json, os, sys\n"
     "from pathlib import Path\n"
-    "files = [p for p in Path('/data').rglob('*') if p.is_file()]\n"
+    "data = Path(os.environ.get('MLTEAM_JOB_DATA', '/data'))\n"
+    "output = Path(os.environ.get('MLTEAM_JOB_OUTPUT', '/output'))\n"
+    "files = [p for p in data.rglob('*') if p.is_file()]\n"
     "size = sum(p.stat().st_size for p in files)\n"
     "print(f'Read {len(files)} data file(s), {size} bytes')\n"
     "metrics = {'data_files': len(files), 'data_bytes': size}\n"
-    "Path('/output/metrics.json').write_text(json.dumps(metrics))\n"
-    "Path('/output/artifacts').mkdir()\n"
-    "names = sorted(p.relative_to('/data').as_posix() for p in files)\n"
-    "Path('/output/artifacts/data_files.txt').write_text('\\n'.join(names) + '\\n')\n"
+    "(output / 'metrics.json').write_text(json.dumps(metrics))\n"
+    "(output / 'artifacts').mkdir()\n"
+    "names = sorted(p.relative_to(data).as_posix() for p in files)\n"
+    "(output / 'artifacts' / 'data_files.txt').write_text('\\n'.join(names) + '\\n')\n"
     "if sys.argv[1:2] == ['--package']:\n"
     "    import shutil\n"
-    "    shutil.copytree('/package', '/output/package')\n"
+    "    shutil.copytree(os.environ.get('MLTEAM_JOB_PACKAGE', '/package'), output / 'package')\n"
     "elif len(sys.argv) > 1:\n"
     "    model = json.loads(sys.argv[1])\n"
-    "    package = Path('/output/package')\n"
+    "    package = output / 'package'\n"
     "    package.mkdir()\n"
     "    (package / 'requirements.txt').write_text(f\"pyarrow=={model['pyarrow']}\\n\")\n"
     f"    predict = {_PREDICT!r}\n"
@@ -83,13 +85,17 @@ class Executor:
         self,
         engine: Engine,
         worker: Worker,
-        tracker: Tracker,
+        tracker: Tracker | None,
         runs_dir: Path,
         caps: Caps,
         usd_per_hour: Decimal,
         build_limits: Limits,
         warn: Callable[[str], None],
+        build: Callable[[Path, str, Limits], str] = build_package,
     ) -> None:
+        """Without a ``tracker``, results stay in Postgres and the run's directory. ``build`` turns
+        a folder into a model package for the worker's backend, and returns its ID.
+        """
         self._engine = engine
         self._worker = worker
         self._tracker = tracker
@@ -98,6 +104,7 @@ class Executor:
         self._usd_per_hour = usd_per_hour
         self._build_limits = build_limits
         self._warn = warn
+        self._build = build
 
     def submit(
         self,
@@ -204,6 +211,8 @@ class Executor:
 
     def publish(self, run: Run) -> None:
         """Copy an ended run's results to MLflow, with the scores of its model package."""
+        if self._tracker is None:
+            raise TrackingError("MLflow is off. Set MLTEAM_MLFLOW_URL in .env to use it")
         with Session(self._engine) as session:
             recorded = session.scalars(
                 select(Score).where(Score.run_id == run.id, Score.package == run.package)
@@ -214,7 +223,10 @@ class Executor:
     def try_publish(self, run: Run) -> None:
         """Publish, and if MLflow does not take the results, warn instead of failing: the run
         is recorded in Postgres either way, and ``mlteam publish`` can copy them later.
+        Does nothing if MLflow is off.
         """
+        if self._tracker is None:
+            return
         try:
             self.publish(run)
         except TrackingError as error:
@@ -255,7 +267,7 @@ class Executor:
             return
         try:
             tag = f"mlteam-package:{run.id}-{run.attempt}"
-            package = build_package(folder, tag, self._build_limits)
+            package = self._build(folder, tag, self._build_limits)
         except PackageError as error:
             run.status, run.status_reason = RunStatus.FAILED, error.summary
             jobs.set_outcome(records, Outcome.INVALID_PACKAGE, error.summary)

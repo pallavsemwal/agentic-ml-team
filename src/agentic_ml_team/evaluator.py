@@ -1,15 +1,17 @@
 """Evaluator: runs model packages itself and scores them.
 
 - A model package is a Docker image with a ``predict`` command on its path, run as
-  ``predict --input <parquet> --output <parquet>``.
+  ``predict --input <parquet> --output <parquet>``. The local backend runs a plain folder the
+  same way; see ``local``.
 - The input holds the features and a ``mlteam_row_id`` column, never the target. The output
   must hold exactly ``mlteam_row_id`` and ``prediction``, with one row per input row in any
   order.
-- The evaluator sandbox has no network access.
+- The evaluator sandbox has no network access. The local backend has no sandbox.
 - Every run is scored on validation; the sealed test set is scored once, after approval.
 """
 
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,6 +22,7 @@ import pyarrow.parquet as pq
 
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.metrics import METRICS, MetricError
+from agentic_ml_team.packages import resolve_package
 from agentic_ml_team.untrusted import is_plain_file
 from agentic_ml_team.worker import Job, JobState, Limits, Worker, run_job
 
@@ -32,10 +35,18 @@ class EvaluationError(MlteamError):
 
 
 class Evaluator:
-    def __init__(self, worker: Worker, work_dir: Path, limits: Limits) -> None:
+    def __init__(
+        self,
+        worker: Worker,
+        work_dir: Path,
+        limits: Limits,
+        resolve: Callable[[str], str] = resolve_package,
+    ) -> None:
+        """``resolve`` returns the ID of a model package, and refuses one that is not there."""
         self._worker = worker
         self._work_dir = work_dir
         self._limits = limits
+        self.resolve = resolve
 
     def score(
         self, package: str, table: pa.Table, rows: np.ndarray, target: str, metric: str
