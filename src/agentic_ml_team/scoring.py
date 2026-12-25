@@ -23,7 +23,6 @@ from agentic_ml_team.frozen import (
     training_path,
 )
 from agentic_ml_team.metrics import METRICS, MetricError
-from agentic_ml_team.packages import resolve_package
 from agentic_ml_team.run_key import hash_data
 from agentic_ml_team.splits import (
     Split,
@@ -225,7 +224,7 @@ def score_run(
         return Scored(existing, created=False)
 
     value = evaluator.score(
-        resolve_package(own_package),
+        evaluator.resolve(own_package),
         read_table(data),
         rows_in(manifest, Split.VALIDATION),
         rules.target,
@@ -285,7 +284,7 @@ def score_test_set(
         _refuse_if_opened(session, run.data_hash)
         table = pq.read_table(test_set)
         value = evaluator.score(
-            resolve_package(package),
+            evaluator.resolve(package),
             table,
             np.arange(table.num_rows),
             locked.target,

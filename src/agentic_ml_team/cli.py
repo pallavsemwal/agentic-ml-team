@@ -2,8 +2,9 @@
 
 import getpass
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -20,6 +21,7 @@ from agentic_ml_team.config import Settings, load_settings
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.jobs import current
+from agentic_ml_team.local import WARNING, LocalPackages, LocalWorker
 from agentic_ml_team.packages import (
     build_package,
     hand_built_hypothesis,
@@ -31,11 +33,12 @@ from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_r
 from agentic_ml_team.spend import Caps
 from agentic_ml_team.store import ACTIVE, Run, RunStatus, Score, connect, find_run
 from agentic_ml_team.tracking import MlflowTracker
-from agentic_ml_team.worker import DockerWorker, Limits
+from agentic_ml_team.worker import DockerWorker, Limits, Worker
 from agentic_ml_team.workspace import branch_name
 
 if TYPE_CHECKING:
     from agentic_ml_team import graph, llm
+    from agentic_ml_team.evaluator import Evaluator
 
 app = typer.Typer(
     help="Agentic ML Team.", no_args_is_help=True, pretty_exceptions_show_locals=False
@@ -161,6 +164,7 @@ def run(
         request = RunRequest(key, data, brief, tuple(refs or ()), budget)
         start = retry_failed_run if retry else start_run
         engine = connect(settings.database_url.get_secret_value())
+        _announce(settings)
         started = start(engine, settings.runs_dir.resolve(), request, _caps(settings))
         record = started.run
 
@@ -250,8 +254,10 @@ def package(
 ) -> None:
     """Try out building a model package from a folder. Only a run's own package is scored."""
     with _explain_errors():
-        image = build_package(folder, tag, _limits(load_settings()))
-    typer.echo(f"Built model package {tag} ({image})")
+        settings = load_settings()
+        _announce(settings)
+        built = _backend(settings).build(folder, tag, _limits(settings))
+    typer.echo(f"Built model package {tag} ({built})")
 
 
 RunName = Annotated[str, typer.Argument(metavar="RUN", help="Run key or run ID.")]
@@ -304,21 +310,21 @@ def evaluate(
     """Score the model package a run produced on the validation split."""
     with _explain_errors():
         # Imported late because the numeric libraries are slow to load.
-        from agentic_ml_team.evaluator import Evaluator
         from agentic_ml_team.metrics import METRICS
         from agentic_ml_team.scoring import score_run
 
         settings = load_settings()
+        _announce(settings)
         executor, record = _open_run(run)
         record = executor.refresh(record.id)
         folder = settings.evaluation_dir.resolve()
         outcome = score_run(
             connect(settings.database_url.get_secret_value()),
             folder,
-            Evaluator(DockerWorker(), folder / "work", _limits(settings)),
+            _evaluator(settings),
             run=record,
             data=data,
-            package=None if package is None else resolve_package(package),
+            package=None if package is None else _backend(settings).resolve(package),
         )
         executor.try_publish(record)
     score = outcome.score
@@ -333,17 +339,17 @@ def final_test(run: RunName) -> None:
     """Score a run's model package on the sealed test set: once per dataset, after approval."""
     with _explain_errors():
         # Imported late because the numeric libraries are slow to load.
-        from agentic_ml_team.evaluator import Evaluator
         from agentic_ml_team.metrics import METRICS
         from agentic_ml_team.scoring import score_test_set
 
         settings = load_settings()
+        _announce(settings)
         executor, record = _open_run(run)
         folder = settings.evaluation_dir.resolve()
         score = score_test_set(
             _engine(),
             folder,
-            Evaluator(DockerWorker(), folder / "work", _limits(settings)),
+            _evaluator(settings),
             run=(record := executor.refresh(record.id)),
         )
         executor.try_publish(record)
@@ -416,13 +422,12 @@ def _team(
     hand_built: dict[str, str] | None,
 ) -> "graph.Team":
     from agentic_ml_team import graph
-    from agentic_ml_team.evaluator import Evaluator
 
     folder = settings.evaluation_dir.resolve()
     return graph.Team(
         engine=engine,
         executor=_executor(settings, engine),
-        evaluator=Evaluator(DockerWorker(), folder / "work", _limits(settings)),
+        evaluator=_evaluator(settings),
         caps=_caps(settings),
         llm=_llm_access(settings),
         models=_models(settings),
@@ -433,6 +438,38 @@ def _team(
         refs=refs,
         hand_built=hand_built,
     )
+
+
+@dataclass(frozen=True)
+class _Backend:
+    """What runs jobs, and how it builds and finds the model packages it can run."""
+
+    worker: Worker
+    build: Callable[[Path, str, Limits], str]
+    resolve: Callable[[str], str]
+
+
+def _backend(settings: Settings) -> _Backend:
+    if settings.worker_backend == "docker":
+        return _Backend(DockerWorker(), build_package, resolve_package)
+    root = settings.runs_dir.resolve() / ".local"
+    packages = LocalPackages(root)
+    return _Backend(LocalWorker(root, packages), packages.build, packages.resolve)
+
+
+def _announce(settings: Settings) -> None:
+    """Say which protections and records this command does without."""
+    if settings.worker_backend == "local":
+        typer.echo(f"Warning: {WARNING}", err=True)
+    if settings.mlflow_url is None:
+        typer.echo("MLflow is off (MLTEAM_MLFLOW_URL is not set): results are kept in Postgres")
+
+
+def _evaluator(settings: Settings) -> "Evaluator":
+    from agentic_ml_team.evaluator import Evaluator
+
+    backend, folder = _backend(settings), settings.evaluation_dir.resolve() / "work"
+    return Evaluator(backend.worker, folder, _limits(settings), backend.resolve)
 
 
 def _say_waiting() -> None:
@@ -463,15 +500,18 @@ def _limits(settings: Settings) -> Limits:
 
 
 def _executor(settings: Settings, engine: Engine) -> Executor:
+    backend = _backend(settings)
+    local = settings.worker_backend == "local"
     return Executor(
         engine,
-        DockerWorker(),
-        MlflowTracker(settings.mlflow_url),
+        backend.worker,
+        None if settings.mlflow_url is None else MlflowTracker(settings.mlflow_url),
         settings.runs_dir.resolve(),
         _caps(settings),
-        settings.docker_usd_per_hour,
+        Decimal(0) if local else settings.docker_usd_per_hour,
         _limits(settings),
         warn=lambda message: typer.echo(f"Warning: {message}", err=True),
+        build=backend.build,
     )
 
 
@@ -495,7 +535,7 @@ def _explain_errors() -> Iterator[None]:
     except (OperationalError, psycopg.OperationalError) as error:
         raise _fail(
             "cannot connect to Postgres. Check MLTEAM_DATABASE_URL, "
-            "and start Postgres with: docker compose up -d --wait"
+            "and start Postgres: its Windows service, or docker compose up -d --wait"
         ) from error
     except ProgrammingError as error:
         raise _fail(

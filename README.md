@@ -7,7 +7,7 @@ New here? Start with the [developer guide](docs/guide/README.md).
 
 ## Setup
 
-Requires [Docker](https://docs.docker.com/get-docker/), Git and [uv](https://docs.astral.sh/uv/),
+Requires [Docker](https://docs.docker.com/get-docker/) (or see [Without Docker](#without-docker)), Git and [uv](https://docs.astral.sh/uv/),
 which also installs Python 3.12 if needed.
 
 ```sh
@@ -17,6 +17,44 @@ cp .env.example .env            # first time only; then choose a password in .en
 docker compose up -d --wait     # start Postgres and MLflow
 uv run alembic upgrade head     # create or update the tables
 ```
+
+### Without Docker
+
+For daily work on Windows, where Docker Desktop takes a lot of memory:
+
+1. Install the server from [postgresql.org](https://www.postgresql.org/download/windows/). It runs
+   as a Windows service on port 5432. pgAdmin, which comes with it, is only a viewer.
+2. In `psql` or pgAdmin, as `postgres`, create the user and an empty database. `CREATEDB` lets
+   the tests create their throwaway databases.
+
+   ```sql
+   CREATE ROLE mlteam LOGIN CREATEDB PASSWORD '<letters and digits>';
+   CREATE DATABASE mlteam OWNER mlteam;
+   ```
+
+3. In `.env`, set the same password and these, then create the tables:
+
+   ```sh
+   POSTGRES_PORT=5432
+   MLTEAM_MLFLOW_URL=
+   MLTEAM_WORKER_BACKEND=local
+   ```
+
+   ```sh
+   uv run alembic upgrade head
+   ```
+
+An empty `MLTEAM_MLFLOW_URL` turns MLflow off. Each command that would use it says so, and Postgres
+has the record as always. Set the URL later and `mlteam publish <run>` copies a run's results.
+
+`MLTEAM_WORKER_BACKEND=local` runs jobs and model packages as plain processes, with the same
+Parquet files in and out as in Docker. **There is no sandbox and no network block**: the code can
+read your files, including the sealed test labels, and change them. Each command that runs
+something warns about this. It gets none of the keys in mlteam's environment. Only the time limit is
+enforced, not memory or CPU. Requirements are installed from wheels into a virtual environment
+under `runs/.local/`, which can be deleted when no run is active; a deleted package cannot be scored
+again. Use it for development only, and let a run finish before switching backends: a package
+belongs to the backend that built it. See [ADR 0011](docs/adr/0011-local-backend.md).
 
 ## Usage
 
@@ -87,7 +125,8 @@ Git; never commit credentials.
 | Variable | Purpose |
 | --- | --- |
 | `MLTEAM_DATABASE_URL` | Postgres connection. Required |
-| `MLTEAM_MLFLOW_URL` | MLflow tracking server. Required |
+| `MLTEAM_MLFLOW_URL` | MLflow tracking server. Unset or empty: MLflow is off |
+| `MLTEAM_WORKER_BACKEND` | What runs jobs and packages: `docker` (default) or `local` ([no sandbox](#without-docker)) |
 | `MLTEAM_RUNS_DIR` | Where run directories go. Default: `runs/` in the current folder |
 | `MLTEAM_WORKER_*` | Memory, CPU and time limits for each job. See `.env.example` |
 | `MLTEAM_HAND_BUILT_MAX_BYTES` | Most bytes in a hand-built package. Default: 10000000 |
@@ -234,7 +273,8 @@ set takes under a minute; the full set takes much longer. Naming files, tests or
 a `-m` expression runs exactly what is named, so `uv run pytest tests/test_run.py` runs that file's
 slow tests too. CI always runs the full set.
 
-Before a full run, or any run of slow tests, start Postgres; Docker must be running too:
+Before a full run, or any run of slow tests, start Postgres (a native server will do); Docker must
+be running too, except for `tests/test_local.py`:
 
 ```sh
 docker compose up -d --wait postgres
@@ -260,6 +300,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/models.py` | Model names and prices |
 | `src/agentic_ml_team/execution.py` | Submitting, following and cancelling a run's job |
 | `src/agentic_ml_team/worker.py` | Worker interface and the Docker backend |
+| `src/agentic_ml_team/local.py`, `local_job.py` | The local backend: jobs and packages as plain processes |
 | `src/agentic_ml_team/network.py` | Hosts that sandboxes may reach |
 | `src/agentic_ml_team/gateway.py` | The proxy that enforces it |
 | `src/agentic_ml_team/packages.py` | Building model packages in a sandbox |
