@@ -84,13 +84,22 @@ class PairedGain:
     t: float | None
 
 
+def _precision(losses: np.ndarray) -> float:
+    """The relative rounding error of stored losses. Integers and booleans have none."""
+    return float(np.finfo(losses.dtype).eps) if losses.dtype.kind == "f" else 0.0
+
+
 def measure(champion: np.ndarray, candidate: np.ndarray) -> PairedGain:
+    precision = max(_precision(champion), _precision(candidate))
+    # Before subtracting: unsigned integers would wrap around, and 0 - 1 would be a large gain.
+    champion, candidate = champion.astype(np.float64), candidate.astype(np.float64)
     gains = champion - candidate
     rows, seeds = gains.shape
-    # Differences this small are floating-point rounding. Without this, a gain that is the same
-    # on every row would have a tiny SE instead of zero, and a huge t.
+    # Differences this small are floating-point rounding: in the losses as they were stored, or
+    # added up in the averages below. Without this, a gain that is the same on every row would
+    # have a tiny SE instead of zero, and a huge t.
     scale = max(np.abs(champion).max(), np.abs(candidate).max())
-    rounding = gains.size * np.finfo(np.float64).eps * scale
+    rounding = scale * (precision + gains.size * np.finfo(np.float64).eps)
 
     def clean(value: float) -> float:
         return 0.0 if abs(value) <= rounding else float(value)

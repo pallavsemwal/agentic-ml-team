@@ -201,6 +201,20 @@ def test_the_lead_can_stop_early() -> None:
     assert (step.action, step.reason) == (Action.STOP, "the lead chose to stop")
 
 
+def test_a_waiting_request_beats_the_leads_stop_when_nothing_may_run() -> None:
+    waiting = replace(FRESH, request_waiting=True, judged=frozenset({"old"}))
+    for blocked in ([proposal("dear", "9")], [proposal("again", same_as="old")], []):
+        reviewed = review(blocked, waiting, LIMITS)
+        assert after_review(reviewed, waiting, LIMITS, lead_stops=True).action == Action.PAUSE
+        # Once the request is answered, the lead's stop counts.
+        answered = replace(waiting, request_waiting=False)
+        step = after_review(reviewed, answered, LIMITS, lead_stops=True)
+        assert (step.action, step.reason) == (Action.STOP, "the lead chose to stop")
+    # With something to run, the lead may stop early.
+    runnable = review([proposal("a")], waiting, LIMITS)
+    assert after_review(runnable, waiting, LIMITS, lead_stops=True).action == Action.STOP
+
+
 @pytest.mark.parametrize(
     ("in_a_row", "total", "action"),
     [

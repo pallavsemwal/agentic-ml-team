@@ -152,7 +152,9 @@ def after_review(
 ) -> Step:
     """Whether a proposal runs next. Count this review's refusals in ``campaign`` first."""
     if lead_stops:
-        return Step(Action.STOP, "the lead chose to stop")
+        reason = "the lead chose to stop"
+        # A pending request comes first if nothing may run now (D-001).
+        return Step(Action.STOP, reason) if reviewed.allowed else _nothing_to_run(campaign, reason)
     if reviewed.allowed:
         return Step(Action.CONTINUE, f"{len(reviewed.allowed)} proposals may run")
     if not reviewed.blocked:

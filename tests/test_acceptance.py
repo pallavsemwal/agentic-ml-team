@@ -153,6 +153,43 @@ def test_a_gain_without_spread_is_rejected() -> None:
     assert "no spread" in rejected(candidate(SAME + 0.1))
 
 
+def test_unsigned_losses_do_not_wrap_around() -> None:
+    """As 0 and 1 in uint8, 0 - 1 is 255: a worse candidate would look far better."""
+    right, wrong = np.zeros((ROWS, 5), np.uint8), np.zeros((ROWS, 5), np.uint8)
+    wrong[:70] = 1
+    worse = measure(right, wrong)
+    assert worse.mean == pytest.approx(-0.1)
+    assert worse == measure(right.astype(np.float64), wrong.astype(np.float64))
+    champion = Champion(uuid4(), 1, losses(SAME + 0.45, right))
+    change = replace(candidate(SAME), losses=losses(0.45 - noise(0.15) - 0.03, wrong))
+    verdict, stands = JUDGE.judge(champion, change)
+    assert verdict.decision == Decision.REJECT
+    assert all(reason.startswith("guard accuracy got worse by 0.1") for reason in verdict.reasons)
+    assert stands is champion
+
+
+@pytest.mark.parametrize("varied", [False, True])
+def test_a_constant_float32_gain_has_no_spread(varied: bool) -> None:
+    """Rounding to float32 leaves differences of about 1e-8, which are not noise."""
+    log_loss = (0.45 + noise(0.05) * varied).astype(np.float32)
+    champion = Champion(uuid4(), 1, losses(log_loss))
+    change = replace(candidate(SAME), losses=losses(log_loss - np.float32(0.1)))
+    verdict, stands = JUDGE.judge(champion, change)
+    measured = verdict.gains["log_loss"]
+    assert measured.mean == pytest.approx(0.1)
+    assert (measured.s_row, measured.s_seed, measured.se, measured.t) == (0, 0, 0, None)
+    assert verdict.decision == Decision.REJECT
+    assert stands is champion
+
+
+def test_small_real_noise_in_float32_is_kept() -> None:
+    champion = SAME + 0.45
+    change = champion - noise(1e-4) - 1e-5
+    exact = measure(champion, change)
+    found = measure(champion.astype(np.float32), change.astype(np.float32))
+    assert found.t == pytest.approx(exact.t, rel=0.01)
+
+
 def test_a_guard_rejects_by_its_t_or_by_its_hard_limit() -> None:
     gain = noise(0.15) + 0.03
     clearly_worse = candidate(gain, noise(0.05) - 0.01)
