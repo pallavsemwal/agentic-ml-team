@@ -2,6 +2,7 @@
 
 import getpass
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -19,7 +20,7 @@ from agentic_ml_team import __version__
 from agentic_ml_team.approvals import Verdict, decide, describe, waiting_request
 from agentic_ml_team.baseline import OVERHEAD_S, Options
 from agentic_ml_team.config import ConfigError, Settings, load_settings
-from agentic_ml_team.errors import MlteamError
+from agentic_ml_team.errors import NO_POSTGRES, OLD_SCHEMA, MlteamError
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.jobs import current
 from agentic_ml_team.local import WARNING, LocalPackages, LocalWorker
@@ -393,6 +394,31 @@ def publish(run: RunName) -> None:
     typer.echo("The run's results are in MLflow")
 
 
+@app.command()
+def ui(
+    port: Annotated[int, typer.Option(min=1024, max=65535, help="Port on this computer.")] = 8501,
+) -> None:
+    """Open a page that shows what runs and their agents are doing. Read-only, on localhost only."""
+    with _explain_errors():
+        load_settings()  # to report a missing setting here rather than on the page
+    page = Path(__file__).parent / "ui" / "page.py"
+    options = {
+        "server.address": "127.0.0.1",
+        "server.port": port,
+        "server.fileWatcherType": "none",
+        "server.showEmailPrompt": "false",
+        "browser.gatherUsageStats": "false",  # Streamlit would report usage to its makers
+        "client.toolbarMode": "minimal",
+    }
+    flags = [f"--{name}={value}" for name, value in options.items()]
+    typer.echo(f"Debug page: http://127.0.0.1:{port} (Ctrl+C stops it)")
+    try:
+        code = subprocess.call([sys.executable, "-m", "streamlit", "run", str(page), *flags])
+    except KeyboardInterrupt:
+        return
+    raise typer.Exit(code)
+
+
 def _open_run(name: str) -> tuple[Executor, Run]:
     settings = load_settings()
     engine = connect(settings.database_url.get_secret_value())
@@ -569,14 +595,9 @@ def _explain_errors() -> Iterator[None]:
     except subprocess.CalledProcessError as error:
         raise _fail(f"could not create the run's Git repo: {error.stderr.strip()}") from error
     except (OperationalError, psycopg.OperationalError) as error:
-        raise _fail(
-            "cannot connect to Postgres. Check MLTEAM_DATABASE_URL, "
-            "and start Postgres: its Windows service, or docker compose up -d --wait"
-        ) from error
+        raise _fail(NO_POSTGRES) from error
     except ProgrammingError as error:
-        raise _fail(
-            "the database schema is out of date. Update it with: uv run alembic upgrade head"
-        ) from error
+        raise _fail(OLD_SCHEMA) from error
 
 
 def _fail(message: str) -> typer.Exit:

@@ -125,6 +125,23 @@ uv run mlteam logs <run>
 uv run mlteam cancel <run>
 ```
 
+### Debug page
+
+```sh
+uv run mlteam ui                # http://127.0.0.1:8501; --port picks another
+```
+
+It lists every run, newest first. Select one to see its steps and their timing, the training
+settings and why they were chosen, each agent call (what it was given, what it replied, the model
+and the cost), and every problem: failed attempts, refused replies, errors and job logs. It
+refreshes every 3 seconds. Runs from before migration `0009` have no steps or agent calls recorded.
+
+The page is for development. It listens on localhost only and reads Postgres through a connection
+that cannot write; approving, cancelling and testing stay in the CLI. It shows errors in full, so
+its contents must not be given to agents.
+
+### Settings
+
 Settings come from the environment or from `.env` in the current folder. `.env` is ignored by
 Git; never commit credentials.
 
@@ -319,6 +336,8 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/scoring.py` | Frozen evaluation rules and recorded scores |
 | `src/agentic_ml_team/approvals.py` | Approval requests and the user's decisions |
 | `src/agentic_ml_team/store.py` | Postgres persistence |
+| `src/agentic_ml_team/records.py` | Recording steps and LLM calls |
+| `src/agentic_ml_team/ui/` | The debug page, `mlteam ui` |
 | `migrations/` | Database migrations (Alembic) |
 | `examples/titanic-hand-built/` | A hand-built Titanic model package, used by the phase 0 gate |
 | `docs/` | Design doc, glossary and ADRs |

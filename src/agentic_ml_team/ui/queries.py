@@ -1,0 +1,201 @@
+"""What the debug page shows, read from Postgres."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy import Engine, select, text
+from sqlalchemy.orm import Session
+
+from agentic_ml_team.store import (
+    ACTIVE,
+    STEPS,
+    Attempt,
+    AttemptState,
+    Experiment,
+    LlmCall,
+    LogicalJob,
+    Outcome,
+    Run,
+    Score,
+    Step,
+    Training,
+)
+
+# The runs whose lock (``graph.drive``) some command holds. Reading pg_locks takes no lock, so
+# the page never makes a command wait.
+_DRIVEN = text("""
+    SELECT r.id FROM runs r JOIN pg_locks l
+    ON (l.classid::bigint << 32) | l.objid::bigint = hashtextextended(r.id::text, 0)
+    WHERE l.locktype = 'advisory' AND l.objsubid = 1 AND l.granted
+    AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+""")
+
+
+@dataclass(frozen=True)
+class RunRow:
+    run: Run
+    score: Score | None  # On validation.
+    driven: bool  # Whether a command is running it now.
+
+    @property
+    def dataset(self) -> str:
+        return self.run.run_key.split("/")[0]
+
+    @property
+    def status(self) -> str:
+        if self.driven and self.run.status not in ACTIVE:
+            return f"{self.run.status}, finishing"  # The job ended; its scoring may not have.
+        if self.run.status in ACTIVE and not self.driven:
+            return f"{self.run.status}, but no command is running it"
+        return self.run.status
+
+
+@dataclass(frozen=True)
+class StepRow:
+    name: str
+    status: str
+    started: datetime | None = None
+    ended: datetime | None = None
+    times: int = 0  # How often it ran: more than once if the run was resumed.
+
+
+@dataclass(frozen=True)
+class Problem:
+    at: datetime
+    attempt: int
+    what: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class AttemptView:
+    record: Attempt
+    training: Training | None
+    steps: list[StepRow]
+    calls: list[LlmCall]
+
+
+@dataclass(frozen=True)
+class RunView:
+    row: RunRow
+    outcome: Outcome
+    attempts: list[AttemptView]  # Newest first.
+    problems: list[Problem]  # Oldest first.
+
+
+def list_runs(engine: Engine) -> list[RunRow]:
+    """Every run, newest first."""
+    with Session(engine) as session:
+        return _rows(session, None)
+
+
+def load_run(engine: Engine, run_id: UUID) -> RunView | None:
+    with Session(engine) as session:
+        rows = _rows(session, run_id)
+        if not rows:
+            return None
+        [row] = rows
+        steps = session.scalars(
+            select(Step).where(Step.run_id == run_id).order_by(Step.started_at)
+        ).all()
+        calls = session.scalars(
+            select(LlmCall).where(LlmCall.run_id == run_id).order_by(LlmCall.started_at)
+        ).all()
+        attempts = session.execute(
+            select(Attempt, Training)
+            .join(LogicalJob, LogicalJob.id == Attempt.logical_job_id)
+            .join(Experiment, Experiment.id == LogicalJob.experiment_id)
+            .outerjoin(Training, Training.attempt_id == Attempt.id)
+            .where(Experiment.run_id == run_id)
+            .order_by(Attempt.number.desc())
+        ).all()
+        outcome = session.scalars(
+            select(Experiment.status)
+            .where(Experiment.run_id == run_id)
+            .order_by(Experiment.number.desc())
+            .limit(1)
+        ).one()
+        views = [
+            AttemptView(
+                attempt,
+                training,
+                step_rows(
+                    [s for s in steps if s.attempt == attempt.number],
+                    driven=row.driven and attempt.number == row.run.attempt,
+                ),
+                [c for c in calls if c.attempt == attempt.number],
+            )
+            for attempt, training in attempts
+        ]
+        return RunView(row, outcome, views, find_problems(views, steps))
+
+
+def step_rows(steps: Sequence[Step], *, driven: bool) -> list[StepRow]:
+    """Each step of one attempt, in the graph's order, as it stands after its latest try."""
+    last_started = max((STEPS.index(s.name) for s in steps), default=-1)
+    rows = []
+    for index, name in enumerate(STEPS):
+        tries = [s for s in steps if s.name == name]
+        if not tries:
+            skipped = index < last_started
+            rows.append(StepRow(name, "skipped" if skipped else "waiting" if driven else "not run"))
+            continue
+        latest = tries[-1]
+        if latest.ended_at is None:
+            status = "running" if driven else "interrupted"
+        else:
+            status = "done" if latest.error is None else "failed"
+        rows.append(StepRow(name, status, latest.started_at, latest.ended_at, len(tries)))
+    return rows
+
+
+def call_status(call: LlmCall, *, driven: bool) -> str:
+    if call.error is not None:
+        return "failed"
+    if call.problem:
+        return "refused"
+    if call.ended_at is None:
+        return "waiting for the reply" if driven else "interrupted"
+    return "accepted"
+
+
+def find_problems(attempts: Sequence[AttemptView], steps: Sequence[Step]) -> list[Problem]:
+    """Everything that went wrong in the run, over all its attempts."""
+    problems = [
+        Problem(step.ended_at or step.started_at, step.attempt, f"Step {step.name}", step.error)
+        for step in steps
+        if step.error is not None
+    ]
+    for view in attempts:
+        record = view.record
+        if record.state in (AttemptState.FAILED, AttemptState.LOST):
+            at = record.ended_at or record.created_at
+            detail = record.reason or "no reason was recorded"
+            problems.append(Problem(at, record.number, f"Attempt {record.state}", detail))
+        for call in view.calls:
+            detail = call.error or call.problem or ""
+            if detail:
+                what = f"{call.agent}, try {call.number}: "
+                what += "the call failed" if call.error else "the reply was refused"
+                at = call.ended_at or call.started_at
+                problems.append(Problem(at, call.attempt, what, detail))
+    return sorted(problems, key=lambda problem: problem.at)
+
+
+def total_cost(calls: Sequence[LlmCall]) -> Decimal:
+    return sum((call.cost_usd or Decimal(0) for call in calls), Decimal(0))
+
+
+def _rows(session: Session, run_id: UUID | None) -> list[RunRow]:
+    driven = set(session.scalars(_DRIVEN))
+    query = (
+        select(Run, Score)
+        .outerjoin(Score, (Score.run_id == Run.id) & (Score.split == "validation"))
+        .order_by(Run.created_at.desc())
+    )
+    if run_id is not None:
+        query = query.where(Run.id == run_id)
+    return [RunRow(run, score, run.id in driven) for run, score in session.execute(query)]

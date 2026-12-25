@@ -27,7 +27,7 @@ from psycopg.rows import dict_row
 from sqlalchemy import Engine, make_url, text
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import agents, baseline
+from agentic_ml_team import agents, baseline, records
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator
 from agentic_ml_team.execution import Executor
@@ -46,10 +46,9 @@ from agentic_ml_team.spec import (
     TrainingSettings,
 )
 from agentic_ml_team.spend import Caps, cap_reached
-from agentic_ml_team.store import ACTIVE, Outcome, Run, RunStatus
+from agentic_ml_team.store import ACTIVE, STEPS, Outcome, Run, RunStatus
 from agentic_ml_team.worker import Limits
 
-STEPS = ("detect", "baseline", "run", "evaluate")
 _SCHEMA = "mlteam_graph"
 _SETUP_LOCK = 7_461_302_118
 
@@ -131,20 +130,25 @@ def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Run:
 
 def _build(team: Team | None, saver: PostgresSaver) -> Any:
     builder: StateGraph[State] = StateGraph(State)
-    # LangGraph's types for steps do not accept a lambda.
-    steps: dict[str, Any] = {
-        "detect": lambda state: _detect(_need(team), state),
-        "baseline": lambda state: _baseline(_need(team), state),
-        "run": lambda state: _run(_need(team), state),
-        "evaluate": lambda state: _evaluate(_need(team), state),
-    }
+    steps = {"detect": _detect, "baseline": _baseline, "run": _run, "evaluate": _evaluate}
     for name in STEPS:
-        builder.add_node(name, steps[name])
+        builder.add_node(name, _recorded(team, name, steps[name]))
     builder.add_conditional_edges(START, _first_step, ["detect", "run"])
     for previous, name in pairwise(STEPS):
         builder.add_edge(previous, name)
     builder.add_edge(STEPS[-1], END)
     return builder.compile(checkpointer=saver)
+
+
+def _recorded(team: Team | None, name: str, step: Callable[[Team, State], State]) -> Any:
+    """The step as a graph node, which records when it ran and how it ended."""
+
+    def run(state: State) -> State:
+        working = _need(team)
+        with records.step(working.engine, working.run_id, name):
+            return step(working, state)
+
+    return run
 
 
 def _first_step(state: State) -> str:
@@ -312,7 +316,12 @@ def _check_active(team: Team) -> None:
 
 
 def _llm(team: Team) -> Llm:
-    return Llm(team.engine, team.llm, lambda: _check_active(team))
+    return Llm(
+        team.engine,
+        team.llm,
+        lambda: _check_active(team),
+        lambda call: records.save_call(team.engine, call),
+    )
 
 
 def _training(team: Team) -> pa.Table:

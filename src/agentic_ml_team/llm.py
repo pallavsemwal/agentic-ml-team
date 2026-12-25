@@ -4,10 +4,12 @@ Replies must fit a schema. One that does not is asked for again, twice at most, 
 run fails. This is the same for every provider.
 """
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import TypeVar
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel, SecretStr, ValidationError
@@ -16,7 +18,9 @@ from sqlalchemy import Engine
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.models import Price, Provider, find_price
 from agentic_ml_team.providers import Chat, Claude, LlmError, OpenAi, require_openai_key
+from agentic_ml_team.records import describe_error, now
 from agentic_ml_team.spend import record_llm_cost
+from agentic_ml_team.store import LlmCall
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -55,11 +59,15 @@ class Llm:
         engine: Engine,
         access: LlmAccess,
         before_call: Callable[[], None],
+        save: Callable[[LlmCall], None] = lambda _: None,
     ) -> None:
-        """``before_call`` runs before every call, to stop at a spend cap."""
+        """``before_call`` runs before every call, to stop at a spend cap. ``save`` keeps a record
+        of each call: it gets the call when it is sent, and again each time more is known.
+        """
         self._engine = engine
         self._access = access
         self._before_call = before_call
+        self._save = save
 
     def ask(
         self,
@@ -73,13 +81,36 @@ class Llm:
         """Ask for a reply that fits the schema and passes ``check``, which raises ValueError."""
         chat, price = self._access.connect(model, schema)
         problem = ""
-        for _ in range(ATTEMPTS):
+        for number in range(1, ATTEMPTS + 1):
             self._before_call()
             request = prompt
             if problem:
                 request += f"\n\nYour previous reply was not accepted: {problem}"
-            reply = chat.send(request)
-            self._charge(run_id, chat, price, reply)
+            call = LlmCall(
+                id=uuid4(),
+                run_id=run_id,
+                agent=node,
+                model=model,
+                number=number,
+                prompt=request,
+                reply_schema=schema.model_json_schema(),
+                started_at=now(),
+            )
+            self._save(call)
+            try:
+                reply = chat.send(request)
+                # Without text, a reply may still say something, such as why it is a refusal.
+                call.reply = str(reply.text) or json.dumps(reply.content)
+                if usage := reply.usage_metadata:
+                    call.input_tokens = usage["input_tokens"]
+                    call.output_tokens = usage["output_tokens"]
+                call.cost_usd = self._charge(run_id, chat, price, reply)
+            except BaseException as error:
+                call.error = describe_error(error)
+                raise
+            finally:
+                call.ended_at = now()
+                self._save(call)
             try:
                 problem = chat.problem(reply)
                 if not problem:
@@ -92,12 +123,15 @@ class Llm:
                 )
             except ValueError as error:
                 problem = str(error)
+            call.problem = problem
+            self._save(call)
         raise InvalidOutput(f"the {node} gave no valid reply in {ATTEMPTS} tries: {problem}")
 
-    def _charge(self, run_id: UUID, chat: Chat, price: Price, reply: AIMessage) -> None:
+    def _charge(self, run_id: UUID, chat: Chat, price: Price, reply: AIMessage) -> Decimal:
         usage = reply.usage_metadata
         if usage is None:
             raise LlmError(f"{chat.label} did not report the call's tokens, so it has no cost")
         cache_writes = usage.get("input_token_details", {}).get("cache_creation") or 0
         cost = price.cost(usage["input_tokens"], usage["output_tokens"], cache_writes)
         record_llm_cost(self._engine, run_id, cost)
+        return cost

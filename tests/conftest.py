@@ -214,7 +214,8 @@ def db(
         connection.execute(
             text(
                 "TRUNCATE runs, scores, evaluation_rules, costs, decisions, experiments, "
-                "logical_jobs, attempts, results, reservations, trainings"
+                "logical_jobs, attempts, results, reservations, trainings, "
+                "steps, llm_calls"
             )
         )
     yield engine
