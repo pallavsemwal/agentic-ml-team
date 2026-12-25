@@ -40,6 +40,8 @@ step LangGraph saves it to Postgres; this is called a checkpoint.
 
 ## When something goes wrong
 
+`mlteam ui` shows a run's steps, agent calls, errors and logs as it goes.
+
 | What | Result |
 | --- | --- |
 | `mlteam` is stopped or crashes | Repeat the same command. It continues after the last finished step and does not start the job twice |

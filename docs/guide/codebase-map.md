@@ -56,7 +56,9 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `store.py` | The Postgres tables |
 | `jobs.py` | Experiments, logical jobs, attempts and results |
 | `spend.py` | Costs and caps |
+| `records.py` | Records each step and LLM call as it starts and ends |
 | `tracking.py` | Copies results to MLflow |
+| `ui/` | The read-only debug page (`mlteam ui`): `page.py` draws what `queries.py` finds |
 
 ## Outside `src/`
 
