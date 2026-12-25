@@ -48,13 +48,13 @@ here, output = Path(__file__).parent, Path(os.environ["MLTEAM_JOB_OUTPUT"])
 [data] = Path(os.environ["MLTEAM_JOB_DATA"]).iterdir()
 settings = json.loads((here / "settings.json").read_text())
 seed = settings.get("seed", 0)
-if "seed" in settings and (Path(FLAGS) / f"fail-{seed}").exists():
+if (Path(FLAGS) / f"fail-{seed}").exists():
     sys.exit("no luck with this seed")
 rows = pq.read_table(data).to_pylist()
 model = {"ids": [row["id"] for row in rows], "metric": settings["metric"]}
 for x in (0, 1):
     of_x = [row["survived"] for row in rows if row["x"] == x]
-    model[str(x)] = (sum(of_x) + 1) / (len(of_x) + 2) * (1 - seed / 100)
+    model[str(x)] = (sum(of_x) + 1) / (len(of_x) + 2) * (1 - seed / 10000)
 package = output / "package"
 package.mkdir()
 (package / "model.json").write_text(json.dumps(model))
@@ -322,6 +322,17 @@ def test_failed_fold_is_tried_again_and_the_others_are_kept(
     assert "Champion 1 of this run" in result.output
 
 
+def test_run_seed_reaches_the_training_of_the_runs_own_model(
+    db: Engine, data: Path, tmp_path: Path, runs_root: Path
+) -> None:
+    for seed in (3, 4):
+        (tmp_path / f"fail-{seed}").touch()  # The settings are written by then.
+        assert run(data, "--seed", str(seed)).exit_code == 1
+
+    found = [json.loads(path.read_text()) for path in runs_root.rglob("inputs/*/*/settings.json")]
+    assert sorted(settings["seed"] for settings in found) == [3, 4]
+
+
 def test_killed_command_goes_on_with_the_same_job(
     db: Engine, data: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -402,7 +413,7 @@ def check_folds_train_for_log_loss_whatever_the_frozen_metric(db: Engine, data: 
         for folder in inputs.iterdir()
     }
     assert seen["attempt-1"]["metric"] == "accuracy"
-    assert "seed" not in seen["attempt-1"]
+    assert seen["attempt-1"]["seed"] == 42  # The default of mlteam run --seed.
     assert {(s["metric"], s["seed"]) for name, s in seen.items() if name != "attempt-1"} == {
         ("log_loss", 0),
         ("log_loss", 1),

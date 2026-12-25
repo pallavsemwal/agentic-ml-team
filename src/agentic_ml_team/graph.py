@@ -28,7 +28,7 @@ from psycopg.rows import dict_row
 from sqlalchemy import Engine, make_url, text
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import agents, baseline, cross_validation, records
+from agentic_ml_team import agents, baseline, cross_validation, jobs, records
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
 from agentic_ml_team.execution import Executor, FitError
@@ -280,11 +280,14 @@ def _run(team: Team, state: State) -> State:
         )
     elif spec.model.training is not None:
         settings = spec.model.training
+        with Session(team.engine) as session:
+            seed = jobs.current(session, team.run_id).job.seed  # From mlteam run --seed.
         files = baseline.job_files(
             settings,
             target=spec.problem.target,
             metric=spec.evaluation.metric,
             limits=team.limits,
+            seed=seed,
         )
         team.executor.submit(team.run_id, training, team.limits, package=files, training=settings)
     else:
