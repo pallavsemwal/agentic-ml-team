@@ -155,6 +155,9 @@ Git; never commit credentials.
 | `MLTEAM_HAND_BUILT_MAX_BYTES` | Most bytes in a hand-built package. Default: 10000000 |
 | `MLTEAM_EVALUATION_DIR` | Split manifests, training rows and sealed test sets, including labels. Keep it private. Default: `evaluation/` in the current folder |
 | `MLTEAM_N_FOLDS`, `MLTEAM_N_SEEDS`, `MLTEAM_GROUP_COLUMN` | Cross-validation, fixed when data is frozen. Defaults: 5 folds, 5 seeds, no group column (plain k-fold) |
+| `MLTEAM_MAX_PROPOSALS`, `MLTEAM_NO_PROGRESS_LIMIT`, `MLTEAM_MAX_REFUSALS*` | When a campaign of proposals ends. Defaults: 10 proposals, 5 rounds, 3 refused repeats in a row and 10 in all. Not used by a command yet |
+| `MLTEAM_MIN_GAIN`, `MLTEAM_GUARD_HARD_LIMITS` | The smallest gain worth accepting, and the most each guard metric may get worse (`accuracy=0.01`). No default: no proposal is judged until both are set. Not used by a command yet |
+| `MLTEAM_ACCEPT_POLICY`, `MLTEAM_PRIMARY_METRIC`, `MLTEAM_SCREEN_SEEDS`, `MLTEAM_FAMILY_ALPHA`, `MLTEAM_GUARD_METRICS`, `MLTEAM_GUARD_T` | The rest of the [acceptance rule](docs/adr/0007-acceptance-and-caps.md). See `.env.example` |
 | `MLTEAM_BASELINE` | `autogluon` (default) or `constant` |
 | `MLTEAM_BASELINE_PRESETS` | The AutoGluon presets the agent may choose, separated by commas: `medium_quality` (default), `good_quality`, `high_quality`, `best_quality` |
 | `MLTEAM_BASELINE_TIME_LIMIT_S` | The longest AutoGluon may train, in seconds. Default: 120 |

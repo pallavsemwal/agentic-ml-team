@@ -49,6 +49,14 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `metrics.py` | accuracy, f1_macro, roc_auc, mae, rmse |
 | `approvals.py` | Approval requests and answers |
 
+**The proposal loop** (built, but not in the graph yet)
+
+| Module | What it does |
+| --- | --- |
+| `proposals.py` | A placeholder for the proposal schema |
+| `policy.py` | Which proposals may run, and when the campaign ends |
+| `acceptance.py` | Whether a proposal becomes the champion. The deciding policy is swappable |
+
 **Records**
 
 | Module | What it does |
@@ -80,4 +88,5 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | A setting | `config.py`, `.env.example` and the main README |
 | A table | `store.py`, plus a new file in `migrations/versions/` |
 | A metric | `METRICS` in `metrics.py` |
+| How a proposal is accepted | `POLICIES` in `acceptance.py`, after reading [ADR 0007](../adr/0007-acceptance-and-caps.md) |
 | A host a sandbox may reach | `network.py`, after reading [ADR 0006](../adr/0006-network-policy.md) |

@@ -36,6 +36,8 @@ The loop:
 - The last accepted experiment stays the champion; a rejected one never changes it. Pallav opens the sealed test set once, at the end of the run.
 - Before the first proposal, the baseline is scored with both log loss and Brier and their noise compared (ticket #37). The choice of `primary_metric` is fixed from that, not by which score accepts more changes.
 
+The code: `acceptance.py` holds this rule behind a policy interface, chosen by `MLTEAM_ACCEPT_POLICY`, so another policy (such as an LLM judge) can be compared with it on the same measurements. `Acceptance.judge` is the only code that makes a new champion, whichever policy decides. It accepts nothing before every seed has run, and refuses to start while `min_gain` or a guard's hard limit is not set. `policy.py` holds the proposal cap and the stop rules.
+
 Rerun tolerance: 1% relative (config).
 
 ## Approval gates

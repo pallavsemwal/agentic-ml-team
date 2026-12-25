@@ -11,6 +11,9 @@ from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.models import Price, parse_model
 from agentic_ml_team.spec import Preset
 
+# How much worse a guard metric may get.
+Limit = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
 
 class ConfigError(MlteamError):
     """Settings are missing or invalid."""
@@ -40,6 +43,26 @@ class Settings(BaseSettings):
     n_folds: int = Field(default=5, ge=2)
     n_seeds: int = Field(default=5, ge=1)
     group_column: str | None = None
+
+    # When a campaign of proposals ends (`policy`; ADR 0007). A repeat of a proposal already judged
+    # is refused, which does not use up one of `max_proposals`.
+    max_proposals: int = Field(default=10, ge=1)
+    no_progress_limit: int = Field(default=5, ge=1)
+    max_refusals_in_a_row: int = Field(default=3, ge=1)
+    max_refusals: int = Field(default=10, ge=1)
+
+    # Whether a proposal becomes the champion (`acceptance`; ADR 0007). `family_alpha` is the
+    # campaign's chance of accepting a change that is only noise. `min_gain`, in units of the
+    # primary metric, and a hard limit for each guard have no default: they are set from the
+    # baseline's measured noise, and until then nothing is judged.
+    accept_policy: str = "statistical"
+    primary_metric: str = "log_loss"
+    screen_seeds: int = Field(default=1, ge=1)
+    family_alpha: float = Field(default=0.05, gt=0, lt=1)
+    min_gain: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    guard_metrics: Annotated[tuple[str, ...], NoDecode] = Field(default=("accuracy",), max_length=3)
+    guard_t: float = Field(default=1.645, gt=0, allow_inf_nan=False)
+    guard_hard_limits: Annotated[dict[str, Limit], NoDecode] = {}
 
     # What runs jobs and model packages. `local` has no sandbox: for development only (ADR 0011).
     worker_backend: Literal["docker", "local"] = "docker"
@@ -78,11 +101,20 @@ class Settings(BaseSettings):
     # Prices by model name, as JSON. They add to the built-in ones, or replace them.
     model_prices: dict[str, Price] = {}
 
-    @field_validator("baseline_presets", mode="before")
+    @field_validator("baseline_presets", "guard_metrics", mode="before")
     @classmethod
-    def _split_presets(cls, value: object) -> object:
+    def _split_names(cls, value: object) -> object:
         if isinstance(value, str):
             return tuple(name.strip() for name in value.split(",") if name.strip())
+        return value
+
+    @field_validator("guard_hard_limits", mode="before")
+    @classmethod
+    def _split_limits(cls, value: object) -> object:
+        """Read ``accuracy=0.01,brier=0.005``."""
+        if isinstance(value, str):
+            pairs = [pair.partition("=") for pair in value.split(",") if pair.strip()]
+            return {name.strip(): limit.strip() for name, _, limit in pairs}
         return value
 
     @field_validator("model_prices")

@@ -1,0 +1,354 @@
+"""Acceptance: whether a proposal's experiment becomes the champion (D-002, ADR 0007).
+
+``Acceptance.judge`` is the only code that makes a new champion. It measures the candidate against
+the champion, asks a policy for a ruling, and returns the champion that stands afterwards.
+
+The policy is swappable. The default, ``StatisticalRule``, is the rule of ADR 0007. Another one,
+such as an LLM judge to compare with it, implements ``AcceptancePolicy`` and joins ``POLICIES``.
+To compare two policies, give both the same results: ``judge`` changes nothing by itself, and the
+measurements in a verdict do not depend on the policy.
+"""
+
+import math
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from statistics import NormalDist
+from typing import Protocol, Self
+from uuid import UUID
+
+import numpy as np
+
+from agentic_ml_team.config import ConfigError, Settings
+from agentic_ml_team.errors import MlteamError
+from agentic_ml_team.proposals import Proposal
+from agentic_ml_team.store import Outcome
+
+
+class EvidenceError(MlteamError):
+    """The results cannot be compared. That is a fault in scoring, never a rejection."""
+
+
+class PolicyError(MlteamError):
+    """The acceptance policy gave a ruling it may not give."""
+
+
+@dataclass(frozen=True, eq=False)
+class Losses:
+    """An experiment's cross-validated losses: for each metric, one per row and seed.
+
+    Lower is better for every metric. One where higher is better is given as a loss: for accuracy,
+    1 for a wrong prediction and 0 for a right one.
+    """
+
+    folds_hash: str
+    row_ids: np.ndarray
+    seeds: tuple[int, ...]
+    # Metric name to an array with a line per row and a column per seed, in the order above.
+    by_metric: Mapping[str, np.ndarray]
+
+    def __post_init__(self) -> None:
+        if len(np.unique(self.row_ids)) != len(self.row_ids):
+            raise EvidenceError("the losses name a row twice")
+        if len(set(self.seeds)) != len(self.seeds):
+            raise EvidenceError("the losses name a seed twice")
+        if len(self.row_ids) < 2 or not self.seeds:
+            raise EvidenceError("the losses need at least two rows and one seed")
+        for metric, values in self.by_metric.items():
+            if values.shape != (len(self.row_ids), len(self.seeds)):
+                raise EvidenceError(f"{metric} does not have one loss per row and seed")
+            if not np.isfinite(values).all():
+                raise EvidenceError(f"{metric} has losses that are not finite numbers")
+
+    def for_seeds(self, metric: str, seeds: Sequence[int]) -> np.ndarray:
+        if metric not in self.by_metric:
+            raise EvidenceError(f"there are no losses for {metric}")
+        missing = [seed for seed in seeds if seed not in self.seeds]
+        if missing:
+            raise EvidenceError(f"there are no losses for seed {missing[0]}")
+        return self.by_metric[metric][:, [self.seeds.index(seed) for seed in seeds]]
+
+
+@dataclass(frozen=True)
+class PairedGain:
+    """Champion loss minus candidate loss on the same rows, folds and seeds. Positive is better."""
+
+    mean: float
+    # Standard deviation over rows, each averaged over the seeds.
+    s_row: float
+    # Standard deviation over seeds, each averaged over the rows. None with a single seed.
+    s_seed: float | None
+    # From row noise alone with a single seed, so then it is smaller than the real one.
+    se: float
+    # None if SE is zero.
+    t: float | None
+
+
+def measure(champion: np.ndarray, candidate: np.ndarray) -> PairedGain:
+    gains = champion - candidate
+    rows, seeds = gains.shape
+    # Differences this small are floating-point rounding. Without this, a gain that is the same
+    # on every row would have a tiny SE instead of zero, and a huge t.
+    scale = max(np.abs(champion).max(), np.abs(candidate).max())
+    rounding = gains.size * np.finfo(np.float64).eps * scale
+
+    def clean(value: float) -> float:
+        return 0.0 if abs(value) <= rounding else float(value)
+
+    mean = clean(gains.mean())
+    s_row = clean(gains.mean(axis=1).std(ddof=1))
+    s_seed = clean(gains.mean(axis=0).std(ddof=1)) if seeds > 1 else None
+    se = math.sqrt(s_row**2 / rows + (s_seed or 0.0) ** 2 / seeds)
+    return PairedGain(mean, s_row, s_seed, se, mean / se if se > 0 else None)
+
+
+@dataclass(frozen=True, eq=False)
+class Candidate:
+    experiment_id: UUID
+    proposal: Proposal
+    losses: Losses
+
+
+@dataclass(frozen=True, eq=False)
+class Champion:
+    """The last accepted experiment. The baseline is number 1."""
+
+    experiment_id: UUID
+    number: int
+    losses: Losses
+
+
+@dataclass(frozen=True, eq=False)
+class Evidence:
+    """Everything a policy may look at."""
+
+    champion: Champion
+    candidate: Candidate
+    planned_seeds: tuple[int, ...]
+    primary_metric: str
+    # The primary metric and the guards, over the seeds the candidate has run.
+    gains: Mapping[str, PairedGain]
+
+    @property
+    def complete(self) -> bool:
+        return len(self.candidate.losses.seeds) == len(self.planned_seeds)
+
+
+class Decision(StrEnum):
+    # Run the remaining seeds, then ask again.
+    MORE_SEEDS = "more_seeds"
+    # No gain on the first seeds; the others are not run.
+    DROP = "drop"
+    REJECT = "reject"
+    ACCEPT = "accept"
+
+
+@dataclass(frozen=True)
+class Ruling:
+    decision: Decision
+    reasons: tuple[str, ...]
+
+
+class AcceptancePolicy(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    def first_seeds(self, planned: tuple[int, ...]) -> tuple[int, ...]:
+        """The seeds to run before the first ruling. All of them, for a policy with one stage."""
+        ...
+
+    def rule(self, evidence: Evidence) -> Ruling:
+        """Decide from the evidence so far. ACCEPT needs every planned seed."""
+        ...
+
+
+@dataclass(frozen=True)
+class Guard:
+    metric: str
+    # The most its mean may get worse, in the metric's own units.
+    hard_limit: float
+
+
+@dataclass(frozen=True)
+class StatisticalRule:
+    """The rule of ADR 0007. A change is accepted only if its gain is clear of the noise."""
+
+    screen_seeds: int
+    family_alpha: float
+    max_proposals: int
+    min_gain: float
+    guard_t: float
+    guards: tuple[Guard, ...]
+    name: str = "statistical"
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Self:
+        limits = settings.guard_hard_limits
+        unset = [metric for metric in settings.guard_metrics if metric not in limits]
+        if unset:
+            raise ConfigError(
+                f"MLTEAM_GUARD_HARD_LIMITS has no limit for {', '.join(unset)}. Set it from the "
+                "baseline's measured noise"
+            )
+        if settings.min_gain is None:
+            raise ConfigError(
+                "MLTEAM_MIN_GAIN is not set. Set it from the baseline's measured noise, in units "
+                f"of {settings.primary_metric}"
+            )
+        return cls(
+            screen_seeds=settings.screen_seeds,
+            family_alpha=settings.family_alpha,
+            max_proposals=settings.max_proposals,
+            min_gain=settings.min_gain,
+            guard_t=settings.guard_t,
+            guards=tuple(Guard(metric, limits[metric]) for metric in settings.guard_metrics),
+        )
+
+    @property
+    def accept_t(self) -> float:
+        """The false-accept budget shared over the proposals: one-sided, Bonferroni."""
+        return NormalDist().inv_cdf(1 - self.family_alpha / self.max_proposals)
+
+    def first_seeds(self, planned: tuple[int, ...]) -> tuple[int, ...]:
+        if self.screen_seeds >= len(planned):
+            raise ConfigError(
+                f"MLTEAM_SCREEN_SEEDS is {self.screen_seeds}, but it must be less than the "
+                f"{len(planned)} seeds of cross-validation: seed noise needs at least two"
+            )
+        return planned[: self.screen_seeds]
+
+    def rule(self, evidence: Evidence) -> Ruling:
+        gain = evidence.gains[evidence.primary_metric]
+        metric = evidence.primary_metric
+        if not evidence.complete:
+            if gain.mean <= 0:
+                reason = f"no gain in {metric} on the first seeds: {gain.mean:.4g}"
+                return Ruling(Decision.DROP, (reason,))
+            reason = f"{metric} gained {gain.mean:.4g} on the first seeds"
+            return Ruling(Decision.MORE_SEEDS, (reason,))
+
+        problems = []
+        if gain.t is None:
+            problems.append(f"the gain in {metric} has no spread, so it cannot be tested")
+        elif gain.t <= self.accept_t:
+            problems.append(f"t is {gain.t:.2f}, not above {self.accept_t:.2f}")
+        if gain.mean < self.min_gain:
+            problems.append(f"the gain {gain.mean:.4g} is below the minimum {self.min_gain:.4g}")
+        for guard in self.guards:
+            problems += self._check_guard(guard, evidence.gains[guard.metric])
+        if problems:
+            return Ruling(Decision.REJECT, tuple(problems))
+        reason = f"{metric} gained {gain.mean:.4g} with t {gain.t:.2f}, and no guard failed"
+        return Ruling(Decision.ACCEPT, (reason,))
+
+    def _check_guard(self, guard: Guard, gain: PairedGain) -> list[str]:
+        problems = []
+        # Without spread there is no t: every row changed by the same amount.
+        if gain.mean < 0 if gain.t is None else gain.t < -self.guard_t:
+            shown = "no spread" if gain.t is None else f"t {gain.t:.2f}"
+            problems.append(f"guard {guard.metric} got worse by {-gain.mean:.4g} ({shown})")
+        if -gain.mean > guard.hard_limit:
+            problems.append(
+                f"guard {guard.metric} got worse by {-gain.mean:.4g}, "
+                f"over its limit {guard.hard_limit:.4g}"
+            )
+        return problems
+
+
+POLICIES: dict[str, Callable[[Settings], AcceptancePolicy]] = {
+    "statistical": StatisticalRule.from_settings,
+}
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """A ruling and what it was based on. Kept for every proposal, dropped ones included, so that
+    other thresholds can be tried later on the same numbers.
+    """
+
+    policy: str
+    experiment_id: UUID
+    # The champion it was compared with.
+    champion_id: UUID
+    decision: Decision
+    reasons: tuple[str, ...]
+    seeds: tuple[int, ...]
+    primary_metric: str
+    gains: Mapping[str, PairedGain]
+
+    @property
+    def outcome(self) -> Outcome:
+        """What the experiment is recorded as."""
+        if self.decision == Decision.MORE_SEEDS:
+            return Outcome.RUNNING
+        return Outcome.ACCEPTED if self.decision == Decision.ACCEPT else Outcome.REJECTED
+
+
+@dataclass(frozen=True)
+class Acceptance:
+    policy: AcceptancePolicy
+    primary_metric: str
+    guard_metrics: tuple[str, ...]
+    # Every seed of cross-validation, in the order they run.
+    seeds: tuple[int, ...]
+
+    @classmethod
+    def from_settings(cls, settings: Settings, seeds: tuple[int, ...]) -> Self:
+        """Refuses settings that cannot judge a proposal, before any proposal has run."""
+        if settings.accept_policy not in POLICIES:
+            raise ConfigError(
+                f"unknown acceptance policy {settings.accept_policy}; set MLTEAM_ACCEPT_POLICY to "
+                f"one of {', '.join(POLICIES)}"
+            )
+        policy = POLICIES[settings.accept_policy](settings)
+        policy.first_seeds(seeds)
+        return cls(policy, settings.primary_metric, settings.guard_metrics, seeds)
+
+    def first_seeds(self) -> tuple[int, ...]:
+        return self.policy.first_seeds(self.seeds)
+
+    def judge(self, champion: Champion, candidate: Candidate) -> tuple[Verdict, Champion]:
+        """Return the verdict, and the champion that stands after it.
+
+        Call it once the candidate has run ``first_seeds``, and if the verdict is MORE_SEEDS, again
+        once it has run them all.
+        """
+        ran = candidate.losses.seeds
+        if set(ran) not in (set(self.first_seeds()), set(self.seeds)):
+            raise EvidenceError("the candidate must have run the first seeds, or all of them")
+        gains = self._measure(champion.losses, candidate.losses)
+        evidence = Evidence(champion, candidate, self.seeds, self.primary_metric, gains)
+        ruling = self.policy.rule(evidence)
+        if evidence.complete and ruling.decision == Decision.MORE_SEEDS:
+            raise PolicyError(f"{self.policy.name} asked for more seeds, but every seed has run")
+        if ruling.decision == Decision.ACCEPT:
+            # The next candidate is compared with this one on every seed.
+            if not evidence.complete:
+                raise PolicyError(f"{self.policy.name} accepted before every seed had run")
+            stands = Champion(candidate.experiment_id, champion.number + 1, candidate.losses)
+        else:
+            stands = champion
+        verdict = Verdict(
+            policy=self.policy.name,
+            experiment_id=candidate.experiment_id,
+            champion_id=champion.experiment_id,
+            decision=ruling.decision,
+            reasons=ruling.reasons,
+            seeds=ran,
+            primary_metric=self.primary_metric,
+            gains=gains,
+        )
+        return verdict, stands
+
+    def _measure(self, champion: Losses, candidate: Losses) -> dict[str, PairedGain]:
+        if champion.folds_hash != candidate.folds_hash:
+            raise EvidenceError("the champion and the candidate were scored on other folds")
+        if not np.array_equal(champion.row_ids, candidate.row_ids):
+            raise EvidenceError("the champion and the candidate were scored on other rows")
+        return {
+            metric: measure(
+                champion.for_seeds(metric, candidate.seeds),
+                candidate.for_seeds(metric, candidate.seeds),
+            )
+            for metric in dict.fromkeys((self.primary_metric, *self.guard_metrics))
+        }
