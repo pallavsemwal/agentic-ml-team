@@ -27,7 +27,7 @@ from psycopg.rows import dict_row
 from sqlalchemy import Engine, make_url, text
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import agents
+from agentic_ml_team import agents, baseline
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator
 from agentic_ml_team.execution import Executor
@@ -43,6 +43,7 @@ from agentic_ml_team.spec import (
     ModelSpec,
     Problem,
     Source,
+    TrainingSettings,
 )
 from agentic_ml_team.spend import Caps, cap_reached
 from agentic_ml_team.store import ACTIVE, Outcome, Run, RunStatus
@@ -90,6 +91,8 @@ class Team:
     # The files of a hand-built package. The run key names them, so a run that has one always
     # gets the same files back when it resumes.
     hand_built: dict[str, str] | None = None
+    # What the baseline builder may choose for AutoGluon. None: it chooses a constant instead.
+    options: baseline.Options | None = None
 
 
 def needs_driving(engine: Engine, database_url: str, run: Run) -> bool:
@@ -200,6 +203,8 @@ def _detect(team: Team, state: State) -> State:
 def _baseline(team: Team, state: State) -> State:
     spec = ModelSpec.model_validate(state["spec"])
     _check_active(team)
+    if team.options is not None:
+        return _autogluon(team, spec, team.options)
     target = _training(team).column(spec.problem.target)
     choice = _llm(team).ask(
         team.run_id,
@@ -219,6 +224,26 @@ def _baseline(team: Team, state: State) -> State:
     return {"spec": spec.model_dump()}
 
 
+def _autogluon(team: Team, spec: ModelSpec, options: baseline.Options) -> State:
+    settings = _llm(team).ask(
+        team.run_id,
+        "baseline builder",
+        team.models.baseline,
+        agents.training_prompt(spec, options),
+        TrainingSettings,
+        baseline.check_settings(spec, options),
+    )
+    spec.model.strategy, spec.model.training = "autogluon", settings
+    spec.preprocessing.steps = [
+        *(f"drop {column.name}: {column.reason}" for column in settings.drop_columns),
+        "AutoGluon's own feature preparation",
+    ]
+    spec.preprocessing.fitted_on = "training rows"
+    claim = f"AutoGluon {settings.preset} for {settings.time_limit_s} s: {settings.reason}"
+    spec.evidence.sources.append(Source(claim=claim, source="baseline builder"))
+    return {"spec": spec.model_dump()}
+
+
 def _run(team: Team, state: State) -> State:
     spec = ModelSpec.model_validate(state["spec"])
     _check_active(team)
@@ -232,6 +257,15 @@ def _run(team: Team, state: State) -> State:
         team.executor.submit(
             team.run_id, training, team.limits, ("--package",), package=team.hand_built
         )
+    elif spec.model.training is not None:
+        settings = spec.model.training
+        files = baseline.job_files(
+            settings,
+            target=spec.problem.target,
+            metric=spec.evaluation.metric,
+            limits=team.limits,
+        )
+        team.executor.submit(team.run_id, training, team.limits, package=files, training=settings)
     else:
         model = {"prediction": spec.model.prediction, "pyarrow": pa.__version__}
         team.executor.submit(team.run_id, training, team.limits, (json.dumps(model),))

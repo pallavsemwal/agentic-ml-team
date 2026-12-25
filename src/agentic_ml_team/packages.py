@@ -96,6 +96,14 @@ def build_package(folder: Path, tag: str, limits: Limits = BUILD_LIMITS) -> str:
     return resolve_package(tag)
 
 
+def prepare_environment(requirements: str, limits: Limits) -> str:
+    """Return an image with the requirements installed, for a job that needs more than Python."""
+    with tempfile.TemporaryDirectory(prefix="mlteam-env-", ignore_cleanup_errors=True) as work:
+        listed = Path(work).resolve() / "requirements.txt"
+        listed.write_bytes(requirements.encode("utf-8"))
+        return _install_requirements(listed, limits)
+
+
 def _install_requirements(requirements: Path, limits: Limits) -> str:
     """Return the tag of an image with the requirements installed, reusing an earlier one."""
     dockerfile = _DOCKERFILES / "requirements.Dockerfile"

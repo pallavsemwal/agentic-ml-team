@@ -19,6 +19,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | --- | --- |
 | `graph.py` | The four steps, their order, checkpoints and resuming |
 | `agents.py` | The prompts, and checks on the agents' choices |
+| `baseline.py`, `autogluon_baseline/` | What the baseline builder may choose, and the scripts that train AutoGluon and predict |
 | `spec.py` | The model spec and the shape each reply must have |
 | `llm.py` | Asks a model, charges the cost, asks again if the reply is invalid |
 | `providers.py` | The Claude and OpenAI clients |

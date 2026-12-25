@@ -28,7 +28,7 @@ Three ideas explain most of the code:
 | Works | Not built yet |
 | --- | --- |
 | Two agents: data detective and baseline builder | Agents that write code, propose changes or critique |
-| A baseline that predicts one constant value | A trained baseline (AutoGluon) |
+| A baseline trained by AutoGluon, with settings an agent picks | A baseline builder that writes code |
 | One score, on a fixed validation split | Cross-validated scores; the folds are already made |
 | Jobs in local Docker | Cloud jobs (RunPod) |
 

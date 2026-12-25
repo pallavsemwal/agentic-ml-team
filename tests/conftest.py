@@ -133,6 +133,14 @@ def docker_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MLTEAM_WORKER_BACKEND", "docker")
 
 
+@pytest.fixture(autouse=True)
+def constant_baseline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The baseline is a constant unless a test asks for AutoGluon, which takes minutes to install
+    and train. Tests of runs, spend and scoring need a baseline, whichever it is.
+    """
+    monkeypatch.setenv("MLTEAM_BASELINE", "constant")
+
+
 @pytest.fixture(scope="session")
 def migrated_url() -> Iterator[str]:
     """A throwaway database, so tests never touch recorded runs."""
@@ -206,7 +214,7 @@ def db(
         connection.execute(
             text(
                 "TRUNCATE runs, scores, evaluation_rules, costs, decisions, experiments, "
-                "logical_jobs, attempts, results, reservations"
+                "logical_jobs, attempts, results, reservations, trainings"
             )
         )
     yield engine

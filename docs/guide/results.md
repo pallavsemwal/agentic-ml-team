@@ -3,7 +3,7 @@
 ## The quick way
 
 ```sh
-uv run mlteam status <run>    # status, outcome, cost, validation score
+uv run mlteam status <run>    # status, outcome, cost, settings and why, train time, score
 uv run mlteam logs <run>      # what the job's container printed
 ```
 
@@ -60,7 +60,7 @@ uv run python runs/show_replies.py <run ID> 1
 | Look at | For |
 | --- | --- |
 | `data.summary`, `data.findings` | What the data detective reported |
-| `model.strategy`, `model.prediction` | What the baseline builder chose, and the value it gave |
+| `model.training` | What the baseline builder chose. For a constant baseline: `model.strategy` and `model.prediction` |
 | `evidence.sources` | The baseline builder's reason |
 
 Only accepted replies are saved. If every try was invalid, the last problem is in the run's status
@@ -81,6 +81,7 @@ writing.
 | `experiments` | Idea tested in a run, and its outcome. One per run today |
 | `logical_jobs` | Piece of work: experiment, fold and seed. One per run today |
 | `attempts` | Try at a logical job |
+| `trainings` | Attempt that trained AutoGluon: its settings, why, and how long it took (`train_s`) |
 | `results` | Package an attempt produced, and whether it counts |
 | `scores` | Validation or test score |
 | `costs` | Spend by attempt, month and kind (`llm` or `compute`) |

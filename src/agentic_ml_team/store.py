@@ -36,7 +36,7 @@ from sqlalchemy import (
     text,
     update,
 )
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from sqlalchemy.pool import NullPool
 
@@ -222,6 +222,24 @@ class Attempt(Base):
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Training(Base):
+    """The settings an attempt trained with, as the baseline builder chose them, and why."""
+
+    __tablename__ = "trainings"
+
+    attempt_id: Mapped[UUID] = mapped_column(
+        ForeignKey("attempts.id", name="fk_trainings_attempt_id"), primary_key=True
+    )
+    preset: Mapped[str] = mapped_column(Text)
+    time_limit_s: Mapped[int]
+    # A list of {"name", "reason"}.
+    dropped_columns: Mapped[list[dict[str, str]]] = mapped_column(JSONB)
+    reason: Mapped[str] = mapped_column(Text)
+    # How long the training job took, as its worker measured. Set when the job ends.
+    train_s: Mapped[float | None] = mapped_column(Double)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Result(Base):

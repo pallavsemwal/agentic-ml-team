@@ -46,7 +46,8 @@ class Job:
     is complete once ``status`` reports that the job has ended. Both paths are only used while
     submitting and are never part of recorded run state. ``hosts`` are the only hosts the job can
     reach, over HTTPS; normally none. ``package``, if given, is a local folder that the
-    backend makes available, read-only, under ``/package``: a hand-built model package's files.
+    backend makes available, read-only, under ``/package``: a hand-built model package's
+    files, or a training's.
     """
 
     name: str

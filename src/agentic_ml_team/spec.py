@@ -41,9 +41,31 @@ Strategy = Literal["most_frequent", "mean", "median"]
 
 
 class BaselineResult(Strict):
-    """What the baseline builder chose. For now it chooses between constant predictions."""
+    """What the baseline builder chose, when it chooses between constant predictions."""
 
     strategy: Strategy
+    reason: str
+
+    _not_blank = field_validator("reason")(_not_blank)
+
+
+# AutoGluon's presets, from the fastest to the best.
+Preset = Literal["medium_quality", "good_quality", "high_quality", "best_quality"]
+
+
+class DroppedColumn(Strict):
+    name: str
+    reason: str
+
+    _not_blank = field_validator("reason")(_not_blank)
+
+
+class TrainingSettings(Strict):
+    """What the baseline builder chose for AutoGluon. ``baseline.check_settings`` limits it."""
+
+    preset: Preset
+    time_limit_s: int
+    drop_columns: list[DroppedColumn]
     reason: str
 
     _not_blank = field_validator("reason")(_not_blank)
@@ -77,8 +99,10 @@ class Preprocessing(Strict):
 class Model(Strict):
     # "hand_built": the user gave the package with `mlteam run --package`. No agent can choose
     # it, as BaselineResult allows only the constant strategies.
-    strategy: Strategy | Literal["hand_built"] | None = None
+    strategy: Strategy | Literal["autogluon", "hand_built"] | None = None
     prediction: str | int | float | bool | None = None
+    # For "autogluon".
+    training: TrainingSettings | None = None
 
 
 class Evaluation(Strict):

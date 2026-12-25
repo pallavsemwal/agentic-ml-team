@@ -52,7 +52,7 @@ class FakeClaude:
 
     def answer(self, body: dict[str, Any]) -> dict[str, Any]:
         properties = body["output_config"]["format"]["schema"]["properties"]
-        node = "baseline" if "strategy" in properties else "detect"
+        node = "detect" if "findings" in properties else "baseline"
         with self._lock:
             self.requests.append((node, body))
             reply = self._script[node].popleft() if self._script[node] else Reply()
