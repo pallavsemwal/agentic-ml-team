@@ -55,6 +55,16 @@ class Claude:
     def send(self, prompt: str) -> AIMessage:
         try:
             return _message(self._chat.invoke([HumanMessage(prompt)]))
+        except TypeError as error:
+            # What the SDK raises, before sending anything, when it finds no key or sign-in.
+            # langchain-anthropic raises its own TypeError from it, with other wording.
+            if "Could not resolve authentication method" not in str(error.__cause__ or error):
+                raise
+            raise LlmError(
+                "ANTHROPIC_API_KEY is not set, and a Claude model is chosen. Set it in .env, "
+                "sign in with: ant auth login, or choose OpenAI models in MLTEAM_DETECT_MODEL "
+                "and MLTEAM_BASELINE_MODEL"
+            ) from None
         except anthropic.AuthenticationError as error:
             raise LlmError(
                 "Claude refused the credentials. Set ANTHROPIC_API_KEY in .env, "

@@ -1,6 +1,7 @@
 """Model names, prices and calls to each provider's fake server. No Postgres or Docker."""
 
 import json
+import os
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,7 @@ from uuid import uuid4
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from agentic_ml_team import llm
+from agentic_ml_team import llm, providers
 from agentic_ml_team.config import ConfigError, load_settings
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
@@ -126,6 +127,35 @@ def test_missing_openai_key_is_refused_only_for_openai() -> None:
         access.check("openai:gpt-test")
     access.check("openai:gpt-test", key=False)
     access.check("claude-sonnet-5-5")
+
+
+def test_missing_anthropic_key_is_named(
+    claude: FakeClaude, costs: list[Decimal], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name in [name for name in os.environ if name.startswith("ANTHROPIC_")]:
+        if name != "ANTHROPIC_BASE_URL":
+            monkeypatch.delenv(name)
+    for name in ("APPDATA", "HOME"):  # Where `ant auth login` keeps a sign-in; here, none.
+        monkeypatch.setenv(name, str(tmp_path))
+    engine: Any = None
+    llm_without_key = Llm(engine, LlmAccess(), lambda: None)
+
+    with pytest.raises(LlmError, match="ANTHROPIC_API_KEY is not set"):
+        llm_without_key.ask(uuid4(), "data detective", MODELS["claude"], "Look.", BaselineResult)
+
+    assert claude.nodes() == []
+    assert costs == []
+
+
+def test_other_type_errors_are_not_hidden(
+    claude: FakeClaude, costs: list[Decimal], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(_reply: Any) -> None:
+        raise TypeError("a bug")
+
+    monkeypatch.setattr(providers, "_message", broken)
+    with pytest.raises(TypeError, match="a bug"):
+        ask(MODELS["claude"])
 
 
 def test_model_names() -> None:
