@@ -11,8 +11,7 @@ builds a model from their choice, and separate code scores that model. Postgres 
 everything, so a stopped run can continue.
 
 The agents are still minimal. They see column names, types and missing-value counts, never values
-from the data. The only model they can choose is a constant: the same prediction for every row.
-So today's scores are a floor to beat, not a real model.
+from the data. They choose settings for AutoGluon, which trains the model; they write no code yet.
 
 ## One run, step by step
 
@@ -23,8 +22,8 @@ First, once per dataset, `mlteam freeze` fixes the target, the metric and the sp
 | --- | --- | --- |
 | start | Looks up the run key. An existing run is continued, not duplicated | no |
 | 1. detect | The data detective gets the column list and replies with a summary and findings | yes |
-| 2. baseline | The baseline builder gets that summary and picks `most_frequent`, `mean` or `median`, with a reason. Our code then computes the value from the training rows | yes |
-| 3. run | A Docker container with no network writes a small model package (`predict.py`). It is built into an image | no |
+| 2. baseline | The baseline builder gets that summary and picks AutoGluon's preset, time limit and columns to drop, with reasons | yes |
+| 3. run | A Docker container with no network trains AutoGluon and writes a model package (`predict.py` and the model). It is built into an image | no |
 | 4. evaluate | The evaluator runs the image on the validation rows, without their labels, and computes the score itself | no |
 
 A few rules hold throughout:
@@ -37,8 +36,8 @@ A few rules hold throughout:
   once its cost reaches its cap.
 - **The test set stays shut** until you approve `mlteam final-test`. It is scored once, ever.
 
-The run key names a run: `train@7d118fef/h000/s42/full` is the dataset and its hash, the
-hypothesis (`h000` is the baseline), the seed, and the size of the run.
+The run key names a run: `train@7d118fef/ag-0a1b2c3d4e5f/s42/full` is the dataset and its hash, the
+hypothesis (`ag-...` is the AutoGluon baseline and a hash of its allowed settings), the seed, and the size of the run.
 
 ## What each module does
 
@@ -59,7 +58,8 @@ All in `src/agentic_ml_team/`. To follow one run, read `cli.py` (`run`), then `g
 
 | Module | Job |
 | --- | --- |
-| `agents.py` | The two prompts, and the checks on the baseline choice |
+| `agents.py` | The prompts |
+| `baseline.py` | What the baseline builder may choose, and the training job's files (`autogluon_baseline/`) |
 | `spec.py` | The model spec that steps pass along, and the form each reply must fit |
 | `llm.py` | Asks, checks, retries and charges for each call |
 | `providers.py` | The Claude and OpenAI clients |
@@ -104,6 +104,7 @@ All in `src/agentic_ml_team/`. To follow one run, read `cli.py` (`run`), then `g
 | `runs` | Which runs exist, their status, cost and package |
 | `experiments` | What the run tested and how it ended |
 | `logical_jobs`, `attempts` | The work to do, and each try at it |
+| `trainings` | The settings an attempt trained with, why, and its train time |
 | `results` | The package an attempt left |
 | `scores` | Validation and test scores |
 | `costs` | Spend per attempt and month, AI calls (`llm`) apart from compute |
@@ -151,7 +152,7 @@ the first line:
 
 ```powershell
 @'
-RUN = "train@7d118fef/h000/s42/full"
+RUN = "train@7d118fef/ag-0a1b2c3d4e5f/s42/full"
 
 import json
 from sqlalchemy.orm import Session

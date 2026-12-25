@@ -7,9 +7,9 @@ mlteam run
       |
    detect         LLM: what do the columns suggest?
       |
-   baseline       LLM: which constant should we predict?
+   baseline       LLM: which AutoGluon settings suit this?
       |
-   run            Docker: turn that choice into a model package
+   run            Docker: train AutoGluon and save a model package
       |
    evaluate       Docker: score the package on validation rows
       |
@@ -27,8 +27,8 @@ Folds are made and checked, but scoring does not use them yet.
 | Step | What happens | Code |
 | --- | --- | --- |
 | **detect** | The data detective gets the brief, target, metric, row count, and column names, types and missing counts. It returns a summary and findings | `_detect` in `graph.py`, prompt in `agents.py` |
-| **baseline** | The baseline builder picks `most_frequent`, `mean` or `median`, with a reason. Python, not the LLM, computes the value | `_baseline` in `graph.py` |
-| **run** | A container with no network gets the training rows, read-only, and writes a package: `predict.py` and `requirements.txt`. `mlteam` builds it into a Docker image | `execution.py`, `packages.py` |
+| **baseline** | The baseline builder picks a preset, a time limit and columns to drop, with reasons, from what the settings allow | `_baseline` in `graph.py`, limits in `baseline.py` |
+| **run** | A container with no network gets the training rows, read-only, trains AutoGluon and writes a package: `predict.py`, `requirements.txt` and the model. `mlteam` builds it into a Docker image | `autogluon_baseline/train.py`, `execution.py`, `packages.py` |
 | **evaluate** | The evaluator runs that image, with no network, on validation rows without the target. It compares the predictions with the labels and saves the score | `evaluator.py`, `scoring.py` |
 
 The agents never see values from the data. With `--package`, the run skips detect and baseline.
@@ -50,7 +50,7 @@ step LangGraph saves it to Postgres; this is called a checkpoint.
 
 ## Names worth knowing
 
-- **Run key**: `train@a1b2c3d4/h000/s42/full` is dataset, data version, hypothesis, seed and rung.
+- **Run key**: `train@a1b2c3d4/ag-0a1b2c3d4e5f/s42/full` is dataset, data version, hypothesis, seed and rung.
   The same key always means the same run. The dataset is named after the file, so `train.csv`
   gives `train`.
 - **Run ID**: a UUID. It names the run's folder. Commands accept either name.

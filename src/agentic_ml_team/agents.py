@@ -1,7 +1,8 @@
 """Agents: what each node asks its model, and the work around it.
 
-These are minimal: the data detective describes the columns, and the baseline builder picks a
-constant prediction. Later tickets give them scripts, code and AutoGluon.
+These are minimal: the data detective describes the columns, and the baseline builder picks the
+settings that AutoGluon trains with, or a constant prediction. Later tickets give them scripts and
+code.
 """
 
 import json
@@ -12,6 +13,7 @@ from collections.abc import Callable
 import pyarrow as pa
 import pyarrow.types as pt
 
+from agentic_ml_team.baseline import Options
 from agentic_ml_team.metrics import METRICS
 from agentic_ml_team.spec import BaselineResult, Column, ModelSpec, Strategy
 
@@ -56,6 +58,34 @@ def baseline_prompt(spec: ModelSpec) -> str:
         "You are the baseline builder of an ML team. Choose the constant prediction that makes "
         "the best simple baseline for this problem: the most frequent target value, or the "
         "mean or median of a numeric target. It must suit the metric. Explain why.\n\n"
+        f"{json.dumps(facts, indent=2)}"
+    )
+
+
+def training_prompt(spec: ModelSpec, options: Options) -> str:
+    facts = {
+        "brief": spec.problem.brief,
+        "target": spec.problem.target,
+        "metric": spec.evaluation.metric,
+        "training_rows": spec.data.training_rows,
+        "columns": [column.model_dump() for column in spec.data.columns],
+        "data_summary": spec.data.summary,
+        "data_findings": [finding.model_dump() for finding in spec.data.findings],
+        "allowed_presets": options.presets,
+        "longest_time_limit_s": options.time_limit_s,
+    }
+    return (
+        "You are the baseline builder of an ML team. AutoGluon's TabularPredictor will train the "
+        "baseline on the training rows; you choose its settings, and our code does the training. "
+        "Choose:\n"
+        "- preset: one of the allowed presets.\n"
+        "- time_limit_s: how many seconds AutoGluon may train, up to the longest time limit. "
+        "It stops earlier if it is done.\n"
+        "- drop_columns: features to leave out, each with a reason, or an empty list. Drop a "
+        "column only if it would not help on new rows, such as a row identifier, or if it leaks "
+        "the target. AutoGluon handles missing values, text and categories itself, so those are "
+        "no reason to drop a column.\n"
+        "- reason: why these settings suit this problem, from the facts below only.\n\n"
         f"{json.dumps(facts, indent=2)}"
     )
 

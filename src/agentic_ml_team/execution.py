@@ -17,8 +17,9 @@ from uuid import UUID
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import jobs
-from agentic_ml_team.packages import PackageError, build_package
+from agentic_ml_team import baseline, jobs
+from agentic_ml_team.packages import PackageError, build_package, prepare_environment
+from agentic_ml_team.spec import TrainingSettings
 from agentic_ml_team.spend import Caps, cap_reached, charge_compute, check_caps, remaining
 from agentic_ml_team.store import (
     ACTIVE,
@@ -28,6 +29,7 @@ from agentic_ml_team.store import (
     Run,
     RunStatus,
     Score,
+    Training,
     lock_run,
 )
 from agentic_ml_team.tracking import Tracker, TrackingError
@@ -35,8 +37,8 @@ from agentic_ml_team.worker import Job, JobState, JobStatus, Limits, Worker
 
 IMAGE = "python:3.12-slim-bookworm"
 
-# Stands in for real work until the baseline builder writes code (#16). Given the baseline
-# builder's choice, it leaves a model package that makes that one prediction for every row.
+# The step of a run that trains nothing. Given the baseline builder's constant, it leaves a model
+# package that makes that one prediction for every row.
 # Given a hand-built package (`mlteam run --package`), mounted read-only at /package, it leaves
 # a copy of that instead. The local backend has other paths, which it gives in the environment.
 _PREDICT = """
@@ -92,9 +94,11 @@ class Executor:
         build_limits: Limits,
         warn: Callable[[str], None],
         build: Callable[[Path, str, Limits], str] = build_package,
+        prepare: Callable[[str, Limits], str] = prepare_environment,
     ) -> None:
         """Without a ``tracker``, results stay in Postgres and the run's directory. ``build`` turns
-        a folder into a model package for the worker's backend, and returns its ID.
+        a folder into a model package for the worker's backend, and returns its ID. ``prepare``
+        installs requirements, and returns the image of a job that runs with them.
         """
         self._engine = engine
         self._worker = worker
@@ -105,6 +109,7 @@ class Executor:
         self._build_limits = build_limits
         self._warn = warn
         self._build = build
+        self._prepare = prepare
 
     def submit(
         self,
@@ -113,14 +118,24 @@ class Executor:
         limits: Limits,
         arguments: tuple[str, ...] = (),
         package: dict[str, str] | None = None,
+        training: TrainingSettings | None = None,
     ) -> Run:
         """Start the run's job, unless that already happened.
 
         ``data`` must hold the frozen training rows only; see ``frozen.training_rows``.
         ``arguments`` are added to the step's command. ``package`` holds a hand-built package's
         files; they are written to the run's directory and mounted read-only at ``/package``,
-        so the command line stays short whatever their size.
+        so the command line stays short whatever their size. With ``training``, ``package`` holds
+        the files of the training job instead (``baseline.job_files``), and the settings are
+        recorded with the attempt.
         """
+        image = IMAGE
+        step: tuple[str, ...] = PLACEHOLDER_STEP
+        if training is not None:
+            step = baseline.COMMAND
+            if self.refresh(run_id).status == RunStatus.CREATED:
+                # Before the run is locked, as installing AutoGluon can take minutes.
+                image = self._prepare(baseline.requirements(), self._build_limits)
 
         def change(session: Session, run: Run) -> None:
             if run.status != RunStatus.CREATED:
@@ -130,17 +145,27 @@ class Executor:
             records = jobs.current(session, run.id)
             attempt = records.attempt
             jobs.reserve(session, run, attempt, self._cost(allowed.timeout_s))
-            command = (*PLACEHOLDER_STEP, *arguments)
+            command = (*step, *arguments)
             staged = None if package is None else self._stage(run, package)
             job = Job(
                 attempt.submission_id,
-                IMAGE,
+                image,
                 command,
                 data,
                 self._output(run),
                 allowed,
                 package=staged,
             )
+            if training is not None:
+                session.add(
+                    Training(
+                        attempt_id=attempt.id,
+                        preset=training.preset,
+                        time_limit_s=training.time_limit_s,
+                        dropped_columns=[c.model_dump() for c in training.drop_columns],
+                        reason=training.reason,
+                    )
+                )
             attempt.backend_id = self._worker.submit(job)
             attempt.state = AttemptState.RUNNING
             jobs.set_outcome(records, Outcome.RUNNING)
@@ -278,10 +303,16 @@ class Executor:
             run.package = package
 
     def _charge(self, session: Session, run: Run, attempt: Attempt, job: JobStatus) -> None:
-        """Bring the compute charged for the attempt up to what it has cost so far."""
+        """Bring the compute charged for the attempt up to what it has cost so far. Once its job
+        has ended, also record how long a training took.
+        """
         cost = self._cost(job.runtime_s)
         charge_compute(session, run, cost)
         attempt.cost_usd = max(attempt.cost_usd, cost)
+        if job.state is not JobState.RUNNING:
+            training = session.get(Training, attempt.id)
+            if training is not None:
+                training.train_s = job.runtime_s or None  # None if the job disappeared
 
     def _cost(self, seconds: float) -> Decimal:
         hours = Decimal(seconds) / 3600
@@ -321,7 +352,7 @@ class Executor:
         path.write_text(output, encoding="utf-8", newline="\n")
 
     def _stage(self, run: Run, files: dict[str, str]) -> Path:
-        """Write a hand-built package's files where its job can mount them."""
+        """Write a hand-built package's or a training's files where the job can mount them."""
         folder = self._runs_dir / str(run.id) / "inputs" / f"attempt-{run.attempt}" / "package"
         if folder.exists():
             shutil.rmtree(folder)  # Left by a submit that was interrupted.

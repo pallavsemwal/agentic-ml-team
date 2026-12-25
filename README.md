@@ -1,7 +1,7 @@
 # Agentic ML Team
 
 A supervised team of agents that proposes, runs and evaluates ML experiments.
-Early days: the agents are minimal, and the baseline is a constant prediction.
+Early days: the agents are minimal, and the baseline is one AutoGluon model.
 
 New here? Start with the [developer guide](docs/guide/README.md).
 
@@ -84,11 +84,17 @@ fold manifest's hash with the rules and reports the folds' sizes. Rows that shar
 Then the supervisor graph runs its steps in a fixed order:
 
 1. **detect**: the data detective reports on the columns.
-2. **baseline**: the baseline builder chooses a constant prediction: the most frequent target
-   value, or the mean or median.
-3. **run**: a Docker container, with no network and the training rows read-only, turns that
-   choice into a model package.
+2. **baseline**: the baseline builder chooses AutoGluon's settings: a preset, a time limit and
+   columns to drop, with reasons.
+3. **run**: a Docker container, with no network and the training rows read-only, trains AutoGluon
+   with them and leaves a model package.
 4. **evaluate**: the evaluator scores the package on the validation split.
+
+The agent picks from what `MLTEAM_BASELINE_PRESETS` and `MLTEAM_BASELINE_TIME_LIMIT_S` allow: by
+default a fast preset for at most two minutes. For a better, slower model, allow bigger presets
+and more time; that starts a new run. `mlteam status` shows what was chosen, why, and how long
+training took. The first run also installs AutoGluon (about 800 MB), which takes a few minutes.
+With `MLTEAM_BASELINE=constant` the baseline is one constant prediction instead: the score to beat.
 
 Postgres records the run as an experiment, its hypothesis, with one logical job: one fit on the
 holdout split with the run's seed. Each try at that job is an attempt under it, with its own
@@ -132,6 +138,9 @@ Git; never commit credentials.
 | `MLTEAM_HAND_BUILT_MAX_BYTES` | Most bytes in a hand-built package. Default: 10000000 |
 | `MLTEAM_EVALUATION_DIR` | Split manifests, training rows and sealed test sets, including labels. Keep it private. Default: `evaluation/` in the current folder |
 | `MLTEAM_N_FOLDS`, `MLTEAM_N_SEEDS`, `MLTEAM_GROUP_COLUMN` | Cross-validation, fixed when data is frozen. Defaults: 5 folds, 5 seeds, no group column (plain k-fold) |
+| `MLTEAM_BASELINE` | `autogluon` (default) or `constant` |
+| `MLTEAM_BASELINE_PRESETS` | The AutoGluon presets the agent may choose, separated by commas: `medium_quality` (default), `good_quality`, `high_quality`, `best_quality` |
+| `MLTEAM_BASELINE_TIME_LIMIT_S` | The longest AutoGluon may train, in seconds. Default: 120 |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |

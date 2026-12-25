@@ -46,7 +46,7 @@ class FakeOpenAi:
 
     def answer(self, body: dict[str, Any], key: str) -> tuple[int, dict[str, Any]]:
         properties = body["text"]["format"]["schema"]["properties"]
-        node = "baseline" if "strategy" in properties else "detect"
+        node = "detect" if "findings" in properties else "baseline"
         with self._lock:
             self.requests.append((node, body))
             self.keys.append(key)

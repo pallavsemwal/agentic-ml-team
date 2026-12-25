@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session
 
 from agentic_ml_team import __version__
 from agentic_ml_team.approvals import Verdict, decide, describe, waiting_request
-from agentic_ml_team.config import Settings, load_settings
+from agentic_ml_team.baseline import OVERHEAD_S, Options
+from agentic_ml_team.config import ConfigError, Settings, load_settings
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.jobs import current
@@ -25,13 +26,14 @@ from agentic_ml_team.local import WARNING, LocalPackages, LocalWorker
 from agentic_ml_team.packages import (
     build_package,
     hand_built_hypothesis,
+    prepare_environment,
     read_hand_built,
     resolve_package,
 )
 from agentic_ml_team.run_key import BASELINE_HYPOTHESIS, Rung, RunKey, dataset_name, hash_data
 from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_run
 from agentic_ml_team.spend import Caps
-from agentic_ml_team.store import ACTIVE, Run, RunStatus, Score, connect, find_run
+from agentic_ml_team.store import ACTIVE, Run, RunStatus, Score, Training, connect, find_run
 from agentic_ml_team.tracking import MlflowTracker
 from agentic_ml_team.worker import DockerWorker, Limits, Worker
 from agentic_ml_team.workspace import branch_name
@@ -157,9 +159,11 @@ def run(
         hand_built = (
             None if package is None else read_hand_built(package, settings.hand_built_max_bytes)
         )
-        hypothesis = (
-            BASELINE_HYPOTHESIS if hand_built is None else hand_built_hypothesis(hand_built)
-        )
+        options = _baseline_options(settings)
+        if hand_built is not None:
+            hypothesis = hand_built_hypothesis(hand_built)
+        else:
+            hypothesis = BASELINE_HYPOTHESIS if options is None else options.hypothesis()
         key = RunKey(dataset_name(data), hash_data(data), hypothesis, seed, Rung.FULL)
         request = RunRequest(key, data, brief, tuple(refs or ()), budget)
         start = retry_failed_run if retry else start_run
@@ -198,6 +202,7 @@ def run(
                 )
                 raise typer.Exit(130) from None
         _report(record)
+        _report_training(engine, record)
         _report_score(engine, record)
     if record.status != RunStatus.SUCCEEDED:
         raise typer.Exit(1)
@@ -271,6 +276,7 @@ def status(run: RunName) -> None:
         record = executor.refresh(record.id)
         request = waiting_request(_engine(), record.id)
         _report(record)
+        _report_training(_engine(), record)
         _report_score(_engine(), record)
     if request is not None:
         typer.echo(f"Waiting for your approval to {describe(request)}")
@@ -413,6 +419,19 @@ def _llm_access(settings: Settings) -> "llm.LlmAccess":
     return llm.LlmAccess(settings.anthropic_api_key, settings.openai_api_key, settings.model_prices)
 
 
+def _baseline_options(settings: Settings) -> Options | None:
+    """What the baseline builder may choose for AutoGluon, or None for a constant baseline."""
+    if settings.baseline == "constant":
+        return None
+    if settings.baseline_time_limit_s + OVERHEAD_S > settings.worker_timeout_s:
+        raise ConfigError(
+            f"MLTEAM_WORKER_TIMEOUT_S ({settings.worker_timeout_s}) must be at least {OVERHEAD_S} "
+            f"more than MLTEAM_BASELINE_TIME_LIMIT_S ({settings.baseline_time_limit_s}), "
+            "or the job may be stopped before it saves its model"
+        )
+    return Options(settings.baseline_presets, settings.baseline_time_limit_s)
+
+
 def _team(
     settings: Settings,
     engine: Engine,
@@ -437,6 +456,7 @@ def _team(
         data=data,
         refs=refs,
         hand_built=hand_built,
+        options=_baseline_options(settings),
     )
 
 
@@ -447,14 +467,16 @@ class _Backend:
     worker: Worker
     build: Callable[[Path, str, Limits], str]
     resolve: Callable[[str], str]
+    prepare: Callable[[str, Limits], str]
 
 
 def _backend(settings: Settings) -> _Backend:
     if settings.worker_backend == "docker":
-        return _Backend(DockerWorker(), build_package, resolve_package)
+        return _Backend(DockerWorker(), build_package, resolve_package, prepare_environment)
     root = settings.runs_dir.resolve() / ".local"
     packages = LocalPackages(root)
-    return _Backend(LocalWorker(root, packages), packages.build, packages.resolve)
+    worker = LocalWorker(root, packages)
+    return _Backend(worker, packages.build, packages.resolve, packages.prepare)
 
 
 def _announce(settings: Settings) -> None:
@@ -474,6 +496,19 @@ def _evaluator(settings: Settings) -> "Evaluator":
 
 def _say_waiting() -> None:
     typer.echo("Waiting for another mlteam command that is running this run...")
+
+
+def _report_training(engine: Engine, record: Run) -> None:
+    """Say what AutoGluon trained with, and why, if the run's latest attempt got that far."""
+    with Session(engine) as session:
+        training = session.get(Training, current(session, record.id).attempt.id)
+    if training is None:
+        return
+    took = "" if training.train_s is None else f", trained in {training.train_s:.0f} s"
+    typer.echo(f"Baseline: AutoGluon {training.preset}, limit {training.time_limit_s} s{took}")
+    typer.echo(f"  Why: {training.reason}")
+    for column in training.dropped_columns:
+        typer.echo(f"  Dropped {column['name']}: {column['reason']}")
 
 
 def _report_score(engine: Engine, record: Run) -> None:
@@ -512,6 +547,7 @@ def _executor(settings: Settings, engine: Engine) -> Executor:
         _limits(settings),
         warn=lambda message: typer.echo(f"Warning: {message}", err=True),
         build=backend.build,
+        prepare=backend.prepare,
     )
 
 

@@ -1,0 +1,78 @@
+"""Trains the baseline. Runs as the run's job, in an environment with AutoGluon (requirements.txt).
+
+mlteam's own code, not an agent's: the agent only picked what is in ``settings.json``. The job
+gets this folder and the frozen training rows, and leaves a model package in its output.
+"""
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pandas as pd
+from autogluon.tabular import TabularPredictor
+
+# AutoGluon's names for the frozen metrics.
+METRICS = {
+    "accuracy": "accuracy",
+    "f1_macro": "f1_macro",
+    "roc_auc": "roc_auc",
+    "mae": "mean_absolute_error",
+    "rmse": "root_mean_squared_error",
+}
+
+
+def problem_type(metric: str, target: "pd.Series") -> str:
+    if metric in ("mae", "rmse"):
+        return "regression"
+    return "binary" if target.nunique() == 2 else "multiclass"
+
+
+def main() -> None:
+    here = Path(__file__).parent
+    output = Path(os.environ.get("MLTEAM_JOB_OUTPUT", "/output"))
+    [data] = Path(os.environ.get("MLTEAM_JOB_DATA", "/data")).iterdir()
+    settings = json.loads((here / "settings.json").read_text(encoding="utf-8"))
+    target, metric = settings["target"], settings["metric"]
+
+    table = pd.read_parquet(data)
+    table = table.drop(columns=settings["drop_columns"]).dropna(subset=[target])
+    print(f"Training on {len(table)} rows with {settings}")
+    work = output / "work"
+    predictor = TabularPredictor(
+        label=target,
+        eval_metric=METRICS[metric],
+        problem_type=problem_type(metric, table[target]),
+        path=str(work),
+    )
+    predictor.fit(
+        table,
+        presets=settings["preset"],
+        time_limit=settings["time_limit_s"],
+        num_cpus=settings["cpus"],
+        num_gpus=0,
+        memory_limit=settings["memory_gb"],
+    )
+
+    package = output / "package"
+    package.mkdir()
+    # Only what predicting needs, without the training rows that AutoGluon keeps next to it.
+    predictor.clone_for_deployment(str(package / "model"))
+    for name in ("predict.py", "requirements.txt"):
+        shutil.copyfile(here / name, package / name)
+    (package / "metric.txt").write_text(metric, encoding="utf-8")
+
+    # On rows AutoGluon held back from the training rows. The run's score is the evaluator's.
+    leaderboard = predictor.leaderboard()
+    artifacts = output / "artifacts"
+    artifacts.mkdir()
+    leaderboard.to_csv(artifacts / "leaderboard.csv", index=False)
+    report = {"models_trained": len(leaderboard), "best_model": predictor.model_best}
+    print(json.dumps(report))
+    (output / "metrics.json").write_text(json.dumps({"models_trained": len(leaderboard)}))
+    shutil.rmtree(work, ignore_errors=True)
+
+
+# AutoGluon may start processes, which import this file again on Windows.
+if __name__ == "__main__":
+    main()

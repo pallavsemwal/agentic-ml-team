@@ -31,6 +31,7 @@ WARNING = (
     "network block, and memory and CPU limits are not enforced. Use it for development only"
 )
 _ID = "local:"
+_ENVIRONMENT = "local-env:"
 _READY = "ready"  # Marks an environment whose requirements are all installed.
 
 # All that a job gets of mlteam's environment, so that no key or password is handed to it.
@@ -70,6 +71,21 @@ class LocalPackages:
                 path.write_bytes(content)
             partial.rename(kept)
         return _ID + digest
+
+    def prepare(self, requirements: str, limits: Limits) -> str:
+        """Install the requirements, and return what a job names as its image to run with them."""
+        content = requirements.encode("utf-8")
+        self._install(content, limits)
+        return _ENVIRONMENT + self._environment(content).name
+
+    def python(self, image: str) -> str:
+        """The Python that runs a job's code: mlteam's own, unless ``prepare`` made the image."""
+        if not image.startswith(_ENVIRONMENT):
+            return sys.executable
+        environment = self._environments / image.removeprefix(_ENVIRONMENT)
+        if not (environment / _READY).exists():
+            raise PackageError(f"there is no environment {image} on this machine")
+        return str(_python(environment))
 
     def resolve(self, reference: str) -> str:
         """Return the ID, after checking that the package is here and unchanged."""
@@ -221,7 +237,7 @@ class LocalWorker:
         cwd = folder / "tmp"
         program: tuple[str, ...] = (name,)
         if name == "python":
-            program = (sys.executable,)
+            program = (self._packages.python(job.image),)
         elif name == "predict":
             cwd, program = self._packages.command(job.image)
         environment = _environment(folder / "tmp")

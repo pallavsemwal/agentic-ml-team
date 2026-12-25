@@ -2,13 +2,14 @@
 
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, ValidationError, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict, SettingsError
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict, SettingsError
 
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.models import Price, parse_model
+from agentic_ml_team.spec import Preset
 
 
 class ConfigError(MlteamError):
@@ -52,6 +53,15 @@ class Settings(BaseSettings):
     # the run's job in a mounted folder, not on its command line.
     hand_built_max_bytes: int = Field(default=10_000_000, ge=1)
 
+    # The agents' baseline: a model trained by AutoGluon, or one constant prediction, which needs
+    # no training and is the score to beat. The baseline builder picks a preset from these (in
+    # .env, separated by commas) and a time limit up to this one. Other values make a new run.
+    baseline: Literal["autogluon", "constant"] = "autogluon"
+    baseline_presets: Annotated[tuple[Preset, ...], NoDecode] = Field(
+        default=("medium_quality",), min_length=1
+    )
+    baseline_time_limit_s: int = Field(default=120, ge=1)
+
     # Spend caps, from ADR 0007. A run's budget can lower the run cap but not raise it.
     run_cap_usd: Decimal = Field(default=Decimal(10), gt=0)
     month_cap_usd: Decimal = Field(default=Decimal(150), gt=0)
@@ -67,6 +77,13 @@ class Settings(BaseSettings):
     baseline_model: str = "claude-sonnet-5-5"
     # Prices by model name, as JSON. They add to the built-in ones, or replace them.
     model_prices: dict[str, Price] = {}
+
+    @field_validator("baseline_presets", mode="before")
+    @classmethod
+    def _split_presets(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(name.strip() for name in value.split(",") if name.strip())
+        return value
 
     @field_validator("model_prices")
     @classmethod
