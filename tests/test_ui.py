@@ -54,21 +54,25 @@ def step(name: str, *, ended: bool = True, error: str | None = None, minute: int
 @pytest.mark.parametrize(
     ("steps", "driven", "statuses"),
     [
-        ([], True, ["waiting"] * 4),
-        ([], False, ["not run"] * 4),
-        ([step("detect", ended=False)], True, ["running", "waiting", "waiting", "waiting"]),
-        ([step("detect", ended=False)], False, ["interrupted", "not run", "not run", "not run"]),
+        ([], True, ["waiting"] * 5),
+        ([], False, ["not run"] * 5),
+        ([step("detect", ended=False)], True, ["running"] + ["waiting"] * 4),
+        ([step("detect", ended=False)], False, ["interrupted"] + ["not run"] * 4),
         (
             [step("detect"), step("baseline", error="e")],
             False,
-            ["done", "failed"] + ["not run"] * 2,
+            ["done", "failed"] + ["not run"] * 3,
         ),
-        ([step("run"), step("evaluate")], False, ["skipped", "skipped", "done", "done"]),
+        (
+            [step("run"), step("evaluate")],
+            False,
+            ["skipped", "skipped", "done", "done", "not run"],
+        ),
     ],
 )
 def test_step_statuses(steps: list[Step], driven: bool, statuses: list[str]) -> None:
     rows = queries.step_rows(steps, driven=driven)
-    assert [row.name for row in rows] == ["detect", "baseline", "run", "evaluate"]
+    assert [row.name for row in rows] == ["detect", "baseline", "run", "evaluate", "cross_validate"]
     assert [row.status for row in rows] == statuses
 
 
@@ -262,7 +266,7 @@ def test_page_follows_a_run_and_explains_its_failure(
     assert row.driven and row.dataset.startswith("titanic@")
     assert live is not None
     [attempt] = live.attempts
-    assert [s.status for s in attempt.steps] == ["running", "waiting", "waiting", "waiting"]
+    assert [s.status for s in attempt.steps] == ["running"] + ["waiting"] * 4
     assert "data detective, try 1: refused" in text_then
     assert "data detective, try 2: waiting for the reply" in text_then
     assert "Your previous reply was not accepted" in text_then
@@ -272,7 +276,7 @@ def test_page_follows_a_run_and_explains_its_failure(
     ended = queries.load_run(db, run_id)
     assert ended is not None and not ended.row.driven
     [attempt] = ended.attempts
-    assert [s.status for s in attempt.steps] == ["done", "done", "failed", "not run"]
+    assert [s.status for s in attempt.steps] == ["done", "done", "failed", "not run", "not run"]
     assert all(s.started and s.ended and s.started <= s.ended for s in attempt.steps[:3])
     assert queries.total_cost(attempt.calls) == ended.row.run.cost_usd > 0
     text_now = shown(open_page(run_id))

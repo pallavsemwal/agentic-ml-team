@@ -41,6 +41,7 @@ from agentic_ml_team.workspace import branch_name
 
 if TYPE_CHECKING:
     from agentic_ml_team import graph, llm
+    from agentic_ml_team.cross_validation import Report
     from agentic_ml_team.evaluator import Evaluator
 
 app = typer.Typer(
@@ -167,6 +168,7 @@ def run(
     with _explain_errors():
         # Imported late because LangGraph and the numeric libraries are slow to load.
         from agentic_ml_team import graph
+        from agentic_ml_team.cross_validation import report
 
         settings = load_settings()
         _models(settings).check(_llm_access(settings), keys=package is None)
@@ -210,14 +212,23 @@ def run(
             try:
                 record = graph.drive(team, url, waiting=_say_waiting)
             except KeyboardInterrupt:
-                typer.echo(
-                    "Stopped waiting. To continue, repeat this command. "
-                    f"To stop the run: mlteam cancel {record.id}"
-                )
+                with Session(engine) as session:
+                    folds = report(session, record.id)
+                if folds is None:
+                    typer.echo(
+                        "Stopped waiting. To continue, repeat this command. "
+                        f"To stop the run: mlteam cancel {record.id}"
+                    )
+                else:
+                    typer.echo(
+                        f"Stopped, with {folds.done} of {folds.total} fits done. "
+                        "To continue, repeat this command"
+                    )
                 raise typer.Exit(130) from None
         _report(record)
         _report_training(engine, record)
         _report_score(engine, record)
+        _report_folds(engine, record)
     if record.status != RunStatus.SUCCEEDED:
         raise typer.Exit(1)
 
@@ -292,11 +303,100 @@ def status(run: RunName) -> None:
         _report(record)
         _report_training(_engine(), record)
         _report_score(_engine(), record)
+        _report_folds(_engine(), record)
     if request is not None:
         typer.echo(f"Waiting for your approval to {describe(request)}")
         typer.echo(f"  Requested:  {request.requested_at:%Y-%m-%d %H:%M %Z}")
         typer.echo(f"  To approve: mlteam approve {record.run_key}")
         typer.echo(f"  To reject:  mlteam reject {record.run_key}")
+
+
+@app.command()
+def noise(run: RunName) -> None:
+    """Compare log loss and Brier score, with their noise, for a cross-validated baseline."""
+    with _explain_errors():
+        # Imported late because the numeric libraries are slow to load.
+        from agentic_ml_team.cross_validation import report
+
+        engine = _engine()
+        with Session(engine) as session:
+            record = find_run(session, run)
+            found = None if record is None else report(session, record.id)
+        if record is None:
+            raise RunError(f"there is no run with run key or run ID {run}")
+        if found is None:
+            raise RunError("this run was not cross-validated")
+        if not found.noise:
+            raise RunError(
+                f"cross-validation is not finished: {found.done} of {found.total} fits are done. "
+                "To continue, repeat the mlteam run command"
+            )
+    rank = "" if found.champion is None else f" (champion {found.champion})"
+    first = found.noise["log_loss"]
+    typer.echo(f"Baseline of {record.run_key}{rank}")
+    typer.echo(
+        f"{first.rows} development rows, {found.n_folds} folds x {found.n_seeds} seeds = "
+        f"{found.total} fits. The sealed test set was not used"
+    )
+    typer.echo(f"Seeds used: {found.n_seeds} of the {found.frozen_seeds} frozen with the data")
+    for line in _noise_table(found):
+        typer.echo(line)
+    typer.echo("")
+    typer.echo("Row noise:   standard deviation over rows, each row averaged over the seeds")
+    typer.echo("Seed noise:  standard deviation over seeds, each seed averaged over the rows")
+    typer.echo("Standard error: sqrt(row noise^2 / rows + seed noise^2 / seeds)")
+    typer.echo("Reseed gain: the mean gain that new seeds alone would give the same model (1 SD).")
+    typer.echo("  A min_gain below about twice this cannot tell a change from luck with seeds.")
+    if found.n_seeds == 2:
+        typer.echo(
+            "With only 2 seeds, seed noise and reseed gain are rough guesses: one time in five"
+        )
+        typer.echo("  they come out below a quarter of their real size. MLTEAM_CV_SEEDS sets more.")
+    typer.echo("These are the noise of the losses. A paired gain cancels most of the row noise, so")
+    typer.echo("its standard error is smaller, and is measured for each proposal.")
+    experiment = found.experiment
+    typer.echo("Lineage:")
+    for name, value in (
+        ("parent", experiment.parent_id or "none (a baseline)"),
+        ("data", experiment.data_hash),
+        ("folds", experiment.folds_hash),
+        ("test split", experiment.test_hash),
+        ("config", experiment.config_hash),
+        ("code", experiment.code_commit),
+        ("package", experiment.package),
+    ):
+        typer.echo(f"  {name:<11}{value or 'unknown'}")
+
+
+def _noise_table(found: "Report") -> list[str]:
+    """The metrics side by side."""
+    columns = {"log loss": "log_loss", "Brier": "brier", "accuracy": "accuracy"}
+    noise = [found.noise[metric] for metric in columns.values()]
+
+    def number(value: float | None) -> str:
+        return "needs 2 seeds" if value is None else f"{value:.5f}"
+
+    def share(part: float | None, of: float) -> str:
+        return "-" if part is None or of == 0 else f"{part / of:.2%}"
+
+    means = [
+        1 - n.mean if m == "accuracy" else n.mean
+        for m, n in zip(columns.values(), noise, strict=True)
+    ]
+    rows = [
+        ("", list(columns)),
+        ("Mean", [number(mean) for mean in means]),
+        ("Row noise", [number(n.s_row) for n in noise]),
+        ("Seed noise", [number(n.s_seed) for n in noise]),
+        ("Standard error", [number(n.se) for n in noise]),
+        ("  as % of mean", [share(n.se, m) for n, m in zip(noise, means, strict=True)]),
+        ("Reseed gain", [number(n.reseed_gain) for n in noise]),
+        ("  as % of mean", [share(n.reseed_gain, m) for n, m in zip(noise, means, strict=True)]),
+    ]
+    for seed in range(found.n_seeds):
+        values = [(m, found.seed_means[m][seed]) for m in columns.values()]
+        rows.append((f"Seed {seed}", [number(1 - v if m == "accuracy" else v) for m, v in values]))
+    return [f"{label:<16}" + "".join(f"{cell:>15}" for cell in cells) for label, cells in rows]
 
 
 @app.command()
@@ -496,6 +596,8 @@ def _team(
         refs=refs,
         hand_built=hand_built,
         options=_baseline_options(settings),
+        cv_seeds=settings.cv_seeds,
+        say=typer.echo,
     )
 
 
@@ -563,6 +665,33 @@ def _report_score(engine: Engine, record: Run) -> None:
         typer.echo("Validation: none, as the run produced no model package")
     else:
         typer.echo("Validation: not scored yet. To continue, repeat the mlteam run command")
+
+
+def _report_folds(engine: Engine, record: Run) -> None:
+    """Say how cross-validation stands, if the run got that far."""
+    # Imported late because the numeric libraries are slow to load.
+    from agentic_ml_team.cross_validation import report
+
+    with Session(engine) as session:
+        found = report(session, record.id)
+    if found is None:
+        return
+    done = f"{found.done} of {found.total} fits done"
+    if not found.noise:
+        failed = f", {found.failed} failed" if found.failed else ""
+        typer.echo(f"Cross-validation: {done}{failed}. To continue, repeat the mlteam run command")
+        return
+    loss, error = found.noise["log_loss"], found.noise["accuracy"]
+    shape = f"{found.n_folds} folds x {found.n_seeds} seeds"
+    typer.echo(f"Cross-validation: log loss {_with_se(loss.mean, loss.se)}, {done} ({shape})")
+    typer.echo(f"  Accuracy: {_with_se(1 - error.mean, error.se)}")
+    if found.champion is not None:
+        typer.echo(f"  Champion {found.champion} of this run")
+    typer.echo(f"  Noise, next to Brier's: mlteam noise {record.run_key}")
+
+
+def _with_se(mean: float, se: float | None) -> str:
+    return f"{mean:.4f}" if se is None else f"{mean:.4f} (standard error {se:.4f})"
 
 
 def _caps(settings: Settings) -> Caps:

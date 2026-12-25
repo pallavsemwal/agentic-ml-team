@@ -1,9 +1,10 @@
 """Graph: the supervisor graph that runs a run's steps in a fixed order, checkpointed to Postgres.
 
-detect -> baseline -> run -> evaluate. A run with a hand-built package (``mlteam run
---package``) needs no agents, so it starts at run. Each step's result is checkpointed before the
-next starts, so a run that stops, for whatever reason, resumes after its last finished step. The
-run's job is submitted once: the executor knows whether it already was.
+detect -> baseline -> run -> evaluate -> cross_validate. The last step is only for a trained
+baseline that predicts classes; it records the run's champion 1. A run with a hand-built package
+(``mlteam run --package``) needs no agents, so it starts at run. Each step's result is checkpointed
+before the next starts, so a run that stops, for whatever reason, resumes after its last finished
+step. The run's job is submitted once: the executor knows whether it already was.
 
 Only one command drives a run at a time; others wait, and take over if it stops.
 """
@@ -27,10 +28,10 @@ from psycopg.rows import dict_row
 from sqlalchemy import Engine, make_url, text
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import agents, baseline, records
+from agentic_ml_team import agents, baseline, cross_validation, jobs, records
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
-from agentic_ml_team.execution import Executor
+from agentic_ml_team.execution import Executor, FitError
 from agentic_ml_team.frozen import require_rules, training_rows
 from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
 from agentic_ml_team.packages import PackageError
@@ -45,7 +46,7 @@ from agentic_ml_team.spec import (
     Source,
     TrainingSettings,
 )
-from agentic_ml_team.spend import Caps, cap_reached
+from agentic_ml_team.spend import CapError, Caps, cap_reached
 from agentic_ml_team.store import ACTIVE, STEPS, Outcome, Run, RunStatus
 from agentic_ml_team.worker import Limits
 
@@ -92,6 +93,10 @@ class Team:
     hand_built: dict[str, str] | None = None
     # What the baseline builder may choose for AutoGluon. None: it chooses a constant instead.
     options: baseline.Options | None = None
+    # How many of the frozen seeds cross-validation uses.
+    cv_seeds: int = 2
+    # Tells the user how a long step is getting on.
+    say: Callable[[str], None] = lambda message: None
 
 
 def needs_driving(engine: Engine, database_url: str, run: Run) -> bool:
@@ -130,13 +135,20 @@ def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Run:
 
 def _build(team: Team | None, saver: PostgresSaver) -> Any:
     builder: StateGraph[State] = StateGraph(State)
-    steps = {"detect": _detect, "baseline": _baseline, "run": _run, "evaluate": _evaluate}
+    steps = {
+        "detect": _detect,
+        "baseline": _baseline,
+        "run": _run,
+        "evaluate": _evaluate,
+        "cross_validate": _cross_validate,
+    }
     for name in STEPS:
         builder.add_node(name, _recorded(team, name, steps[name]))
     builder.add_conditional_edges(START, _first_step, ["detect", "run"])
-    for previous, name in pairwise(STEPS):
+    for previous, name in pairwise(STEPS[:-1]):
         builder.add_edge(previous, name)
-    builder.add_edge(STEPS[-1], END)
+    builder.add_conditional_edges("evaluate", _after_scoring, ["cross_validate", END])
+    builder.add_edge("cross_validate", END)
     return builder.compile(checkpointer=saver)
 
 
@@ -155,6 +167,13 @@ def _first_step(state: State) -> str:
     """A hand-built package skips the agents: there is nothing for them to choose."""
     spec = ModelSpec.model_validate(state["spec"])
     return "run" if spec.model.strategy == "hand_built" else "detect"
+
+
+def _after_scoring(state: State) -> str:
+    """Folds are for a model that trains, and that predicts classes."""
+    spec = ModelSpec.model_validate(state["spec"])
+    trains = spec.model.training is not None and cross_validation.suits(spec.evaluation.metric)
+    return "cross_validate" if trains and spec.evaluation.validation_score is not None else END
 
 
 def _need(team: Team | None) -> Team:
@@ -263,11 +282,14 @@ def _run(team: Team, state: State) -> State:
         )
     elif spec.model.training is not None:
         settings = spec.model.training
+        with Session(team.engine) as session:
+            seed = jobs.current(session, team.run_id).job.seed  # From mlteam run --seed.
         files = baseline.job_files(
             settings,
             target=spec.problem.target,
             metric=spec.evaluation.metric,
             limits=team.limits,
+            seed=seed,
         )
         team.executor.submit(team.run_id, training, team.limits, package=files, training=settings)
     else:
@@ -306,6 +328,37 @@ def _evaluate(team: Team, state: State) -> State:
     team.executor.try_publish(run)
     spec.evaluation.validation_score = outcome.score.value
     return {"spec": spec.model_dump()}
+
+
+def _cross_validate(team: Team, state: State) -> State:
+    spec = ModelSpec.model_validate(state["spec"])
+    run = team.executor.refresh(team.run_id)
+    if run.status != RunStatus.SUCCEEDED:
+        raise RunEnded(f"the run is {run.status}")
+    assert spec.model.training is not None
+    try:
+        cross_validation.cross_validate(
+            team.engine,
+            team.executor,
+            team.evaluator,
+            team.evaluation_dir,
+            run=run,
+            data=team.data,
+            training=spec.model.training,
+            limits=team.limits,
+            n_seeds=team.cv_seeds,
+            say=team.say,
+        )
+    except CapError as error:
+        team.executor.fail(team.run_id, str(error), Outcome.STOPPED)
+        raise RunEnded(str(error)) from error
+    except (FitError, EvaluationError) as error:
+        # Nothing is lost: only this fold is done again.
+        raise MlteamError(
+            f"cross-validation stopped: {error}\nFinished folds are kept. "
+            "To go on from this one, repeat the mlteam run command"
+        ) from error
+    return state
 
 
 def _check_active(team: Team) -> None:

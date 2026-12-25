@@ -9,6 +9,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from agentic_ml_team.spec import ModelSpec, Preset, TrainingSettings
 from agentic_ml_team.worker import Limits
@@ -61,10 +62,15 @@ def requirements() -> str:
 
 
 def job_files(
-    settings: TrainingSettings, *, target: str, metric: str, limits: Limits
+    settings: TrainingSettings,
+    *,
+    target: str,
+    metric: str,
+    limits: Limits,
+    seed: int | None = None,
 ) -> dict[str, str]:
-    """The files the training job works from."""
-    content = {
+    """The files the training job works from. Without a seed, AutoGluon's default applies."""
+    content: dict[str, Any] = {
         "target": target,
         "metric": metric,
         "preset": settings.preset,
@@ -73,6 +79,8 @@ def job_files(
         "cpus": max(1, int(limits.cpus)),
         "memory_gb": limits.memory_mb / 1024,
     }
+    if seed is not None:
+        content["seed"] = seed
     names = ("train.py", "predict.py")
     files = {name: (_FOLDER / name).read_text(encoding="utf-8") for name in names}
     return files | {"requirements.txt": requirements(), "settings.json": json.dumps(content)}

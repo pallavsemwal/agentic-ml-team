@@ -96,6 +96,22 @@ def test_tiny_package_is_scored(tmp_path: Path, package: Path, table: pa.Table) 
         evaluator.resolve(image)
 
 
+@pytest.mark.slow  # installs pyarrow from PyPI
+def test_data_with_only_a_target_is_scored(tmp_path: Path, package: Path) -> None:
+    """Every row reaches the package, though it has nothing but its ID."""
+    code = PREDICT.replace("['x', 'mlteam_row_id']", "['mlteam_row_id']")
+    code = code.replace("int(x > 0) for x in table.column('x')", "1 for _ in table.column(0)")
+    (package / "predict.py").write_text(code, encoding="utf-8")
+    built = LocalPackages(tmp_path / "l")
+    image = built.build(package, "unused")
+    evaluator = Evaluator(
+        LocalWorker(tmp_path / "l", built), tmp_path / "work", Limits(512, 1, 60), built.resolve
+    )
+    only_target = pa.table({"survived": [1, 1, 1, 0]})
+
+    assert evaluator.score(image, only_target, np.arange(4), "survived", "accuracy") == 0.75
+
+
 def test_run_is_recorded_without_docker_or_mlflow(
     db: Engine,
     runs_root: Path,

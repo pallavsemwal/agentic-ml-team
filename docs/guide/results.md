@@ -5,6 +5,7 @@
 ```sh
 uv run mlteam status <run>    # status, outcome, cost, settings and why, train time, score
 uv run mlteam logs <run>      # what the job's container printed
+uv run mlteam noise <run>     # log loss and Brier side by side, with their noise
 ```
 
 `<run>` is the run key or run ID that `mlteam run` prints. The logs are the container's, not the
@@ -18,7 +19,7 @@ MLflow, at http://127.0.0.1:5001.
 | Status, scores, costs, approvals | Postgres |
 | What the agents said | Postgres, schema `mlteam_graph` |
 | Job output and generated `predict.py` | `runs/<run ID>/outputs/attempt-<n>/` |
-| Job logs | `runs/<run ID>/logs/attempt-<n>.log` |
+| Job logs | `runs/<run ID>/logs/attempt-<n>.log`, and `cv-f<fold>-s<seed>-a<attempt>.log` for each fold (from 0) |
 | Splits, folds and the sealed test set | `evaluation/<data hash>/`. Has the labels: keep it private and never show it to an agent |
 
 ## What did the agents say?
@@ -78,11 +79,14 @@ writing.
 | Table | One row for each |
 | --- | --- |
 | `runs` | Run: key, brief, status, cost, package image |
-| `experiments` | Idea tested in a run, and its outcome. One per run today |
-| `logical_jobs` | Piece of work: experiment, fold and seed. One per run today |
+| `experiments` | Idea tested in a run, its outcome and its lineage. One per run today |
+| `logical_jobs` | Piece of work: experiment, split (`holdout` or `cv`), fold and seed |
 | `attempts` | Try at a logical job |
 | `trainings` | Attempt that trained AutoGluon: its settings, why, and how long it took (`train_s`) |
 | `results` | Package an attempt produced, and whether it counts |
+| `fold_predictions` | Scored fold and seed: its rows and their class probabilities |
+| `row_losses` | Metric of a scored fold and seed: the loss of each row |
+| `champions` | Champion of a run. Number 1 is its baseline |
 | `scores` | Validation or test score |
 | `costs` | Spend by attempt, month and kind (`llm` or `compute`) |
 | `reservations` | Money set aside for an attempt |

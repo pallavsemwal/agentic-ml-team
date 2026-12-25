@@ -13,6 +13,8 @@ mlteam run
       |
    evaluate       Docker: score the package on validation rows
       |
+   cross_validate Docker: train and score once per fold and seed; record champion 1
+      |
 mlteam final-test (optional, needs your approval, once per data version)
 ```
 
@@ -20,9 +22,9 @@ mlteam final-test (optional, needs your approval, once per data version)
 
 `freeze` splits the rows 60% train, 20% validation, 20% test, and also makes cross-validation
 folds. The files go in `evaluation/`; their hashes go in Postgres, so later changes are noticed.
-Folds are made and checked, but scoring does not use them yet.
+The last step of a run trains and scores on the folds.
 
-## The four steps
+## The five steps
 
 | Step | What happens | Code |
 | --- | --- | --- |
@@ -30,6 +32,7 @@ Folds are made and checked, but scoring does not use them yet.
 | **baseline** | The baseline builder picks a preset, a time limit and columns to drop, with reasons, from what the settings allow | `_baseline` in `graph.py`, limits in `baseline.py` |
 | **run** | A container with no network gets the training rows, read-only, trains AutoGluon and writes a package: `predict.py`, `requirements.txt` and the model. `mlteam` builds it into a Docker image | `autogluon_baseline/train.py`, `execution.py`, `packages.py` |
 | **evaluate** | The evaluator runs that image, with no network, on validation rows without the target. It compares the predictions with the labels and saves the score | `evaluator.py`, `scoring.py` |
+| **cross_validate** | For each fold and each of the first `MLTEAM_CV_SEEDS` frozen seeds (2 by default), trains on the other folds, then has the evaluator run the package with that model on the fold's rows. Saves probabilities and per-row losses | `cross_validation.py`, `noise.py` |
 
 The agents never see values from the data. With `--package`, the run skips detect and baseline.
 
@@ -48,6 +51,7 @@ step LangGraph saves it to Postgres; this is called a checkpoint.
 | An agent's reply does not fit its schema | It is asked again, up to 3 tries in all. Then the run fails |
 | Claude or OpenAI cannot be reached, or refuses the key | The command stops with an error. Fix it and repeat the command |
 | A spend cap is reached | The run stops |
+| A cross-validation fold fails | The command stops with an error. Repeat it: finished folds are kept |
 | The job or the scoring fails | The run is marked failed, with a reason. Fix the cause and add `--retry` |
 
 ## Names worth knowing

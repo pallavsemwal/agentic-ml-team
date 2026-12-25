@@ -46,6 +46,8 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `splits.py`, `frozen.py` | Make the splits and folds; check they have not changed |
 | `evaluator.py` | Runs a model package and reads its predictions |
 | `scoring.py` | Freezes the rules; records validation and test scores |
+| `cross_validation.py` | Fits and scores every fold and seed; lineage and champion 1 |
+| `noise.py` | Row noise, seed noise and standard error |
 | `metrics.py` | accuracy, f1_macro, roc_auc, mae, rmse |
 | `approvals.py` | Approval requests and answers |
 

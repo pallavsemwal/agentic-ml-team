@@ -6,6 +6,9 @@
 - The input holds the features and a ``mlteam_row_id`` column, never the target. The output
   must hold exactly ``mlteam_row_id`` and ``prediction``, with one row per input row in any
   order.
+- For cross-validation, ``predict`` also gets ``--artifacts <folder>``, read-only: what training on
+  one fold and seed left. It then uses that model and writes ``probability_<class>`` for each class
+  in place of ``prediction`` (contract v2, ADR 0004).
 - The evaluator sandbox has no network access. The local backend has no sandbox.
 - Every run is scored on validation; the sealed test set is scored once, after approval.
 """
@@ -13,6 +16,7 @@
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 from uuid import uuid4
 
 import numpy as np
@@ -28,6 +32,12 @@ from agentic_ml_team.worker import Job, JobState, Limits, Worker, run_job
 
 ROW_ID = "mlteam_row_id"
 PREDICTION = "prediction"
+PROBABILITY = "probability_"
+
+# How far from 1 a row's probabilities may add up, for models that work in 32-bit numbers.
+_SUM_TOLERANCE = 1e-4
+
+T = TypeVar("T")
 
 
 class EvaluationError(MlteamError):
@@ -56,11 +66,49 @@ class Evaluator:
         self, package: str, table: pa.Table, rows: np.ndarray, target: str, metric: str
     ) -> float:
         """Run the package on the given rows and score its predictions."""
+        shuffled, order = self._predict(package, table, rows, target, None, read_predictions)
+        predictions = shuffled.take(pa.array(order))
+        labels = table.column(target).take(pa.array(rows))
+        try:
+            return METRICS[metric].score(labels, predictions)
+        except MetricError as error:
+            raise EvaluationError(f"the predictions cannot be scored: {error}") from error
+
+    def probabilities(
+        self,
+        package: str,
+        artifacts: Path,
+        table: pa.Table,
+        rows: np.ndarray,
+        target: str,
+        classes: list[str],
+    ) -> np.ndarray:
+        """Run the package with one fold's artifacts on the given rows. Returns a row for each of
+        them, in their order, with the probability of each class.
+        """
+
+        def read(path: Path, count: int) -> np.ndarray:
+            return read_probabilities(path, count, classes)
+
+        shuffled, order = self._predict(package, table, rows, target, artifacts, read)
+        in_order: np.ndarray = shuffled[order]
+        return in_order
+
+    def _predict(
+        self,
+        package: str,
+        table: pa.Table,
+        rows: np.ndarray,
+        target: str,
+        artifacts: Path | None,
+        read: Callable[[Path, int], T],
+    ) -> tuple[T, np.ndarray]:
+        """The package's predictions for the rows, shuffled, and the order that undoes that."""
         # A new, unpredictable shuffle each time. If the order could be worked out, a package
         # could read labels from it when the data is sorted by target.
         shuffle = np.random.default_rng().permutation(len(rows))
-        held_out = table.take(pa.array(rows[shuffle]))
-        features = held_out.drop_columns([target])
+        # Take the rows first: a table without columns, when all there is is the target, has none.
+        features = table.take(pa.array(rows[shuffle])).drop_columns([target])
         features = features.append_column(ROW_ID, pa.array(range(features.num_rows), pa.int64()))
 
         self._work_dir.mkdir(parents=True, exist_ok=True)
@@ -69,21 +117,18 @@ class Evaluator:
         ) as folder:
             source, output = Path(folder) / "input.parquet", Path(folder) / "output"
             pq.write_table(features, source)
-            self._run(package, source, output)
-            predictions = read_predictions(output / "predictions.parquet", features.num_rows)
-        # Score in the data's order, so that the shuffle cannot change how the score is rounded.
-        unshuffle = pa.array(np.argsort(shuffle))
-        labels = held_out.column(target).take(unshuffle)
-        try:
-            return METRICS[metric].score(labels, predictions.take(unshuffle))
-        except MetricError as error:
-            raise EvaluationError(f"the predictions cannot be scored: {error}") from error
+            self._run(package, source, output, artifacts)
+            predictions = read(output / "predictions.parquet", features.num_rows)
+        # Scores use the data's order, so that the shuffle cannot change how they are rounded.
+        return predictions, np.argsort(shuffle)
 
-    def _run(self, package: str, source: Path, output: Path) -> None:
+    def _run(self, package: str, source: Path, output: Path, artifacts: Path | None) -> None:
         paths = {"--input": "/data/input.parquet", "--output": "/output/predictions.parquet"}
+        if artifacts is not None:
+            paths["--artifacts"] = "/package"
         command = ("predict", *(part for option in paths.items() for part in option))
         name = f"mlteam-evaluation-{uuid4()}"
-        job = Job(name, package, command, source, output, self._limits)
+        job = Job(name, package, command, source, output, self._limits, package=artifacts)
         status, logs = run_job(self._worker, job)
         if status.state is JobState.FAILED:
             details = logs.strip()[-2000:]
@@ -94,15 +139,39 @@ class Evaluator:
 
 def read_predictions(path: Path, rows: int) -> pa.ChunkedArray:
     """Read predictions in row ID order, refusing anything but one per input row."""
+    return _read(path, rows, [PREDICTION]).column(PREDICTION)
+
+
+def read_probabilities(path: Path, rows: int, classes: list[str]) -> np.ndarray:
+    """Read the probability of each class, a row for each row ID in order, refusing what is
+    missing, not finite, out of range or does not add up to 1.
+    """
+    names = [f"{PROBABILITY}{name}" for name in classes]
+    table = _read(path, rows, names)
+    for name in names:
+        column = table.column(name)
+        if not pa.types.is_floating(column.type) or column.null_count:
+            raise EvaluationError(f"{name} must hold a probability for every row")
+    values = np.column_stack([table.column(name).to_numpy() for name in names]).astype(np.float64)
+    if not np.isfinite(values).all():
+        raise EvaluationError("the probabilities contain values that are not finite numbers")
+    if (values < 0).any() or (values > 1).any():
+        raise EvaluationError("the probabilities must be from 0 to 1")
+    if (np.abs(values.sum(axis=1) - 1) > _SUM_TOLERANCE).any():
+        raise EvaluationError("each row's probabilities must add up to 1")
+    return values
+
+
+def _read(path: Path, rows: int, expected: list[str]) -> pa.Table:
+    """The table a package wrote, in row ID order."""
     if not is_plain_file(path):
         raise EvaluationError("the model package wrote no predictions file")
     try:
         with pq.ParquetFile(path) as file:
             columns = sorted(file.schema_arrow.names)
-            if columns != sorted([ROW_ID, PREDICTION]):
-                raise EvaluationError(
-                    f"predictions must have the columns {ROW_ID} and {PREDICTION}, not {columns}"
-                )
+            if columns != sorted([ROW_ID, *expected]):
+                wanted = f"{', '.join([ROW_ID, *expected[:-1]])} and {expected[-1]}"
+                raise EvaluationError(f"predictions must have the columns {wanted}, not {columns}")
             if file.metadata.num_rows != rows:
                 raise EvaluationError(f"expected {rows} predictions, got {file.metadata.num_rows}")
             table = file.read()
@@ -115,4 +184,4 @@ def read_predictions(path: Path, rows: int) -> pa.ChunkedArray:
     order = pc.sort_indices(ids)
     if ids.take(order).to_pylist() != list(range(rows)):
         raise EvaluationError("predictions do not match the input rows: row IDs differ or repeat")
-    return table.column(PREDICTION).take(order)
+    return table.take(order)

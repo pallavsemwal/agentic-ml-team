@@ -63,6 +63,37 @@ def _f1_macro(truth: np.ndarray, predicted: np.ndarray) -> float:
     return float(sk.f1_score(truth, predicted, average="macro", zero_division=0))
 
 
+# Keeps the log loss of a sure but wrong prediction finite (about 34.5), as scikit-learn did.
+_SMALLEST = 1e-15
+
+
+def _log_loss(probabilities: np.ndarray, truth: np.ndarray) -> np.ndarray:
+    given = probabilities[np.arange(len(truth)), truth]
+    losses: np.ndarray = -np.log(np.clip(given, _SMALLEST, 1))
+    return losses
+
+
+def _brier(probabilities: np.ndarray, truth: np.ndarray) -> np.ndarray:
+    """With two classes, the squared error of one of them, as is usual; with more, the sum."""
+    actual = np.eye(probabilities.shape[1])[truth]
+    total: np.ndarray = ((probabilities - actual) ** 2).sum(axis=1)
+    return total / 2 if probabilities.shape[1] == 2 else total
+
+
+def _wrong(probabilities: np.ndarray, truth: np.ndarray) -> np.ndarray:
+    wrong: np.ndarray = probabilities.argmax(axis=1) != truth
+    return wrong.astype(np.float64)
+
+
+# Losses for each row, where lower is better, from the probability of each class (a row each) and
+# the index of the true class. A score is the mean of these; for accuracy, whose loss is 1 for a
+# wrong prediction and 0 for a right one, it is 1 minus the mean.
+ROW_LOSSES: dict[str, Callable[[np.ndarray, np.ndarray], np.ndarray]] = {
+    "log_loss": _log_loss,
+    "brier": _brier,
+    "accuracy": _wrong,
+}
+
 METRICS = {
     "accuracy": Metric(Direction.HIGHER, sk.accuracy_score, numeric=False),
     "f1_macro": Metric(Direction.HIGHER, _f1_macro, numeric=False),

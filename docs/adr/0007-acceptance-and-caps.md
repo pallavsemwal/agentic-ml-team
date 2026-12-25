@@ -9,7 +9,7 @@ Every number is a config value with a phase 1 default, not a constant in code. A
 | Config value | Phase 1 default |
 |---|---|
 | `n_folds` | 5, grouped (passengers sharing a ticket or family stay in one fold) |
-| `n_seeds` | 5, paired between candidate and champion |
+| `n_seeds` | 5 frozen with the data; experiments use the first 2 (`MLTEAM_CV_SEEDS`, Pallav, Dec 25, 2026), paired between candidate and champion |
 | `primary_metric` | log loss; any per-row score is allowed (log loss and Brier will both be tested) |
 | `max_proposals` | 10 evaluated proposals per run, counting those dropped early; refused duplicates do not count |
 | `family_alpha` | 0.05, the false-accept budget for the whole run |
@@ -49,4 +49,4 @@ Approval is needed for full GPU runs, dropping a column, changing the split and 
 $10 per run and $150 per month during the prototype (config). Enforced outside the model; a breach kills the run. Unresolved reservations count against both caps until reconciled (ADR 0009).
 
 Why: the rule is frozen before the first experiment so no agent can move the goalposts. Two noise terms are needed because a lucky seed lifts every row at once, which a row-only test cannot see. The run-level budget keeps the chance of accepting noise at about 5% over 10 proposals.
-Trade-off: 25 fits per proposal (early dropping lowers this). Folds share training data, so true noise is somewhat larger than SE suggests. The lead picks proposals after seeing earlier results on the same rows, so Bonferroni is not a full guarantee; the sealed test set is the final check. A separate confirmation set, alpha spending and nested cross-validation were left out for phase 1 (planning doc 6.1b, section 7).
+Trade-off: 10 fits per proposal with 2 seeds, 25 with 5 (early dropping lowers this). `s_seed` from 2 seeds is a rough guess that is often far too small, which makes `t` too large, so set `min_gain` from a 5-seed measurement. Folds share training data, so true noise is somewhat larger than SE suggests. The lead picks proposals after seeing earlier results on the same rows, so Bonferroni is not a full guarantee; the sealed test set is the final check. A separate confirmation set, alpha spending and nested cross-validation were left out for phase 1 (planning doc 6.1b, section 7).
