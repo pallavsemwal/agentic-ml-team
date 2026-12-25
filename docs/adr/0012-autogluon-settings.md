@@ -23,4 +23,4 @@ After the holdout score, the same settings train once per frozen fold and seed.
 - Seeds are 0 to `n_seeds` - 1 for every experiment, so gains are paired.
 - A failed fold does not fail the run: repeating the command does that fold again.
 
-Trade-off: a model that is stopped by the time limit depends on how fast the machine was, which adds to the measured seed noise and to rerun differences.
+Trade-off: a model that is stopped by the time limit depends on how fast the machine was, which can add to the measured seed noise and to rerun differences. On Titanic, two fits with the same seed gave identical probabilities.
