@@ -544,8 +544,8 @@ class Executor:
             with session.no_autoflush:
                 records = jobs.current(session, run.id)
                 job_ref = _job_ref(records.attempt)
-            if records.experiment.status not in (before, Outcome.PENDING, Outcome.RUNNING):
-                _note_end(session, run, records.experiment, before)
+                if records.experiment.status not in (before, Outcome.PENDING, Outcome.RUNNING):
+                    _note_end(session, run, records.experiment, before)
         # The transaction is committed here. Until then, the job is the only record of its end.
         if was_active and run.status not in ACTIVE:
             self._worker.remove(job_ref)

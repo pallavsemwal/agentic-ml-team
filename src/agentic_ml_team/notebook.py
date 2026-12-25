@@ -156,8 +156,7 @@ def record(
         )
     )  # fmt: skip
     if session.scalar(same.limit(1)) is None:
-        session.add(entry)
-        session.flush()
+        session.add(entry)  # Written by the caller's commit, with what it describes.
 
 
 @dataclass(frozen=True)

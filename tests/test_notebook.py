@@ -12,8 +12,8 @@ from uuid import UUID, uuid4
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from sqlalchemy import Engine, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import Engine, event, text
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
@@ -23,7 +23,7 @@ from agentic_ml_team.cli import app
 from agentic_ml_team.evaluator import EvaluationError, Evaluator
 from agentic_ml_team.local import LocalPackages
 from agentic_ml_team.notebook import CompactEntry, EntryKind
-from agentic_ml_team.store import Outcome
+from agentic_ml_team.store import Outcome, Run
 from agentic_ml_team.ui import page
 from fake_claude import FakeClaude, Reply
 
@@ -176,6 +176,28 @@ def test_failed_job_reads_as_untested_and_a_retry_starts_afresh(
     assert "exited with code 3" not in shown
     # The first attempt's failure is still there to find.
     assert "exited with code 3" in found("--status", "implementation_failed")
+
+
+@pytest.mark.slow
+def test_entry_is_committed_together_with_the_end_it_describes(
+    db: Engine, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_when_recording_the_end(session: Session) -> None:
+        if any(isinstance(item, Run) and item.status == "succeeded" for item in session.dirty):
+            raise OperationalError("COMMIT", {}, Exception("connection lost"))
+
+    build(monkeypatch)
+    event.listen(Session, "before_commit", fail_when_recording_the_end)
+    try:
+        assert run(data).exit_code == 1
+    finally:
+        event.remove(Session, "before_commit", fail_when_recording_the_end)
+    [row] = query(db, "SELECT id, status FROM runs")
+    assert row["status"] == "running"
+    assert "finished" not in [entry[3] for entry in entries(db)]
+
+    assert "Status: succeeded" in mlteam("status", str(row["id"])).output
+    assert entries(db)[-1][:4] == (1, "result", "run", "finished")
 
 
 @pytest.mark.slow
