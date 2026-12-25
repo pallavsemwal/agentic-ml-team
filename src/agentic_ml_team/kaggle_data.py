@@ -13,7 +13,7 @@ import re
 import shutil
 import tempfile
 import zipfile
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -23,7 +23,7 @@ from pydantic import Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from agentic_ml_team.errors import MlteamError
-from agentic_ml_team.run_key import hash_data, hash_file
+from agentic_ml_team.run_key import hash_data, hash_file, record_file
 
 _COMPETITION = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _CHUNK = 1 << 20
@@ -61,9 +61,10 @@ class Fetched:
     version: str
     files: dict[str, str]
     previous: str | None  # The version that was there before, if any.
+    source: str = "Kaggle"
     restored: list[str] = field(default_factory=list)  # Managed files that were missing.
     replaced: list[str] = field(default_factory=list)  # Local changes overwritten, if allowed.
-    removed: list[str] = field(default_factory=list)  # Managed files the competition dropped.
+    removed: list[str] = field(default_factory=list)  # Managed files the source dropped.
     kept: list[str] = field(default_factory=list)  # Files added locally, left alone.
 
 
@@ -82,56 +83,73 @@ def load_kaggle_settings() -> KaggleSettings:
 
 
 def fetch(settings: KaggleSettings, competition: str, overwrite: bool = False) -> Fetched:
-    """Download a competition's files into ``<data_dir>/<competition>`` and record the version.
-
-    Only files an earlier fetch recorded are managed. Files added locally are left alone. A
-    managed file changed locally, or a local file in the way of a new one, stops the fetch
-    unless ``overwrite`` is set.
-    """
+    """Download a competition's files into ``<data_dir>/<competition>`` and record the version."""
     if not _COMPETITION.match(competition):
         raise KaggleError(
             f"{competition!r} is not a competition name; use the name in its Kaggle URL, "
             "such as titanic"
         )
     auth = _credentials(settings)
-    data_dir = settings.data_dir.resolve()
-    folder, record_path = data_dir / competition, data_dir / f"{competition}.mlteam.json"
+
+    def unpack(to: Path) -> None:
+        archive = to.with_name("download.zip")
+        _download(settings, competition, auth, archive)
+        _unzip(archive, to)
+
+    about = {"competition": competition}
+    return store_files(settings.data_dir, competition, "Kaggle", about, unpack, overwrite)
+
+
+def store_files(
+    data_dir: Path,
+    name: str,
+    source: str,
+    about: dict[str, str],
+    unpack: Callable[[Path], None],
+    overwrite: bool,
+) -> Fetched:
+    """Put the files ``unpack`` downloads in ``<data_dir>/<name>`` and record their version.
+
+    ``unpack`` creates the folder it is given. Only files an earlier fetch recorded are managed.
+    Files added locally are left alone. A managed file changed locally, or a local file in the
+    way of a new one, stops the fetch unless ``overwrite`` is set.
+    """
+    data_dir = data_dir.resolve()
+    folder, record_path = data_dir / name, record_file(data_dir / name)
     previous = _read_record(folder, record_path)
     managed = previous.files if previous else {}
     changed = sorted(
-        name
-        for name, digest in managed.items()
-        if (folder / name).is_file() and hash_file(folder / name) != digest
+        n
+        for n, digest in managed.items()
+        if (folder / n).is_file() and hash_file(folder / n) != digest
     )
     if changed and not overwrite:
-        raise KaggleError(_in_the_way("changed since the last fetch", changed))
+        raise KaggleError(_in_the_way("changed since the last fetch", changed, source))
 
     data_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=data_dir, prefix=f".{competition}-") as scratch:
-        archive = Path(scratch) / "download.zip"
-        _download(settings, competition, auth, archive)
+    with tempfile.TemporaryDirectory(dir=data_dir, prefix=f".{name}-") as scratch:
         unpacked = Path(scratch) / "files"
-        _unzip(archive, unpacked)
+        unpack(unpacked)
         files = {
             p.relative_to(unpacked).as_posix(): hash_file(p)
             for p in sorted(unpacked.rglob("*"))
             if p.is_file()
         }
         if not files:
-            raise KaggleError(f"Kaggle sent no files for {competition}")
+            raise KaggleError(f"{source} sent no files for {name}")
         clashes = sorted(n for n in files if n not in managed and (folder / n).exists())
         if clashes and not overwrite:
-            raise KaggleError(_in_the_way("not fetched by mlteam", clashes))
+            raise KaggleError(_in_the_way("not fetched by mlteam", clashes, source))
 
         restored = sorted(n for n in files if n in managed and not (folder / n).exists())
-        for name, digest in files.items():
-            target = folder / name
+        for n, digest in files.items():
+            target = folder / n
             if not (target.is_file() and hash_file(target) == digest):
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(unpacked / name, target)
+                shutil.copyfile(unpacked / n, target)
         removed = sorted(n for n in managed if n not in files and (folder / n).is_file())
-        for name in removed:
-            (folder / name).unlink()
+        for n in removed:
+            (folder / n).unlink()
         version = hash_data(unpacked)
 
     kept = sorted(
@@ -141,8 +159,8 @@ def fetch(settings: KaggleSettings, competition: str, overwrite: bool = False) -
     )
     record_path.write_text(
         json.dumps(
-            {
-                "competition": competition,
+            about
+            | {
                 "version": version,
                 "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
                 "files": files,
@@ -157,6 +175,7 @@ def fetch(settings: KaggleSettings, competition: str, overwrite: bool = False) -
         version,
         files,
         previous.version if previous else None,
+        source,
         restored=restored,
         replaced=sorted(set(changed + clashes)),
         removed=removed,
@@ -164,10 +183,10 @@ def fetch(settings: KaggleSettings, competition: str, overwrite: bool = False) -
     )
 
 
-def _in_the_way(why: str, names: list[str]) -> str:
+def _in_the_way(why: str, names: list[str], source: str) -> str:
     return (
         f"these local files are {why}: {', '.join(names)}. Nothing was changed. Move them "
-        "away, or run again with --overwrite to replace them with Kaggle's"
+        f"away, or run again with --overwrite to replace them with {source}'s"
     )
 
 

@@ -36,7 +36,7 @@ A few rules hold throughout:
   once its cost reaches its cap.
 - **The test set stays shut** until you approve `mlteam final-test`. It is scored once, ever.
 
-The run key names a run: `train@7d118fef/ag-0a1b2c3d4e5f/s42/full` is the dataset and its hash, the
+The run key names a run: `titanic@7d118fef/ag-0a1b2c3d4e5f/s42/full` is the dataset and its hash, the
 hypothesis (`ag-...` is the AutoGluon baseline and a hash of its allowed settings), the seed, and the size of the run.
 
 ## What each module does
@@ -81,6 +81,7 @@ All in `src/agentic_ml_team/`. To follow one run, read `cli.py` (`run`), then `g
 | Module | Job |
 | --- | --- |
 | `kaggle_data.py` | Downloads Kaggle data |
+| `uci_data.py` | Downloads Adult Income from UCI |
 | `splits.py`, `frozen.py` | Makes the splits and folds; checks they have not changed |
 | `scoring.py` | Freezes the rules and records scores |
 | `evaluator.py`, `metrics.py` | Runs the package and computes the metric |
@@ -152,7 +153,7 @@ the first line:
 
 ```powershell
 @'
-RUN = "train@7d118fef/ag-0a1b2c3d4e5f/s42/full"
+RUN = "titanic@7d118fef/ag-0a1b2c3d4e5f/s42/full"
 
 import json
 from sqlalchemy.orm import Session

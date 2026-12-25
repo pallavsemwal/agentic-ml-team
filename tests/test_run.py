@@ -137,6 +137,18 @@ def test_folder_of_tables_is_one_dataset(db: Engine, runs_root: Path, tmp_path: 
     assert rows(db) == []
 
 
+def test_a_fetched_file_is_named_after_its_dataset(tmp_path: Path) -> None:
+    folder = tmp_path / "house-prices"
+    folder.mkdir()
+    # Not fetched by mlteam, so nothing says the folder is a dataset.
+    assert dataset_name(folder / "train.csv") == "train"
+
+    (tmp_path / "house-prices.mlteam.json").write_text("{}")
+    assert dataset_name(folder / "train.csv") == "house-prices"
+    assert dataset_name(folder / "house-prices.csv") == "house-prices"
+    assert dataset_name(folder / "Clean 2.csv") == "house-prices-clean-2"
+
+
 def test_retry_keeps_the_key_and_counts_the_attempt(
     db: Engine, runs_root: Path, data: Path
 ) -> None:
