@@ -11,3 +11,15 @@ The baseline builder chooses a preset, a time limit and the columns to drop, eac
 
 Why: a trained model is what makes finding a failure and testing one fix possible, and it needs no agent-written code, so it can also run in local mode (ADR 0011).
 Trade-off: the environment is about 800 MB. In Docker, LightGBM is skipped, because the slim base image has no `libgomp`; CatBoost and the scikit-learn models still train. This is not yet the coding node of ADR 0008, nor package contract v2 (ADR 0004): both stay in #16.
+
+## Cross-validation (added Dec 25, 2026, #37)
+
+After the holdout score, the same settings train once per frozen fold and seed.
+
+- The fits train for log loss, not the frozen metric, because the acceptance rule compares probabilities (ADR 0007). Log loss also serves Brier, which AutoGluon does not offer.
+- The seed sets AutoGluon's own holdout rows and its models. By default AutoGluon seeds everything with 0, so without this seed noise would be zero.
+- The run's package is the experiment's one image. The evaluator runs it with each fit's model mounted read-only (contract v2, ADR 0004). The models are deleted once their probabilities are stored.
+- Seeds are 0 to `n_seeds` - 1 for every experiment, so gains are paired.
+- A failed fold does not fail the run: repeating the command does that fold again.
+
+Trade-off: a model that is stopped by the time limit depends on how fast the machine was, which adds to the measured seed noise and to rerun differences.

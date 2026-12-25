@@ -16,6 +16,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    ARRAY,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -53,7 +54,7 @@ class RunStatus(StrEnum):
 ACTIVE = (RunStatus.CREATED, RunStatus.RUNNING)
 
 # The steps of the supervisor graph (``graph``), in order.
-STEPS = ("detect", "baseline", "run", "evaluate")
+STEPS = ("detect", "baseline", "run", "evaluate", "cross_validate")
 
 
 class Outcome(StrEnum):
@@ -105,6 +106,15 @@ class ReservationState(StrEnum):
     OPEN = "open"
     SETTLED = "settled"
     RECONCILED = "reconciled"
+
+
+class JobSplit(StrEnum):
+    """What a logical job is trained and scored on."""
+
+    # The frozen training rows, scored on the validation rows. Its fold is always 0.
+    HOLDOUT = "holdout"
+    # The development rows outside its fold, scored on that fold.
+    CV = "cv"
 
 
 def _enum(kind: type[StrEnum], name: str) -> Enum:
@@ -162,18 +172,26 @@ class Experiment(Base):
         _enum(Outcome, "outcome"), server_default=Outcome.PENDING.value
     )
     status_reason: Mapped[str | None] = mapped_column(Text)
+    # Lineage (planning doc 7.1). The data's hashes are set when the run starts; the rest when
+    # cross-validation does, so they are null for an experiment that was never cross-validated.
+    data_hash: Mapped[str | None] = mapped_column(Text)
+    folds_hash: Mapped[str | None] = mapped_column(Text)
+    test_hash: Mapped[str | None] = mapped_column(Text)
+    config_hash: Mapped[str | None] = mapped_column(Text)
+    # mlteam's own commit, ending in "+changes" if it had uncommitted ones. Null outside Git.
+    code_commit: Mapped[str | None] = mapped_column(Text)
+    # Image ID of the model package that every fold and seed was scored with.
+    package: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class LogicalJob(Base):
-    """One fit: an experiment on one fold with one seed. Its tries are attempts.
-
-    Until folds exist, fold 0 is the frozen holdout split.
-    """
+    """One fit: an experiment on one fold with one seed. Its tries are attempts."""
 
     __tablename__ = "logical_jobs"
     __table_args__ = (
-        UniqueConstraint("experiment_id", "fold", "seed", name="uq_logical_jobs_key"),
+        UniqueConstraint("experiment_id", "split", "fold", "seed", name="uq_logical_jobs_key"),
+        CheckConstraint("split IN ('holdout', 'cv')", name="ck_logical_jobs_split"),
         CheckConstraint("fold >= 0", name="ck_logical_jobs_fold"),
         CheckConstraint("seed >= 0", name="ck_logical_jobs_seed"),
     )
@@ -182,6 +200,7 @@ class LogicalJob(Base):
     experiment_id: Mapped[UUID] = mapped_column(
         ForeignKey("experiments.id", name="fk_logical_jobs_experiment_id")
     )
+    split: Mapped[str] = mapped_column(Text, server_default=JobSplit.HOLDOUT.value)
     fold: Mapped[int]
     seed: Mapped[int]
     status: Mapped[Outcome] = mapped_column(
@@ -281,6 +300,52 @@ class Result(Base):
     authoritative: Mapped[bool] = mapped_column(Boolean)
     # Set when the user retried after this result failed to score: it stops counting.
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FoldPrediction(Base):
+    """What a fold's model predicted for the fold's rows, none of which it was trained on."""
+
+    __tablename__ = "fold_predictions"
+
+    result_id: Mapped[int] = mapped_column(
+        ForeignKey("results.id", name="fk_fold_predictions_result"), primary_key=True
+    )
+    # Row numbers in the data. Everything below is in this order.
+    rows: Mapped[list[int]] = mapped_column(ARRAY(BigInteger))
+    classes: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    # For each row, the probability of each class.
+    probabilities: Mapped[list[list[float]]] = mapped_column(ARRAY(Double, dimensions=2))
+
+
+class RowLoss(Base):
+    """One metric's loss for each row of a fold: the input to paired gains (ADR 0007)."""
+
+    __tablename__ = "row_losses"
+
+    result_id: Mapped[int] = mapped_column(
+        ForeignKey("fold_predictions.result_id", name="fk_row_losses_result"), primary_key=True
+    )
+    metric: Mapped[str] = mapped_column(Text, primary_key=True)
+    losses: Mapped[list[float]] = mapped_column(ARRAY(Double))
+
+
+class Champion(Base):
+    """The experiments that were a run's champion, counted from 1, its baseline."""
+
+    __tablename__ = "champions"
+    __table_args__ = (
+        UniqueConstraint("experiment_id", name="uq_champions_experiment_id"),
+        CheckConstraint("number >= 1", name="ck_champions_number"),
+    )
+
+    run_id: Mapped[UUID] = mapped_column(
+        ForeignKey("runs.id", name="fk_champions_run_id"), primary_key=True
+    )
+    number: Mapped[int] = mapped_column(primary_key=True)
+    experiment_id: Mapped[UUID] = mapped_column(
+        ForeignKey("experiments.id", name="fk_champions_experiment_id")
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

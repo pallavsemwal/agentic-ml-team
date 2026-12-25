@@ -150,6 +150,9 @@ def autogluon(monkeypatch: pytest.MonkeyPatch, claude: FakeClaude) -> None:
         monkeypatch.setenv(f"MLTEAM_{name}_MODEL", "claude-sonnet-5-5")
     monkeypatch.setenv("MLTEAM_BASELINE_TIME_LIMIT_S", "5")
     monkeypatch.setenv("MLTEAM_WORKER_TIMEOUT_S", "600")
+    # Each run also trains once per fold and seed. test_cross_validation has more of them.
+    monkeypatch.setenv("MLTEAM_N_FOLDS", "2")
+    monkeypatch.setenv("MLTEAM_N_SEEDS", "1")
     claude.script("baseline", *[Reply(CHOICE)] * 2)
 
 
@@ -217,6 +220,13 @@ def check_beats_constant(db: Engine, data: Path, runs_root: Path, claude: FakeCl
         assert "Baseline: AutoGluon medium_quality, limit 5 s, trained in" in output
         assert "Why: few rows, so a fast preset is enough" in output
         assert "Dropped id: it only numbers the rows" in output
+    assert "Cross-validation: log loss 0." in result.output
+    assert "Champion 1 of this run" in result.output
+    # Real probabilities: better than always giving a third, the share that survives.
+    [loss] = one(
+        db, "SELECT avg(l) FROM row_losses, unnest(losses) l WHERE metric = 'log_loss'"
+    ).values()
+    assert 0 < loss < 0.6
     package = runs_root / str(row["id"]) / "outputs" / "attempt-1" / "package"
     assert not list(package.rglob("*.parquet"))
     assert "Training on 120 rows" in mlteam("logs", row["run_key"]).output

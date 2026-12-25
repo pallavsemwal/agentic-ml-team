@@ -10,10 +10,12 @@ import shutil
 from pathlib import Path
 
 import pandas as pd
+from autogluon.core.models import AbstractModel
 from autogluon.tabular import TabularPredictor
 
-# AutoGluon's names for the frozen metrics.
+# AutoGluon's names for the frozen metrics, and for the loss that cross-validation trains for.
 METRICS = {
+    "log_loss": "log_loss",
     "accuracy": "accuracy",
     "f1_macro": "f1_macro",
     "roc_auc": "roc_auc",
@@ -39,11 +41,16 @@ def main() -> None:
     table = table.drop(columns=settings["drop_columns"]).dropna(subset=[target])
     print(f"Training on {len(table)} rows with {settings}")
     work = output / "work"
+    # AutoGluon seeds everything with 0 unless told otherwise, so fits would not differ by seed.
+    # Two things take the seed: the rows it holds back to stop and weigh models, and the models.
+    seed = settings.get("seed", 0)
+    AbstractModel.default_random_seed = seed
     predictor = TabularPredictor(
         label=target,
         eval_metric=METRICS[metric],
         problem_type=problem_type(metric, table[target]),
         path=str(work),
+        learner_kwargs={"random_state": seed},
     )
     predictor.fit(
         table,
@@ -52,6 +59,8 @@ def main() -> None:
         num_cpus=settings["cpus"],
         num_gpus=0,
         memory_limit=settings["memory_gb"],
+        # For presets that bag: each bag counts up from this, so leave room between seeds.
+        ag_args_ensemble={"model_random_seed": seed * 1000},
     )
 
     package = output / "package"

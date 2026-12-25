@@ -1,0 +1,341 @@
+"""Cross-validation of a run's experiment: one fit per frozen fold and seed (ADR 0004, 0007).
+
+Every development row is scored, once per seed, by a model that did not train on it. The sealed
+test rows take no part. Each fit is a logical job. The evaluator runs the experiment's one model
+package with each fit's model, and the probabilities and per-row losses go to Postgres.
+
+Fits run one at a time, a whole seed before the next. A fold that has its losses is never done
+again unless the experiment's settings, code or package changed.
+"""
+
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import UUID
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+from sqlalchemy import Engine, func, select
+from sqlalchemy.orm import Session
+
+from agentic_ml_team import baseline, jobs
+from agentic_ml_team.evaluator import EvaluationError, Evaluator
+from agentic_ml_team.execution import Executor, Fit
+from agentic_ml_team.frozen import development_folds, require_rules
+from agentic_ml_team.metrics import ROW_LOSSES
+from agentic_ml_team.noise import Noise, measure
+from agentic_ml_team.run_key import hash_data
+from agentic_ml_team.scoring import ScoringError
+from agentic_ml_team.spec import TrainingSettings
+from agentic_ml_team.splits import Folds, read_table
+from agentic_ml_team.store import (
+    Attempt,
+    Champion,
+    EvaluationRules,
+    Experiment,
+    FoldPrediction,
+    JobSplit,
+    LogicalJob,
+    Outcome,
+    Result,
+    RowLoss,
+    Run,
+    lock_run,
+)
+from agentic_ml_team.worker import Limits
+
+# What the folds' models train for, whatever metric the data is frozen with: the acceptance rule
+# compares probabilities. AutoGluon has no Brier score, and log loss serves both.
+TRAINING_METRIC = "log_loss"
+
+# Frozen metrics of a number rather than a class: there are no class probabilities to score.
+_REGRESSION = ("mae", "rmse")
+
+
+def suits(metric: str) -> bool:
+    """Whether data frozen with this metric can be cross-validated on per-row losses."""
+    return metric not in _REGRESSION
+
+
+def cross_validate(
+    engine: Engine,
+    executor: Executor,
+    evaluator: Evaluator,
+    evaluation_dir: Path,
+    *,
+    run: Run,
+    data: Path,
+    training: TrainingSettings,
+    limits: Limits,
+    say: Callable[[str], None],
+) -> None:
+    """Do the fits that are still missing, then record the experiment as champion 1."""
+    if run.package is None:
+        raise ScoringError("this run did not produce a model package")
+    if hash_data(data) != run.data_hash:
+        raise ScoringError("the data is not the version this run used")
+    with Session(engine, expire_on_commit=False) as session:
+        rules = require_rules(session, run.data_hash)
+    folds = development_folds(evaluation_dir, rules)
+    table = read_table(data)
+    assert rules.n_folds is not None and rules.n_seeds is not None
+
+    def files(seed: int | None) -> dict[str, str]:
+        return baseline.job_files(
+            training, target=rules.target, metric=TRAINING_METRIC, limits=limits, seed=seed
+        )
+
+    _record_lineage(engine, run, _config_hash(files(None)))
+    done = _finished(engine, run)
+    total = rules.n_folds * rules.n_seeds
+    say(f"Cross-validating: {rules.n_folds} folds x {rules.n_seeds} seeds, {len(done)} done")
+    package = evaluator.resolve(run.package)
+    for seed in range(rules.n_seeds):
+        for fold in range(rules.n_folds):
+            if (fold, seed) in done:
+                continue
+            losses, train_s = _score_fold(
+                engine, executor, evaluator, evaluation_dir,
+                run=run, package=package, table=table, rules=rules, folds=folds,
+                fold=fold, seed=seed, files=files(seed), training=training, limits=limits,
+            )  # fmt: skip
+            done.add((fold, seed))
+            say(
+                f"  {len(done)}/{total}: seed {seed}, fold {fold + 1}: "
+                f"log loss {losses['log_loss'].mean():.4f}, "
+                f"accuracy {1 - losses['accuracy'].mean():.4f} (trained in {train_s:.0f} s)"
+            )
+    _crown(engine, run)
+
+
+def _score_fold(
+    engine: Engine,
+    executor: Executor,
+    evaluator: Evaluator,
+    evaluation_dir: Path,
+    *,
+    run: Run,
+    package: str,
+    table: pa.Table,
+    rules: EvaluationRules,
+    folds: Folds,
+    fold: int,
+    seed: int,
+    files: dict[str, str],
+    training: TrainingSettings,
+    limits: Limits,
+) -> tuple[dict[str, np.ndarray], float]:
+    """Train on the other folds, and record this fold's probabilities and losses."""
+    held_out = folds.rows_in(fold)
+    labels = table.column(rules.target)
+    classes = _classes(labels.take(pa.array(folds.rows)))
+    work = evaluation_dir / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix="fold-", dir=work, ignore_cleanup_errors=True
+    ) as folder:
+        path = Path(folder) / "train.parquet"
+        pq.write_table(table.take(pa.array(np.compress(folds.fold != fold, folds.rows))), path)
+        fit = executor.fit(run.id, fold, seed, path, files, limits, training)
+    artifacts = fit.output / "package"
+    try:
+        probabilities = evaluator.probabilities(
+            package, artifacts, table, held_out, rules.target, classes
+        )
+    except EvaluationError as error:
+        _record_failure(engine, run, fit, str(error).splitlines()[0])
+        raise EvaluationError(f"fold {fold + 1} with seed {seed}: {error}") from error
+    names = {name: index for index, name in enumerate(classes)}
+    truth = np.array([names[str(label)] for label in labels.take(pa.array(held_out)).to_pylist()])
+    losses = {name: loss(probabilities, truth) for name, loss in ROW_LOSSES.items()}
+    _record(engine, run, fit, package, held_out, classes, probabilities, losses)
+    # Models can be large, and all that later steps need from this one is in Postgres.
+    shutil.rmtree(artifacts, ignore_errors=True)
+    return losses, fit.train_s
+
+
+def _classes(labels: pa.ChunkedArray) -> list[str]:
+    """The target's classes as text, in the order of their values."""
+    return [str(value) for value in sorted(set(labels.to_pylist()) - {None})]
+
+
+def _config_hash(files: dict[str, str]) -> str:
+    """A hash of what every fit works from: the training code, its environment and settings."""
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def code_commit() -> str | None:
+    """The commit of the mlteam that is running, or None if it does not run from its Git repo."""
+
+    def git(*arguments: str) -> str:
+        command = ["git", "-C", str(Path(__file__).parent), *arguments]
+        result = subprocess.run(command, capture_output=True, encoding="utf-8", check=True)
+        return result.stdout.strip()
+
+    try:
+        changed = git("status", "--porcelain", "--untracked-files=normal", "--", ".")
+        return git("rev-parse", "HEAD") + ("+changes" if changed else "")
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def _record_lineage(engine: Engine, run: Run, config_hash: str) -> None:
+    with Session(engine) as session, session.begin():
+        lock_run(session, run.id)
+        experiment = jobs.current(session, run.id).experiment
+        if (experiment.config_hash, experiment.package) != (config_hash, run.package):
+            # Folds from another configuration do not belong to this experiment.
+            jobs.supersede_folds(session, experiment)
+        rules = require_rules(session, run.data_hash)
+        experiment.data_hash, experiment.test_hash = run.data_hash, rules.test_hash
+        experiment.folds_hash = rules.folds_hash
+        experiment.config_hash, experiment.package = config_hash, run.package
+        experiment.code_commit = code_commit()
+
+
+def _finished(engine: Engine, run: Run) -> set[tuple[int, int]]:
+    """The (fold, seed) pairs whose losses are recorded and count."""
+    with Session(engine) as session:
+        experiment = jobs.current(session, run.id).experiment
+        found = session.execute(
+            select(LogicalJob.fold, LogicalJob.seed)
+            .join(Result, Result.logical_job_id == LogicalJob.id)
+            .where(
+                LogicalJob.experiment_id == experiment.id,
+                LogicalJob.split == JobSplit.CV,
+                Result.authoritative,
+            )
+        )
+        return {(fold, seed) for fold, seed in found}
+
+
+def _record(
+    engine: Engine,
+    run: Run,
+    fit: Fit,
+    package: str,
+    rows: np.ndarray,
+    classes: list[str],
+    probabilities: np.ndarray,
+    losses: dict[str, np.ndarray],
+) -> None:
+    """Record the fold's result and its losses together, so that one never lacks the other."""
+    with Session(engine) as session, session.begin():
+        lock_run(session, run.id)
+        attempt = session.get_one(Attempt, fit.attempt_id)
+        result = jobs.record_result(session, attempt, package)
+        session.add(
+            FoldPrediction(
+                result_id=result.id,
+                rows=rows.tolist(),
+                classes=classes,
+                probabilities=probabilities.tolist(),
+            )
+        )
+        session.flush()
+        for name, values in losses.items():
+            session.add(RowLoss(result_id=result.id, metric=name, losses=values.tolist()))
+        job = session.get_one(LogicalJob, attempt.logical_job_id)
+        job.status, job.status_reason = Outcome.EVALUATED, None
+
+
+def _record_failure(engine: Engine, run: Run, fit: Fit, reason: str) -> None:
+    with Session(engine) as session, session.begin():
+        lock_run(session, run.id)
+        attempt = session.get_one(Attempt, fit.attempt_id)
+        job = session.get_one(LogicalJob, attempt.logical_job_id)
+        job.status, job.status_reason = Outcome.EVALUATION_FAILED, reason
+
+
+def _crown(engine: Engine, run: Run) -> None:
+    """Record the run's baseline as its champion 1, unless it already is."""
+    with Session(engine) as session, session.begin():
+        lock_run(session, run.id)
+        experiment = jobs.current(session, run.id).experiment
+        if session.get(Champion, (run.id, 1)) is None:
+            session.add(Champion(run_id=run.id, number=1, experiment_id=experiment.id))
+
+
+@dataclass(frozen=True)
+class Report:
+    """How a run's experiment did in cross-validation so far."""
+
+    experiment: Experiment
+    champion: int | None  # Its number, if it is one of the run's champions.
+    n_folds: int
+    n_seeds: int
+    done: int
+    failed: int  # Jobs whose latest attempt failed.
+    # For each metric, once every fold and seed is done. For accuracy it is that
+    # of the loss, 1 for a wrong prediction, so accuracy itself is 1 - mean.
+    noise: dict[str, Noise]
+    seed_means: dict[str, list[float]]
+
+    @property
+    def total(self) -> int:
+        return self.n_folds * self.n_seeds
+
+
+def report(session: Session, run_id: UUID) -> Report | None:
+    """The run's cross-validation, or None if it has not started."""
+    experiment = jobs.current(session, run_id).experiment
+    if experiment.data_hash is None:
+        return None
+    rules = session.get_one(EvaluationRules, experiment.data_hash)
+    counted = session.execute(
+        select(LogicalJob.status, func.count())
+        .where(LogicalJob.experiment_id == experiment.id, LogicalJob.split == JobSplit.CV)
+        .group_by(LogicalJob.status)
+    )
+    counts = {status: count for status, count in counted}
+    if not counts or rules.n_folds is None or rules.n_seeds is None:
+        return None
+    done = counts.pop(Outcome.EVALUATED, 0)
+    waiting = (Outcome.PENDING, Outcome.RUNNING, Outcome.FINISHED)
+    failed = sum(count for status, count in counts.items() if status not in waiting)
+    noise, means = {}, {}
+    if done == rules.n_folds * rules.n_seeds:
+        for metric in ROW_LOSSES:
+            _, losses = loss_table(session, experiment.id, metric)
+            noise[metric] = measure(losses)
+            means[metric] = losses.mean(axis=0).tolist()
+    champion = session.scalar(
+        select(Champion.number).where(Champion.experiment_id == experiment.id)
+    )
+    return Report(experiment, champion, rules.n_folds, rules.n_seeds, done, failed, noise, means)
+
+
+def loss_table(session: Session, experiment_id: UUID, metric: str) -> tuple[np.ndarray, np.ndarray]:
+    """An experiment's per-row losses: the row numbers, and for each a loss with every seed.
+
+    Two experiments on the same data have the same rows and seeds, in the same order, so the
+    paired gains are the champion's table minus the candidate's.
+    """
+    found = session.execute(
+        select(LogicalJob.seed, FoldPrediction.rows, RowLoss.losses)
+        .join(Result, Result.logical_job_id == LogicalJob.id)
+        .join(FoldPrediction, FoldPrediction.result_id == Result.id)
+        .join(RowLoss, RowLoss.result_id == Result.id)
+        .where(
+            LogicalJob.experiment_id == experiment_id,
+            LogicalJob.split == JobSplit.CV,
+            Result.authoritative,
+            RowLoss.metric == metric,
+        )
+    ).all()
+    if not found:
+        raise ScoringError(f"this experiment has no {metric} for each row")
+    rows = np.unique(np.concatenate([np.array(part.rows) for part in found]))
+    seeds = sorted({part.seed for part in found})
+    table = np.full((len(rows), len(seeds)), np.nan)
+    for part in found:
+        table[np.searchsorted(rows, part.rows), seeds.index(part.seed)] = part.losses
+    if np.isnan(table).any():
+        raise ScoringError("cross-validation is not finished: some rows lack a loss")
+    return rows, table

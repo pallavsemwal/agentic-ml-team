@@ -54,21 +54,25 @@ def step(name: str, *, ended: bool = True, error: str | None = None, minute: int
 @pytest.mark.parametrize(
     ("steps", "driven", "statuses"),
     [
-        ([], True, ["waiting"] * 4),
-        ([], False, ["not run"] * 4),
-        ([step("detect", ended=False)], True, ["running", "waiting", "waiting", "waiting"]),
-        ([step("detect", ended=False)], False, ["interrupted", "not run", "not run", "not run"]),
+        ([], True, ["waiting"] * 5),
+        ([], False, ["not run"] * 5),
+        ([step("detect", ended=False)], True, ["running"] + ["waiting"] * 4),
+        ([step("detect", ended=False)], False, ["interrupted"] + ["not run"] * 4),
         (
             [step("detect"), step("baseline", error="e")],
             False,
-            ["done", "failed"] + ["not run"] * 2,
+            ["done", "failed"] + ["not run"] * 3,
         ),
-        ([step("run"), step("evaluate")], False, ["skipped", "skipped", "done", "done"]),
+        (
+            [step("run"), step("evaluate")],
+            False,
+            ["skipped", "skipped", "done", "done", "not run"],
+        ),
     ],
 )
 def test_step_statuses(steps: list[Step], driven: bool, statuses: list[str]) -> None:
     rows = queries.step_rows(steps, driven=driven)
-    assert [row.name for row in rows] == ["detect", "baseline", "run", "evaluate"]
+    assert [row.name for row in rows] == ["detect", "baseline", "run", "evaluate", "cross_validate"]
     assert [row.status for row in rows] == statuses
 
 

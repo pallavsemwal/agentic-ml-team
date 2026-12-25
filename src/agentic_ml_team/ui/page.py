@@ -119,9 +119,13 @@ def run_page() -> None:
     attempt = next(a for a in view.attempts if a.record.number == number)
     driven = view.row.driven and number == view.row.run.attempt
 
-    steps, agents, problems = st.tabs(["Steps", "Agents", f"Problems ({len(view.problems)})"])
+    steps, folds, agents, problems = st.tabs(
+        ["Steps", "Cross-validation", "Agents", f"Problems ({len(view.problems)})"]
+    )
     with steps:
         steps_tab(attempt)
+    with folds:
+        folds_tab(view)
     with agents:
         agents_tab(attempt, driven=driven)
     with problems:
@@ -167,6 +171,54 @@ def steps_tab(attempt: queries.AttemptView) -> None:
         st.write("None recorded: no training has started in this attempt.")
     else:
         training_settings(attempt.training)
+
+
+def folds_tab(view: queries.RunView) -> None:
+    folds = view.folds
+    if folds is None:
+        st.info("Not started. It follows the evaluate step, for a trained baseline.")
+        return
+    st.progress(folds.done / folds.total, f"{folds.done} of {folds.total} fits done")
+    if folds.noise:
+        if folds.champion is not None:
+            st.text(f"This baseline is champion {folds.champion} of the run.")
+        names = {"log_loss": "Log loss", "brier": "Brier", "accuracy": "Accuracy"}
+        st.dataframe(
+            [
+                {
+                    "Metric": name,
+                    "Mean": number(1 - n.mean if metric == "accuracy" else n.mean),
+                    "Row noise": number(n.s_row),
+                    "Seed noise": number(n.s_seed),
+                    "Standard error": number(n.se),
+                    "Reseed gain": number(n.reseed_gain),
+                }
+                for metric, name in names.items()
+                for n in [folds.noise[metric]]
+            ],
+            hide_index=True,
+        )
+        st.caption("`mlteam noise` explains each number, and shows each seed.")
+    st.dataframe(
+        [
+            {
+                "Seed": fit.job.seed,
+                "Fold": fit.job.fold + 1,
+                "Try": fit.attempt.number,
+                "Status": str(fit.attempt.state),
+                "Started": clock(fit.attempt.created_at),
+                "Training": "" if fit.train_s is None else seconds(fit.train_s),
+                "Log loss": number(fit.log_loss),
+                "Accuracy": number(fit.accuracy),
+            }
+            for fit in view.fits
+        ],
+        hide_index=True,
+    )
+
+
+def number(value: float | None) -> str:
+    return "" if value is None else f"{value:.5f}"
 
 
 def training_settings(training: Training) -> None:

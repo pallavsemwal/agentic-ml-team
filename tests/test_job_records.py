@@ -410,3 +410,60 @@ def test_migration_moves_existing_runs(old_schema: Engine) -> None:
     jobs = {row["id"]: row["job_id"] for row in query(old_schema, "SELECT id, job_id FROM runs")}
     assert jobs[ids["running", 1, None]] == "abc123"
     assert jobs[ids["cancelled", 3, "cancelled by the user"]] == "pqr678"
+
+
+def test_migration_adds_lineage_and_can_be_undone_after_cross_validation(
+    old_schema: Engine,
+) -> None:
+    ids = {name: uuid4() for name in ("run", "experiment", "holdout", "fold", "a1", "a2")}
+
+    def migrate(step: Callable[[Config, str], None], revision: str) -> None:
+        with pytest.MonkeyPatch.context() as patch:
+            url = old_schema.url.render_as_string(hide_password=False)
+            patch.setenv("MLTEAM_DATABASE_URL", url)
+            step(Config(ROOT / "alembic.ini"), revision)
+
+    migrate(command.upgrade, "0009")
+    for sql in (
+        "INSERT INTO evaluation_rules (data_hash, target, metric, seed, manifest_hash, "
+        "training_hash, test_hash, n_folds, n_seeds, folds_hash) "
+        "VALUES ('h', 'y', 'accuracy', 1, 'm', 't', 'sealed', 5, 5, 'folds')",
+        "INSERT INTO runs (id, run_key, data_hash, brief, budget_usd) "
+        "VALUES (:run, 'k', 'h', 'b', 5)",
+        "INSERT INTO experiments (id, run_id, number, hypothesis) "
+        "VALUES (:experiment, :run, 1, 'h000')",
+        "INSERT INTO logical_jobs (id, experiment_id, fold, seed) "
+        "VALUES (:holdout, :experiment, 0, 0)",
+        "INSERT INTO attempts (id, logical_job_id, number, submission_id) "
+        "VALUES (:a1, :holdout, 1, 's1')",
+    ):
+        with old_schema.begin() as connection:
+            used = {name: value for name, value in ids.items() if f":{name}" in sql}
+            connection.execute(text(sql), used)
+
+    migrate(command.upgrade, "0010")
+
+    [experiment] = query(old_schema, "SELECT * FROM experiments")
+    lineage = [experiment[name] for name in ("data_hash", "folds_hash", "test_hash")]
+    assert lineage == ["h", "folds", "sealed"]
+    assert query(old_schema, "SELECT split FROM logical_jobs") == [{"split": "holdout"}]
+    # Fold 0 with seed 0 is another job than the holdout one with seed 0.
+    execute(
+        old_schema,
+        "INSERT INTO logical_jobs (id, experiment_id, split, fold, seed) "
+        "VALUES (:fold, :experiment, 'cv', 0, 0)",
+        fold=ids["fold"],
+        experiment=ids["experiment"],
+    )
+    execute(
+        old_schema,
+        "INSERT INTO attempts (id, logical_job_id, number, submission_id) "
+        "VALUES (:a2, :fold, 1, 's2')",
+        a2=ids["a2"],
+        fold=ids["fold"],
+    )
+
+    migrate(command.downgrade, "0009")
+
+    assert query(old_schema, "SELECT id FROM logical_jobs") == [{"id": ids["holdout"]}]
+    assert query(old_schema, "SELECT id FROM attempts") == [{"id": ids["a1"]}]

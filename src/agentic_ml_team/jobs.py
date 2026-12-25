@@ -2,7 +2,9 @@
 
 A run tests experiments. An experiment's logical jobs are keyed by (experiment, fold, seed), and
 each try at one is an attempt row under it, so a retry never changes the job's key. Today a run
-tests one experiment, its run key's hypothesis, with one logical job on the frozen holdout split.
+tests one experiment, its run key's hypothesis. It has one logical job on the frozen holdout split,
+which the run's own attempts and status follow, and, if its model gives probabilities, one for each
+fold and seed of cross-validation (``cross_validation``).
 
 Callers hold the run's row lock (``store.lock_run``), so changes to a run's jobs happen one at a
 time. Postgres still refuses a second authoritative result for a logical job on its own.
@@ -12,14 +14,16 @@ from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.orm import Session
 
 from agentic_ml_team.store import (
     ATTEMPT_ACTIVE,
     Attempt,
     AttemptState,
+    EvaluationRules,
     Experiment,
+    JobSplit,
     LogicalJob,
     Outcome,
     Reservation,
@@ -28,13 +32,13 @@ from agentic_ml_team.store import (
     Run,
 )
 
-# Until folds exist, every logical job is on the frozen holdout split.
+# The one fold of the holdout split.
 HOLDOUT_FOLD = 0
 
 
 @dataclass(frozen=True)
 class Current:
-    """A run's experiment, logical job and latest attempt."""
+    """A run's experiment, one of its logical jobs and that job's latest attempt."""
 
     experiment: Experiment
     job: LogicalJob
@@ -45,13 +49,29 @@ def submission_id(run_id: UUID, experiment: Experiment, job: LogicalJob, number:
     """The attempt's deterministic name at the backend. Its run comes first, so the backend's
     jobs for a run are easy to find.
     """
-    return f"mlteam-{run_id}-x{experiment.number}-f{job.fold}-s{job.seed}-a{number}"
+    split = "-cv" if job.split == JobSplit.CV else ""
+    return f"mlteam-{run_id}-x{experiment.number}{split}-f{job.fold}-s{job.seed}-a{number}"
 
 
 def record_experiment(session: Session, run: Run, *, hypothesis: str, seed: int) -> Current:
     """Record a new run's one experiment, its logical job and the job's first attempt."""
-    experiment = Experiment(id=uuid4(), run_id=run.id, number=1, hypothesis=hypothesis)
-    job = LogicalJob(id=uuid4(), experiment_id=experiment.id, fold=HOLDOUT_FOLD, seed=seed)
+    rules = session.get_one(EvaluationRules, run.data_hash)
+    experiment = Experiment(
+        id=uuid4(),
+        run_id=run.id,
+        number=1,
+        hypothesis=hypothesis,
+        data_hash=run.data_hash,
+        folds_hash=rules.folds_hash,
+        test_hash=rules.test_hash,
+    )
+    job = LogicalJob(
+        id=uuid4(),
+        experiment_id=experiment.id,
+        split=JobSplit.HOLDOUT.value,
+        fold=HOLDOUT_FOLD,
+        seed=seed,
+    )
     attempt = Attempt(
         id=uuid4(),
         logical_job_id=job.id,
@@ -68,12 +88,12 @@ def record_experiment(session: Session, run: Run, *, hypothesis: str, seed: int)
 
 
 def current(session: Session, run_id: UUID) -> Current:
-    """The run's experiment, its logical job and the job's latest attempt."""
+    """The run's experiment, its holdout job and that job's latest attempt."""
     row = session.execute(
         select(Experiment, LogicalJob, Attempt)
         .join(LogicalJob, LogicalJob.experiment_id == Experiment.id)
         .join(Attempt, Attempt.logical_job_id == LogicalJob.id)
-        .where(Experiment.run_id == run_id)
+        .where(Experiment.run_id == run_id, LogicalJob.split == JobSplit.HOLDOUT)
         .order_by(Experiment.number.desc(), Attempt.number.desc())
         .limit(1)
     ).one()
@@ -81,19 +101,17 @@ def current(session: Session, run_id: UUID) -> Current:
 
 
 def add_attempt(session: Session, run: Run) -> Current:
-    """Add the next attempt of the run's logical job, for a retry.
+    """Add the next attempt of the run's holdout job, for a retry.
 
     The latest attempt must have ended. A result that failed to score stops counting, so that
-    the new attempt's result can be the authoritative one.
+    the new attempt's result can be the authoritative one. So do the results of any folds: the
+    agents choose settings again, and folds with other settings are not the same experiment.
     """
     latest = current(session, run.id)
     if latest.attempt.state in ATTEMPT_ACTIVE:
         raise ValueError(f"attempt {latest.attempt.number} has not ended")
-    session.execute(
-        update(Result)
-        .where(Result.logical_job_id == latest.job.id, Result.authoritative)
-        .values(authoritative=False, superseded_at=func.now())
-    )
+    _supersede(session, LogicalJob.id == latest.job.id)
+    supersede_folds(session, latest.experiment)
     number = latest.attempt.number + 1
     attempt = Attempt(
         id=uuid4(),
@@ -106,6 +124,72 @@ def add_attempt(session: Session, run: Run) -> Current:
         record.status, record.status_reason = Outcome.PENDING, None
     session.flush()
     return Current(latest.experiment, latest.job, attempt)
+
+
+def supersede_folds(session: Session, experiment: Experiment) -> None:
+    """Stop counting the results of the experiment's folds, so that they are all done again."""
+    folds = (LogicalJob.experiment_id == experiment.id) & (LogicalJob.split == JobSplit.CV)
+    _supersede(session, folds)
+    session.execute(
+        update(LogicalJob)
+        .where(folds)
+        .values(status=Outcome.PENDING, status_reason=None)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def _supersede(session: Session, which: ColumnElement[bool]) -> None:
+    session.execute(
+        update(Result)
+        .where(Result.logical_job_id.in_(select(LogicalJob.id).where(which)), Result.authoritative)
+        .values(authoritative=False, superseded_at=func.now())
+        .execution_options(synchronize_session=False)
+    )
+
+
+def fold_job(session: Session, run: Run, fold: int, seed: int) -> Current:
+    """The logical job of one cross-validation fold and seed, with the attempt to work on.
+
+    That is its latest attempt if it is still active, because its command was killed, and
+    otherwise a new one.
+    """
+    experiment = current(session, run.id).experiment
+    job = session.scalars(
+        select(LogicalJob).where(
+            LogicalJob.experiment_id == experiment.id,
+            LogicalJob.split == JobSplit.CV,
+            LogicalJob.fold == fold,
+            LogicalJob.seed == seed,
+        )
+    ).one_or_none()
+    if job is None:
+        job = LogicalJob(
+            id=uuid4(),
+            experiment_id=experiment.id,
+            split=JobSplit.CV.value,
+            fold=fold,
+            seed=seed,
+        )
+        session.add(job)
+        session.flush()
+    latest = session.scalars(
+        select(Attempt)
+        .where(Attempt.logical_job_id == job.id)
+        .order_by(Attempt.number.desc())
+        .limit(1)
+    ).one_or_none()
+    if latest is not None and latest.state in ATTEMPT_ACTIVE:
+        return Current(experiment, job, latest)
+    number = 1 if latest is None else latest.number + 1
+    attempt = Attempt(
+        id=uuid4(),
+        logical_job_id=job.id,
+        number=number,
+        submission_id=submission_id(run.id, experiment, job, number),
+    )
+    session.add(attempt)
+    session.flush()
+    return Current(experiment, job, attempt)
 
 
 def set_outcome(records: Current, outcome: Outcome, reason: str | None = None) -> None:

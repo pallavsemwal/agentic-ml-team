@@ -56,6 +56,11 @@ def charge_compute(session: Session, run: Run, attempt_total: Decimal) -> None:
     _add(session, run, CostKind.COMPUTE, attempt_total - (charged or Decimal(0)))
 
 
+def add_compute(session: Session, run: Run, usd: Decimal) -> None:
+    """Add compute to the run's current attempt. The caller must hold the run's row lock."""
+    _add(session, run, CostKind.COMPUTE, usd)
+
+
 def month_total(session: Session) -> Decimal:
     total = session.scalar(
         select(func.coalesce(func.sum(Cost.usd), 0)).where(Cost.month == _this_month())

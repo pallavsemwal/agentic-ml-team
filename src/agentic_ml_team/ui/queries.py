@@ -6,18 +6,22 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, ScalarSelect, func, select, text, true
 from sqlalchemy.orm import Session
 
+from agentic_ml_team.cross_validation import Report, report
 from agentic_ml_team.store import (
     ACTIVE,
     STEPS,
     Attempt,
     AttemptState,
     Experiment,
+    JobSplit,
     LlmCall,
     LogicalJob,
     Outcome,
+    Result,
+    RowLoss,
     Run,
     Score,
     Step,
@@ -79,11 +83,24 @@ class AttemptView:
 
 
 @dataclass(frozen=True)
+class FitRow:
+    """One attempt at one fold and seed of cross-validation."""
+
+    job: LogicalJob
+    attempt: Attempt
+    train_s: float | None
+    log_loss: float | None  # The fold's mean. None until it is scored.
+    accuracy: float | None
+
+
+@dataclass(frozen=True)
 class RunView:
     row: RunRow
     outcome: Outcome
     attempts: list[AttemptView]  # Newest first.
     problems: list[Problem]  # Oldest first.
+    fits: list[FitRow]  # In the order they started.
+    folds: Report | None  # None if cross-validation has not started.
 
 
 def list_runs(engine: Engine) -> list[RunRow]:
@@ -109,7 +126,7 @@ def load_run(engine: Engine, run_id: UUID) -> RunView | None:
             .join(LogicalJob, LogicalJob.id == Attempt.logical_job_id)
             .join(Experiment, Experiment.id == LogicalJob.experiment_id)
             .outerjoin(Training, Training.attempt_id == Attempt.id)
-            .where(Experiment.run_id == run_id)
+            .where(Experiment.run_id == run_id, LogicalJob.split == JobSplit.HOLDOUT)
             .order_by(Attempt.number.desc())
         ).all()
         outcome = session.scalars(
@@ -130,7 +147,51 @@ def load_run(engine: Engine, run_id: UUID) -> RunView | None:
             )
             for attempt, training in attempts
         ]
-        return RunView(row, outcome, views, find_problems(views, steps))
+        fits = _fits(session, run_id)
+        problems = [*find_problems(views, steps), *fit_problems(fits, row.run.attempt)]
+        problems.sort(key=lambda problem: problem.at)
+        return RunView(row, outcome, views, problems, fits, report(session, run_id))
+
+
+def _fits(session: Session, run_id: UUID) -> list[FitRow]:
+    def mean(metric: str) -> ScalarSelect[float]:
+        loss = func.unnest(RowLoss.losses).table_valued("loss").render_derived()
+        return (
+            select(func.avg(loss.c.loss))
+            .select_from(RowLoss)
+            .join(loss, true())
+            .where(RowLoss.result_id == Result.id, RowLoss.metric == metric)
+            .correlate(Result)
+            .scalar_subquery()
+        )
+
+    found = session.execute(
+        select(LogicalJob, Attempt, Training.train_s, mean("log_loss"), mean("accuracy"))
+        .join(Attempt, Attempt.logical_job_id == LogicalJob.id)
+        .join(Experiment, Experiment.id == LogicalJob.experiment_id)
+        .outerjoin(Training, Training.attempt_id == Attempt.id)
+        .outerjoin(Result, Result.attempt_id == Attempt.id)
+        .where(Experiment.run_id == run_id, LogicalJob.split == JobSplit.CV)
+        .order_by(Attempt.created_at)
+    )
+    return [
+        FitRow(job, attempt, train_s, loss, None if error is None else 1 - error)
+        for job, attempt, train_s, loss, error in found
+    ]
+
+
+def fit_problems(fits: Sequence[FitRow], attempt: int) -> list[Problem]:
+    """The folds whose training failed. What failed in scoring is on the step."""
+    return [
+        Problem(
+            fit.attempt.ended_at or fit.attempt.created_at,
+            attempt,
+            f"Fold {fit.job.fold + 1}, seed {fit.job.seed}, try {fit.attempt.number}",
+            fit.attempt.reason or "no reason was recorded",
+        )
+        for fit in fits
+        if fit.attempt.state in (AttemptState.FAILED, AttemptState.LOST)
+    ]
 
 
 def step_rows(steps: Sequence[Step], *, driven: bool) -> list[StepRow]:

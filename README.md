@@ -99,6 +99,8 @@ Then the supervisor graph runs its steps in a fixed order:
 3. **run**: a Docker container, with no network and the training rows read-only, trains AutoGluon
    with them and leaves a model package.
 4. **evaluate**: the evaluator scores the package on the validation split.
+5. **cross_validate**: trains again for each frozen fold and seed (25 times by default), one at a
+   time, and records the baseline as the run's champion 1. See [Noise](#cross-validation-and-noise).
 
 The agent picks from what `MLTEAM_BASELINE_PRESETS` and `MLTEAM_BASELINE_TIME_LIMIT_S` allow: by
 default a fast preset for at most two minutes. For a better, slower model, allow bigger presets
@@ -106,8 +108,8 @@ and more time; that starts a new run. `mlteam status` shows what was chosen, why
 training took. The first run also installs AutoGluon (about 800 MB), which takes a few minutes.
 With `MLTEAM_BASELINE=constant` the baseline is one constant prediction instead: the score to beat.
 
-Postgres records the run as an experiment, its hypothesis, with one logical job: one fit on the
-holdout split with the run's seed. Each try at that job is an attempt under it, with its own
+Postgres records the run as an experiment, its hypothesis, with a logical job for each fit: one on
+the holdout split with the run's seed, and one for each cross-validation fold and seed. Each try at that job is an attempt under it, with its own
 state, container, cost and spend reservation, so a retry adds an attempt and never changes the
 job. Only one result per logical job counts, and Postgres enforces it. The reservation is
 settled when the attempt ends; nothing releases it on a timer. `mlteam status` shows the
@@ -135,6 +137,28 @@ uv run mlteam logs <run>
 uv run mlteam cancel <run>
 ```
 
+### Cross-validation and noise
+
+After the run's own model is scored, the same settings train once per frozen fold and seed. Each
+model gives a probability per class for the rows of its fold, none of which it was trained on, and
+Postgres keeps these with the log loss, Brier score and error of each row. The sealed test rows take
+no part. These models train for log loss, whatever metric the data is frozen with.
+
+```sh
+uv run mlteam noise <run>       # log loss, Brier and accuracy side by side, with their noise
+```
+
+It shows row noise, seed noise and the standard error of each mean, as defined in
+[ADR 0007](docs/adr/0007-acceptance-and-caps.md), and the experiment's lineage. Use it to choose the
+primary metric and `min_gain`. "Reseed gain" is how far the mean moves when only the seeds change; a
+gain much smaller than that says nothing.
+
+Allow (time limit + about 20 s) x folds x seeds. AutoGluon often uses its whole time limit, so for a
+quick run set `MLTEAM_BASELINE_TIME_LIMIT_S=30`. Ctrl+C stops the fit in progress; `mlteam cancel`
+does not, as the run itself has ended by then. Repeating the command goes on with the folds that are
+missing, and so does repeating it after a fold failed. Hand-built packages, constant baselines and
+data frozen with `mae` or `rmse` are not cross-validated.
+
 ### Debug page
 
 ```sh
@@ -142,7 +166,7 @@ uv run mlteam ui                # http://127.0.0.1:8501; --port picks another
 ```
 
 It lists every run, newest first. Select one to see its steps and their timing, the training
-settings and why they were chosen, each agent call (what it was given, what it replied, the model
+settings and why they were chosen, how far cross-validation is and its noise, each agent call (what it was given, what it replied, the model
 and the cost), and every problem: failed attempts, refused replies, errors and job logs. It
 refreshes every 3 seconds. Runs from before migration `0009` have no steps or agent calls recorded.
 
@@ -348,6 +372,8 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/spend.py` | Costs and spend caps |
 | `src/agentic_ml_team/evaluator.py` | Running and scoring model packages |
 | `src/agentic_ml_team/scoring.py` | Frozen evaluation rules and recorded scores |
+| `src/agentic_ml_team/cross_validation.py` | A fit per fold and seed, per-row losses, lineage, champion 1 |
+| `src/agentic_ml_team/noise.py` | Row and seed noise of per-row losses |
 | `src/agentic_ml_team/approvals.py` | Approval requests and the user's decisions |
 | `src/agentic_ml_team/store.py` | Postgres persistence |
 | `src/agentic_ml_team/records.py` | Recording steps and LLM calls |
