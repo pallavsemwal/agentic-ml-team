@@ -215,7 +215,8 @@ def db(
             text(
                 "TRUNCATE runs, scores, evaluation_rules, costs, decisions, experiments, "
                 "logical_jobs, attempts, results, reservations, trainings, "
-                "steps, llm_calls, fold_predictions, row_losses, champions"
+                "steps, llm_calls, fold_predictions, row_losses, champions, "
+                "notebook_entries"
             )
         )
     yield engine

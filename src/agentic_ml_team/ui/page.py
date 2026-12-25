@@ -119,8 +119,8 @@ def run_page() -> None:
     attempt = next(a for a in view.attempts if a.record.number == number)
     driven = view.row.driven and number == view.row.run.attempt
 
-    steps, folds, agents, problems = st.tabs(
-        ["Steps", "Cross-validation", "Agents", f"Problems ({len(view.problems)})"]
+    steps, folds, agents, entries, problems = st.tabs(
+        ["Steps", "Cross-validation", "Agents", "Notebook", f"Problems ({len(view.problems)})"]
     )
     with steps:
         steps_tab(attempt)
@@ -128,6 +128,8 @@ def run_page() -> None:
         folds_tab(view)
     with agents:
         agents_tab(attempt, driven=driven)
+    with entries:
+        notebook_tab(view)
     with problems:
         problems_tab(settings, view)
 
@@ -276,6 +278,29 @@ def call_view(call: LlmCall, *, driven: bool) -> None:
             block(call.prompt)
             st.write("The reply had to fit this schema:")
             block(json.dumps(call.reply_schema, indent=2))
+
+
+def notebook_tab(view: queries.RunView) -> None:
+    if not view.entries:
+        st.info("The notebook has nothing on this run: it is from before there was one.")
+        return
+    st.dataframe(
+        [
+            {
+                "When": clock(found.entry.created_at),
+                "Experiment": found.experiment,
+                "Attempt": found.entry.attempt,
+                "Kind": found.entry.kind,
+                "Step": found.entry.step,
+                "Status": str(found.entry.status or ""),
+                "Summary": found.entry.summary,
+                "Not shown to agents": found.entry.private_note or "",
+            }
+            for found in view.entries
+        ],
+        hide_index=True,
+    )
+    st.caption("Newest first. `mlteam notebook search` searches the entries of every run.")
 
 
 def problems_tab(settings: Settings, view: queries.RunView) -> None:

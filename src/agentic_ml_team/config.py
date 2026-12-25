@@ -67,6 +67,9 @@ class Settings(BaseSettings):
     guard_t: float = Field(default=1.645, gt=0, allow_inf_nan=False)
     guard_hard_limits: Annotated[dict[str, Limit], NoDecode] = {}
 
+    # The most entries `mlteam notebook search` shows.
+    notebook_limit: int = Field(default=50, ge=1)
+
     # What runs jobs and model packages. `local` has no sandbox: for development only (ADR 0011).
     worker_backend: Literal["docker", "local"] = "docker"
 

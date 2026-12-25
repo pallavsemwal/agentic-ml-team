@@ -165,6 +165,25 @@ Only the current attempt at a fold can record a result. One that was replaced, o
 changed since, is refused if it finishes late, with an error that names the attempt; the debug page
 keeps that error with the step.
 
+### Lab notebook
+
+Every run writes down what it tried, what came of it and why, in Postgres: the hypothesis, what each
+step found or how it failed, and what was decided. Failed folds are in it too.
+
+```sh
+uv run mlteam notebook search                                  # the newest entries of every run
+uv run mlteam notebook search missing age                      # entries with both words, in any form
+uv run mlteam notebook search --status implementation_failed   # also --kind, --run and --limit
+uv run mlteam notebook show <run>                              # one entry per experiment
+```
+
+`--kind` is `hypothesis`, `result` or `decision`. In a search, `or` between words gives a choice.
+A status says whether the idea was tested: only `accepted` and `rejected` are, and every failure
+reads as untested. `show` prints the compact view that agents are to be given. The evaluator's own
+error messages are marked "Not shown to agents"; the views that agents read leave them out. The
+sealed test score is never in the notebook. Runs from before the notebook have no entries, but
+`show` still gives their status.
+
 ### Debug page
 
 ```sh
@@ -196,6 +215,7 @@ Git; never commit credentials.
 | `MLTEAM_EVALUATION_DIR` | Split manifests, training rows and sealed test sets, including labels. Keep it private. Default: `evaluation/` in the current folder |
 | `MLTEAM_N_FOLDS`, `MLTEAM_N_SEEDS`, `MLTEAM_GROUP_COLUMN` | Cross-validation, fixed when data is frozen. Defaults: 5 folds, 5 seeds, no group column (plain k-fold) |
 | `MLTEAM_CV_SEEDS` | How many of the frozen seeds a new run cross-validates with, from the first. Default: 2 |
+| `MLTEAM_NOTEBOOK_LIMIT` | The most entries `mlteam notebook search` shows, unless `--limit` says otherwise. Default: 50 |
 | `MLTEAM_MAX_PROPOSALS`, `MLTEAM_NO_PROGRESS_LIMIT`, `MLTEAM_MAX_REFUSALS*` | When a campaign of proposals ends. Defaults: 10 proposals, 5 rounds, 3 refused repeats in a row and 10 in all. Not used by a command yet |
 | `MLTEAM_MIN_GAIN`, `MLTEAM_GUARD_HARD_LIMITS` | The smallest gain worth accepting, and the most each guard metric may get worse (`accuracy=0.01`). No default: no proposal is judged until both are set. Not used by a command yet |
 | `MLTEAM_ACCEPT_POLICY`, `MLTEAM_PRIMARY_METRIC`, `MLTEAM_SCREEN_SEEDS`, `MLTEAM_FAMILY_ALPHA`, `MLTEAM_GUARD_METRICS`, `MLTEAM_GUARD_T` | The rest of the [acceptance rule](docs/adr/0007-acceptance-and-caps.md). See `.env.example` |

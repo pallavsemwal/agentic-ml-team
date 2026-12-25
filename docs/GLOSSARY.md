@@ -42,7 +42,9 @@
 
 **Evaluator sandbox** — Where the evaluator runs a model package. No network.
 
-**Lab notebook** — Typed rows in Postgres (`hypothesis`, `result`, `decision`) with full-text search. Agents read it through a query tool, never loaded whole into a prompt.
+**Lab notebook** — Typed rows in Postgres (`hypothesis`, `result`, `decision`), each on one experiment, with the statuses above and full-text search. Agents read it through fixed queries over views that leave out private notes, such as raw evaluator errors.
+
+**Compact view** — The notebook in short: one entry per experiment with its hypothesis, proposal type, status, key result and reason (planning doc 9.1). A failed implementation reads as untested.
 
 **Approval gate** — A step that pauses for the user: a full GPU run, dropping a column, changing the split, opening the test set.
 

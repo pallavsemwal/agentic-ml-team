@@ -26,7 +26,7 @@ import pyarrow.parquet as pq
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import baseline, jobs
+from agentic_ml_team import baseline, jobs, notebook
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
 from agentic_ml_team.execution import Executor, Fit, StaleAttempt
 from agentic_ml_team.frozen import development_folds, require_rules
@@ -279,6 +279,15 @@ def _record_failure(engine: Engine, run: Run, fit: Fit, cause: Outcome, reason: 
         attempt = _current_attempt(session, run, fit)
         job = session.get_one(LogicalJob, attempt.logical_job_id)
         job.status, job.status_reason = cause, reason
+        notebook.record(
+            session,
+            job.experiment_id,
+            notebook.EntryKind.RESULT,
+            "cross_validate",
+            f"Fold {job.fold + 1}, seed {job.seed}, try {attempt.number}: scoring its model failed",
+            status=cause,
+            private_note=reason,
+        )
 
 
 def _current_attempt(session: Session, run: Run, fit: Fit) -> Attempt:
@@ -295,12 +304,42 @@ def _current_attempt(session: Session, run: Run, fit: Fit) -> Attempt:
 
 
 def _crown(engine: Engine, run: Run) -> None:
-    """Record the run's baseline as its champion 1, unless it already is."""
+    """Record the run's baseline as its champion 1, unless it already is, and its result."""
     with Session(engine) as session, session.begin():
         lock_run(session, run.id)
+        _note_result(session, run.id)
         experiment = jobs.current(session, run.id).experiment
         if session.get(Champion, (run.id, 1)) is None:
             session.add(Champion(run_id=run.id, number=1, experiment_id=experiment.id))
+            crowned = "Champion 1 of the run: it is the baseline, so no rule had to judge it"
+            notebook.record(
+                session,
+                experiment.id,
+                notebook.EntryKind.DECISION,
+                "cross_validate",
+                crowned,
+            )
+
+
+def _note_result(session: Session, run_id: UUID) -> None:
+    """Put the finished cross-validation in the notebook."""
+    found = report(session, run_id)
+    if found is None or not found.noise:
+        return  # Another command has set folds back since.
+    loss, error = found.noise["log_loss"], found.noise["accuracy"]
+    se = "" if loss.se is None else f" (standard error {loss.se:.4f})"
+    notebook.record(
+        session,
+        found.experiment.id,
+        notebook.EntryKind.RESULT,
+        "cross_validate",
+        f"Cross-validated log loss {loss.mean:.4f}{se}, accuracy {1 - error.mean:.4f}, "
+        f"over {found.n_folds} folds x {found.n_seeds} seeds",
+        status=Outcome.EVALUATED,
+        details={
+            metric: {"mean": noise.mean, "se": noise.se} for metric, noise in found.noise.items()
+        },
+    )
 
 
 @dataclass(frozen=True)

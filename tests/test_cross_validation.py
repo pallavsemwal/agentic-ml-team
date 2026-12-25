@@ -158,6 +158,11 @@ FITS = """
     LEFT JOIN results r ON r.attempt_id = a.id WHERE j.split = 'cv' ORDER BY a.created_at
 """
 
+NOTEBOOK = """
+    SELECT kind, status::text, summary, details, private_note FROM notebook_entries
+    WHERE step = 'cross_validate' ORDER BY id
+"""
+
 
 def test_baseline_is_scored_on_every_fold_and_seed(
     db: Engine, data: Path, tmp_path: Path, runs_root: Path
@@ -211,10 +216,19 @@ def test_baseline_is_scored_on_every_fold_and_seed(
     check_folds_train_for_log_loss_whatever_the_frozen_metric(db, data)
 
     page_shows_the_folds(run_row["id"])
+    written = query(db, NOTEBOOK)
+    assert [(entry["kind"], entry["status"]) for entry in written] == [
+        ("result", "evaluated"), ("decision", None),
+    ]  # fmt: skip
+    assert f"Cross-validated log loss {losses.mean():.4f} (standard error" in written[0]["summary"]
+    assert "over 2 folds x 2 seeds" in written[0]["summary"]
+    assert written[0]["details"]["log_loss"]["mean"] == pytest.approx(losses.mean())
+    assert written[1]["summary"].startswith("Champion 1 of the run")
 
     again = run(data)
     assert again.exit_code == 0, again.output
     assert len(query(db, FITS)) == len(fits)
+    assert query(db, NOTEBOOK) == written
 
 
 def page_shows_the_folds(run_id: UUID) -> None:
@@ -317,6 +331,9 @@ def test_failed_fold_is_tried_again_and_the_others_are_kept(
     assert len(view.attempts) == 1  # The folds' attempts are not the run's.
     assert "Fold 1, seed 1, try 1" in [problem.what for problem in view.problems]
     before = query(db, FITS)
+    [noted] = query(db, NOTEBOOK)
+    assert noted["status"] == "implementation_failed"
+    assert noted["summary"] == "Fold 1, seed 1, try 1: training ended early: exited with code 1"
 
     (tmp_path / "fail-1").unlink()
     result = run(data)
@@ -390,6 +407,11 @@ def test_bad_probabilities_stop_at_that_fold(db: Engine, data: Path, tmp_path: P
         "finished",
         None,
     )
+    # What the evaluator said is kept from agents.
+    [noted] = query(db, NOTEBOOK)
+    assert noted["status"] == "undetermined"
+    assert noted["summary"] == "Fold 1, seed 0, try 1: scoring its model failed"
+    assert "must add up to 1" in noted["private_note"]
 
 
 @pytest.mark.parametrize("vanished", ["training", "scoring"])

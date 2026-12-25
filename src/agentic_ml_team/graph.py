@@ -28,7 +28,7 @@ from psycopg.rows import dict_row
 from sqlalchemy import Engine, make_url, text
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import agents, baseline, cross_validation, jobs, records
+from agentic_ml_team import agents, baseline, cross_validation, jobs, notebook, records
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
 from agentic_ml_team.execution import Executor, FitError
@@ -219,6 +219,8 @@ def _detect(team: Team, state: State) -> State:
         team.run_id, "data detective", team.models.detect, agents.detect_prompt(spec), DataReport
     )
     spec.data.summary, spec.data.findings = report.summary, report.findings
+    findings = [f"- {finding.what} ({finding.evidence})" for finding in report.findings]
+    _note(team, notebook.EntryKind.RESULT, "detect", "\n".join([report.summary, *findings]))
     spec.evidence.sources.append(Source(claim="data findings", source="data detective"))
     return {"spec": spec.model_dump()}
 
@@ -241,9 +243,9 @@ def _baseline(team: Team, state: State) -> State:
     spec.model.prediction = agents.constant(choice.strategy, target)
     spec.preprocessing.steps = ["none: the prediction is one value for every row"]
     spec.preprocessing.fitted_on = "training rows"
-    spec.evidence.sources.append(
-        Source(claim=f"{choice.strategy} baseline: {choice.reason}", source="baseline builder")
-    )
+    claim = f"{choice.strategy} baseline: {choice.reason}"
+    spec.evidence.sources.append(Source(claim=claim, source="baseline builder"))
+    _note(team, notebook.EntryKind.DECISION, "baseline", claim)
     return {"spec": spec.model_dump()}
 
 
@@ -264,7 +266,15 @@ def _autogluon(team: Team, spec: ModelSpec, options: baseline.Options) -> State:
     spec.preprocessing.fitted_on = "training rows"
     claim = f"AutoGluon {settings.preset} for {settings.time_limit_s} s: {settings.reason}"
     spec.evidence.sources.append(Source(claim=claim, source="baseline builder"))
+    dropped = [f"- drop {column.name}: {column.reason}" for column in settings.drop_columns]
+    _note(team, notebook.EntryKind.DECISION, "baseline", "\n".join([claim, *dropped]))
     return {"spec": spec.model_dump()}
+
+
+def _note(team: Team, kind: notebook.EntryKind, step: str, summary: str) -> None:
+    with Session(team.engine) as session, session.begin():
+        experiment = jobs.current(session, team.run_id).experiment
+        notebook.record(session, experiment.id, kind, step, summary)
 
 
 def _run(team: Team, state: State) -> State:

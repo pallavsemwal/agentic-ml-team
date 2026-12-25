@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.orm import Session
 
+from agentic_ml_team import notebook
 from agentic_ml_team.store import (
     ATTEMPT_ACTIVE,
     Attempt,
@@ -84,6 +85,7 @@ def record_experiment(session: Session, run: Run, *, hypothesis: str, seed: int)
     session.flush()
     session.add(attempt)
     session.flush()
+    notebook.record(session, experiment.id, notebook.EntryKind.HYPOTHESIS, "start", hypothesis)
     return Current(experiment, job, attempt)
 
 

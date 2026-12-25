@@ -65,6 +65,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | --- | --- |
 | `store.py` | The Postgres tables |
 | `jobs.py` | Experiments, logical jobs, attempts and results |
+| `notebook.py` | The lab notebook: `record` adds an entry; the compact view and the searches read it |
 | `spend.py` | Costs and caps |
 | `records.py` | Records each step and LLM call as it starts and ends |
 | `tracking.py` | Copies results to MLflow |

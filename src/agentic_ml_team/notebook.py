@@ -1,0 +1,289 @@
+"""Lab notebook: what each experiment tried, what came of it and what was decided.
+
+**Writing.** ``record`` adds one entry. Call it in the transaction that changes the records the
+entry describes, so that one never lacks the other. A graph step with nothing else to write opens
+its own::
+
+    with Session(engine) as session, session.begin():
+        notebook.record(session, experiment_id, EntryKind.RESULT, "diagnose",
+                        "Errors are highest where age is missing", details={"slices": [...]})
+
+An experiment's ID is ``jobs.current(session, run_id).experiment.id``. An entry is one of:
+
+- ``HYPOTHESIS``: what is tested. It has no status.
+- ``RESULT``: what a step found or how it failed. Its status, if any, is the outcome of what the
+  entry describes, which may be a single fold.
+- ``DECISION``: what was chosen, and why. Only a decision can be ``ACCEPTED`` or ``REJECTED``, so
+  a broken implementation is never recorded as a rejected hypothesis (planning doc 8.3).
+
+**What agents may see.** Agents read ``summary`` and ``details``, so neither may hold evaluator
+errors, values or labels of single rows, or anything about the sealed test set. Text like that
+goes in ``private_note``, which only the user sees.
+
+**Reading.** Agents get ``compact_view`` and ``search_run``: fixed queries, for one run, over
+database views without the private notes (planning doc 10.2). ``search`` is for the user. Which
+agent may read the notebook at all is up to whoever builds its input: the critic may not
+(planning doc 9.2).
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import (
+    Column,
+    ColumnElement,
+    MetaData,
+    Table,
+    Text,
+    func,
+    literal_column,
+    select,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Session
+
+from agentic_ml_team.records import storable
+from agentic_ml_team.store import (
+    Attempt,
+    Experiment,
+    JobSplit,
+    LogicalJob,
+    NotebookEntry,
+    Outcome,
+    Run,
+)
+
+
+class EntryKind(StrEnum):
+    HYPOTHESIS = "hypothesis"
+    RESULT = "result"
+    DECISION = "decision"
+
+
+# How a reader should take each status. Only ACCEPTED and REJECTED say anything about the idea.
+MEANING = {
+    Outcome.PENDING: "not run yet",
+    Outcome.RUNNING: "running",
+    Outcome.FINISHED: "trained, not scored yet",
+    Outcome.EVALUATED: "scored, not judged",
+    Outcome.ACCEPTED: "tested: it beat the champion",
+    Outcome.REJECTED: "tested: it did not beat the champion",
+    Outcome.IMPLEMENTATION_FAILED: "untested: its code did not work",
+    Outcome.INVALID_PACKAGE: "untested: its model package was not valid",
+    Outcome.INFRASTRUCTURE_FAILED: "untested: the infrastructure failed",
+    Outcome.EVALUATION_FAILED: "untested: the evaluation failed",
+    Outcome.UNDETERMINED: "untested: scoring failed, and the cause is not known",
+    Outcome.CANCELLED: "untested: cancelled",
+    Outcome.STOPPED: "untested: stopped at a spend cap",
+}
+
+# How Postgres splits text into words and matches their forms.
+_ENGLISH: ColumnElement[Any] = literal_column("'english'::regconfig")
+
+# Kept out of the models' metadata, which Alembic compares with the database's tables.
+_views = MetaData()
+_STATUS = NotebookEntry.__table__.c.status.type
+_ENTRIES = Table(
+    "notebook_for_agents",
+    _views,
+    *(Column(name) for name in ("id", "run_id", "experiment", "attempt")),
+    Column("kind", Text),
+    Column("step", Text),
+    Column("status", _STATUS),
+    Column("summary", Text),
+    Column("details", JSONB),
+    Column("created_at"),
+)
+_COMPACT = Table(
+    "notebook_compact",
+    _views,
+    *(Column(name) for name in ("run_id", "experiment", "hypothesis", "proposal_type")),
+    Column("status", _STATUS),
+    *(Column(name) for name in ("key_result", "reason")),
+)
+
+
+def record(
+    session: Session,
+    experiment_id: UUID,
+    kind: EntryKind,
+    step: str,
+    summary: str,
+    *,
+    status: Outcome | None = None,
+    details: dict[str, Any] | None = None,
+    private_note: str | None = None,
+) -> None:
+    """Add an entry to the experiment's current attempt.
+
+    A repeat of an entry of that attempt adds nothing, so a step that is resumed and does its work
+    again can record it again. ``details`` is JSON: numbers to look up later.
+    """
+    if not summary.strip():
+        raise ValueError("a notebook entry needs a summary")
+    if status in (Outcome.PENDING, Outcome.RUNNING):
+        raise ValueError(f"nothing has come of it yet: it is {status}")
+    if status is not None and kind == EntryKind.HYPOTHESIS:
+        raise ValueError("a hypothesis has no status; record the outcome as a result or decision")
+    if status in (Outcome.ACCEPTED, Outcome.REJECTED) and kind != EntryKind.DECISION:
+        raise ValueError(f"only a decision can be {status}")
+    attempt = session.scalar(
+        select(func.max(Attempt.number))
+        .join(LogicalJob, LogicalJob.id == Attempt.logical_job_id)
+        .where(LogicalJob.experiment_id == experiment_id, LogicalJob.split == JobSplit.HOLDOUT)
+    )
+    entry = NotebookEntry(
+        experiment_id=experiment_id,
+        attempt=attempt or 1,
+        kind=kind.value,
+        step=step,
+        status=status,
+        summary=storable(summary.strip()),
+        details=details or {},
+        private_note=None if private_note is None else storable(private_note),
+    )
+    same = select(NotebookEntry.id).where(
+        *(
+            getattr(NotebookEntry, name).is_not_distinct_from(getattr(entry, name))
+            for name in (
+                "experiment_id", "attempt", "kind", "step", "status", "summary", "details",
+                "private_note",
+            )
+        )
+    )  # fmt: skip
+    if session.scalar(same.limit(1)) is None:
+        session.add(entry)
+        session.flush()
+
+
+@dataclass(frozen=True)
+class CompactEntry:
+    """One experiment, as agents see it."""
+
+    experiment: int
+    proposal_type: str
+    hypothesis: str
+    status: Outcome
+    key_result: str | None
+    reason: str | None
+
+
+def compact_view(session: Session, run_id: UUID) -> list[CompactEntry]:
+    """The run's whole notebook in short: one entry per experiment, oldest first."""
+    names = CompactEntry.__dataclass_fields__
+    query = (
+        select(*(_COMPACT.c[name] for name in names))
+        .where(_COMPACT.c.run_id == run_id)
+        .order_by(_COMPACT.c.experiment)
+    )
+    return [CompactEntry(**row) for row in session.execute(query).mappings()]
+
+
+def render(entries: Sequence[CompactEntry]) -> str:
+    """The compact view as text for a prompt. Nothing is cut."""
+    if not entries:
+        return "The notebook is empty."
+    lines = []
+    for entry in entries:
+        lines.append(f"Experiment {entry.experiment} ({entry.proposal_type}): {entry.hypothesis}")
+        lines.append(f"  Status: {entry.status} ({MEANING[entry.status]})")
+        if entry.key_result is not None:
+            lines.append(f"  Result: {entry.key_result}")
+        if entry.reason is not None:
+            lines.append(f"  Reason: {entry.reason}")
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class AgentEntry:
+    """One entry, as agents see it."""
+
+    experiment: int
+    attempt: int
+    kind: str
+    step: str
+    status: Outcome | None
+    summary: str
+    details: dict[str, Any]
+    created_at: datetime
+
+
+def search_run(
+    session: Session,
+    run_id: UUID,
+    *,
+    limit: int,
+    words: str = "",
+    kind: EntryKind | None = None,
+    status: Outcome | None = None,
+) -> list[AgentEntry]:
+    """The run's latest entries that match everything given, newest first: for agents."""
+    entries = _ENTRIES.c
+    query = select(*(entries[name] for name in AgentEntry.__dataclass_fields__)).where(
+        entries.run_id == run_id
+    )
+    text = entries.step + " " + entries.summary
+    query = query.where(*_matching(text, entries.kind, entries.status, words, kind, status))
+    found = session.execute(query.order_by(entries.id.desc()).limit(limit)).mappings()
+    return [AgentEntry(**row) for row in found]
+
+
+@dataclass(frozen=True)
+class Found:
+    """One entry, as the user sees it, with where it belongs."""
+
+    entry: NotebookEntry
+    experiment: int
+    run_key: str
+
+
+def search(
+    session: Session,
+    *,
+    limit: int | None,
+    words: str = "",
+    run_id: UUID | None = None,
+    kind: EntryKind | None = None,
+    status: Outcome | None = None,
+) -> list[Found]:
+    """The latest entries that match everything given, newest first: for the user.
+
+    ``words`` is a web-style search: every word must appear in some form, ``"..."`` is a phrase and
+    ``or`` gives a choice. It covers private notes, so agents must not get this function.
+    """
+    query = (
+        select(NotebookEntry, Experiment.number, Run.run_key)
+        .join(Experiment, Experiment.id == NotebookEntry.experiment_id)
+        .join(Run, Run.id == Experiment.run_id)
+    )
+    if run_id is not None:
+        query = query.where(Run.id == run_id)
+    note = func.coalesce(NotebookEntry.private_note, "")
+    text = NotebookEntry.step + " " + NotebookEntry.summary + " " + note
+    conditions = _matching(text, NotebookEntry.kind, NotebookEntry.status, words, kind, status)
+    query = query.where(*conditions).order_by(NotebookEntry.id.desc()).limit(limit)
+    return [Found(entry, number, key) for entry, number, key in session.execute(query)]
+
+
+def _matching(
+    text: ColumnElement[Any],
+    kind_column: Any,
+    status_column: Any,
+    words: str,
+    kind: EntryKind | None,
+    status: Outcome | None,
+) -> list[ColumnElement[bool]]:
+    """The conditions both searches share. Everything given is a bound parameter."""
+    conditions: list[ColumnElement[bool]] = []
+    if words.strip():
+        wanted = func.websearch_to_tsquery(_ENGLISH, storable(words))
+        conditions.append(func.to_tsvector(_ENGLISH, text).bool_op("@@")(wanted))
+    if kind is not None:
+        conditions.append(kind_column == kind.value)
+    if status is not None:
+        conditions.append(status_column == status)
+    return conditions
