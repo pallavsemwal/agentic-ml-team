@@ -107,7 +107,8 @@ class Evaluator:
         # A new, unpredictable shuffle each time. If the order could be worked out, a package
         # could read labels from it when the data is sorted by target.
         shuffle = np.random.default_rng().permutation(len(rows))
-        features = table.drop_columns([target]).take(pa.array(rows[shuffle]))
+        # Take the rows first: a table without columns, when all there is is the target, has none.
+        features = table.take(pa.array(rows[shuffle])).drop_columns([target])
         features = features.append_column(ROW_ID, pa.array(range(features.num_rows), pa.int64()))
 
         self._work_dir.mkdir(parents=True, exist_ok=True)
