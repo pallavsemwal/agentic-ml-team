@@ -225,14 +225,9 @@ class Executor:
 
     def logs(self, run: Run) -> str:
         """Return the logs of the run's current attempt."""
-        if run.status == RunStatus.RUNNING:
-            with Session(self._engine) as session:
-                attempt = jobs.current(session, run.id).attempt
-            output = self._worker.logs(_job_ref(attempt))
-            if output is not None:
-                return output
-        path = self._log_path(run)
-        return path.read_text(encoding="utf-8") if path.exists() else ""
+        with Session(self._engine) as session:
+            attempt = jobs.current(session, run.id).attempt
+        return read_logs(self._worker, self._runs_dir, run.id, attempt)
 
     def publish(self, run: Run) -> None:
         """Copy an ended run's results to MLflow, with the scores of its model package."""
@@ -365,7 +360,21 @@ class Executor:
         return self._runs_dir / str(run.id) / "outputs" / f"attempt-{run.attempt}"
 
     def _log_path(self, run: Run) -> Path:
-        return self._runs_dir / str(run.id) / "logs" / f"attempt-{run.attempt}.log"
+        return _log_file(self._runs_dir, run.id, run.attempt)
+
+
+def read_logs(worker: Worker, runs_dir: Path, run_id: UUID, attempt: Attempt) -> str:
+    """The logs of one attempt of a run: from the worker while its job runs, then as saved."""
+    if attempt.state == AttemptState.RUNNING:
+        output = worker.logs(_job_ref(attempt))
+        if output is not None:
+            return output
+    path = _log_file(runs_dir, run_id, attempt.number)
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def _log_file(runs_dir: Path, run_id: UUID, number: int) -> Path:
+    return runs_dir / str(run_id) / "logs" / f"attempt-{number}.log"
 
 
 def _job_ref(attempt: Attempt) -> str:

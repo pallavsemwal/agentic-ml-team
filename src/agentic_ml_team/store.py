@@ -12,6 +12,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
@@ -50,6 +51,9 @@ class RunStatus(StrEnum):
 
 
 ACTIVE = (RunStatus.CREATED, RunStatus.RUNNING)
+
+# The steps of the supervisor graph (``graph``), in order.
+STEPS = ("detect", "baseline", "run", "evaluate")
 
 
 class Outcome(StrEnum):
@@ -395,6 +399,54 @@ class Cost(Base):
     usd: Mapped[Decimal] = mapped_column(Numeric(12, 6))
 
 
+class Step(Base):
+    """One time a step of the supervisor graph ran. A resumed step has a row for each time.
+
+    A row without ``ended_at`` is still running, or its command was killed.
+    """
+
+    __tablename__ = "steps"
+    __table_args__ = (Index("ix_steps_run_id", "run_id"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", name="fk_steps_run_id"))
+    attempt: Mapped[int]
+    name: Mapped[str] = mapped_column(Text)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class LlmCall(Base):
+    """One call to a model: what an agent was given, and what came back.
+
+    A reply that could not be used has a ``problem``, and the agent is asked again. A call that
+    got no usable answer from the provider at all has an ``error``.
+    """
+
+    __tablename__ = "llm_calls"
+    __table_args__ = (Index("ix_llm_calls_run_id", "run_id"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", name="fk_llm_calls_run_id"))
+    attempt: Mapped[int]
+    agent: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    # Counts the tries at one question from 1.
+    number: Mapped[int]
+    prompt: Mapped[str] = mapped_column(Text)
+    # The JSON schema the reply had to fit, which the model is given too.
+    reply_schema: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    reply: Mapped[str | None] = mapped_column(Text)
+    problem: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    input_tokens: Mapped[int | None]
+    output_tokens: Mapped[int | None]
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Decision(Base):
     """A request for the user's approval and, once ``verdict`` is set, their answer."""
 
@@ -426,14 +478,19 @@ class Decision(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-def connect(url: str) -> Engine:
+def connect(url: str, *, read_only: bool = False) -> Engine:
     """An engine whose connections close when they are returned.
 
     Each command makes its own engines and never disposes of them. Pooled, their idle
     connections stayed open as long as the process did, which ran a test session (many commands
     in one process) out of Postgres connections. A command is short-lived, so a pool saved little.
+
+    With ``read_only``, Postgres refuses every write.
     """
-    return create_engine(url, poolclass=NullPool, connect_args={"connect_timeout": 5})
+    options: dict[str, Any] = {"connect_timeout": 5}
+    if read_only:
+        options["options"] = "-c default_transaction_read_only=on"
+    return create_engine(url, poolclass=NullPool, connect_args=options)
 
 
 def insert_run(
