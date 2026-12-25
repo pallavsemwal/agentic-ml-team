@@ -266,7 +266,7 @@ def test_page_follows_a_run_and_explains_its_failure(
     assert row.driven and row.dataset.startswith("titanic@")
     assert live is not None
     [attempt] = live.attempts
-    assert [s.status for s in attempt.steps] == ["running", "waiting", "waiting", "waiting"]
+    assert [s.status for s in attempt.steps] == ["running"] + ["waiting"] * 4
     assert "data detective, try 1: refused" in text_then
     assert "data detective, try 2: waiting for the reply" in text_then
     assert "Your previous reply was not accepted" in text_then
@@ -276,7 +276,7 @@ def test_page_follows_a_run_and_explains_its_failure(
     ended = queries.load_run(db, run_id)
     assert ended is not None and not ended.row.driven
     [attempt] = ended.attempts
-    assert [s.status for s in attempt.steps] == ["done", "done", "failed", "not run"]
+    assert [s.status for s in attempt.steps] == ["done", "done", "failed", "not run", "not run"]
     assert all(s.started and s.ended and s.started <= s.ended for s in attempt.steps[:3])
     assert queries.total_cost(attempt.calls) == ended.row.run.cost_usd > 0
     text_now = shown(open_page(run_id))
