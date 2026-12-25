@@ -202,7 +202,9 @@ def call_view(call: LlmCall, *, driven: bool) -> None:
         st.subheader(f"{call.agent}, try {call.number}: {status}", anchor=False)
         cost = "not known" if call.cost_usd is None else dollars(call.cost_usd)
         time = "" if call.ended_at is None else f" for {elapsed(call.started_at, call.ended_at)}"
-        tokens = f"{call.input_tokens or 0} tokens in, {call.output_tokens or 0} out"
+        tokens = "Tokens: not known"
+        if call.input_tokens is not None:
+            tokens = f"Tokens: {call.input_tokens} in, {call.output_tokens} out"
         st.text(
             f"Model: {call.model}   |   Cost: {cost}   |   {tokens}   |   "
             f"{clock(call.started_at)}{time}"
