@@ -308,6 +308,17 @@ def test_missing_container_ends_the_run_and_keeps_saved_logs(
         assert result.exit_code == 0, result.output
         assert "Status: failed: the job's container no longer exists" in result.output
     assert mlteam("logs", row(db)["run_key"]).output == "saved earlier\n"
+    with db.connect() as connection:
+        ends = connection.execute(
+            text(
+                "SELECT a.state::text, j.status::text, e.status::text, r.state::text "
+                "FROM attempts a JOIN logical_jobs j ON j.id = a.logical_job_id "
+                "JOIN experiments e ON e.id = j.experiment_id "
+                "JOIN reservations r ON r.attempt_id = a.id"
+            )
+        ).all()
+    # Docker's fault, not the agent's.
+    assert ends == [("lost", "infrastructure_failed", "infrastructure_failed", "settled")]
 
 
 @pytest.mark.parametrize("started", [False, True])

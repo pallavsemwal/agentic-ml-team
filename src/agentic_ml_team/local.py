@@ -32,6 +32,7 @@ WARNING = (
 )
 _ID = "local:"
 _ENVIRONMENT = "local-env:"
+_GONE = "the job's process no longer exists"
 _READY = "ready"  # Marks an environment whose requirements are all installed.
 
 # All that a job gets of mlteam's environment, so that no key or password is handed to it.
@@ -153,7 +154,9 @@ class LocalWorker:
             return job.name
         supervisor = subprocess.Popen(
             [sys.executable, "-m", "agentic_ml_team.local_job", str(folder)],
-            cwd=folder,
+            # Not the job's folder: Windows does not delete a folder that a process is in, and
+            # this one takes a moment to exit after it has released its lock.
+            cwd=self._jobs,
             env=_environment(folder),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -172,7 +175,7 @@ class LocalWorker:
     def status(self, job_id: str) -> JobStatus:
         folder = self._jobs / job_id
         if not folder.exists():
-            return JobStatus(JobState.FAILED, "the job's process no longer exists")
+            return JobStatus(JobState.FAILED, _GONE, lost=True)
         if not (folder / local_job.STARTED).exists():
             return JobStatus(JobState.RUNNING)
         started = _read_json(folder / local_job.STARTED)["at"]
@@ -187,7 +190,7 @@ class LocalWorker:
             return JobStatus(JobState.FAILED, reason, runtime_s)
         runtime_s = max(time.time() - started, 0)
         if ended:
-            return JobStatus(JobState.FAILED, "the job's process no longer exists", runtime_s)
+            return JobStatus(JobState.FAILED, _GONE, runtime_s, lost=True)
         return JobStatus(JobState.RUNNING, runtime_s=runtime_s)
 
     def logs(self, job_id: str) -> str | None:

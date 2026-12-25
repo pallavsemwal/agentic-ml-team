@@ -71,6 +71,8 @@ class JobStatus:
     state: JobState
     reason: str | None = None
     runtime_s: float = 0
+    # The job disappeared without recording an end: the backend's fault, not the job's.
+    lost: bool = False
 
 
 class Worker(Protocol):
@@ -128,7 +130,7 @@ class DockerWorker:
     def status(self, job_id: str) -> JobStatus:
         container = self._inspect(job_id)
         if container is None:
-            return JobStatus(JobState.FAILED, "the job's container no longer exists")
+            return JobStatus(JobState.FAILED, "the job's container no longer exists", lost=True)
         state = container["State"]
         if state["Status"] == "created":
             return JobStatus(JobState.RUNNING)
