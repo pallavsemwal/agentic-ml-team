@@ -1,0 +1,80 @@
+# Codebase map
+
+The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `graph.py`, then
+`execution.py`.
+
+## Modules
+
+**Commands and settings**
+
+| Module | What it does |
+| --- | --- |
+| `cli.py` | Every `mlteam` command. Turns errors into short messages |
+| `config.py` | Settings from the environment and `.env` |
+| `errors.py` | `MlteamError`, the base for errors a user can act on |
+
+**The agents**
+
+| Module | What it does |
+| --- | --- |
+| `graph.py` | The four steps, their order, checkpoints and resuming |
+| `agents.py` | The prompts, and checks on the agents' choices |
+| `spec.py` | The model spec and the shape each reply must have |
+| `llm.py` | Asks a model, charges the cost, asks again if the reply is invalid |
+| `providers.py` | The Claude and OpenAI clients |
+| `models.py` | Model names and prices |
+| `tools.py` | Registry for agent tools. Refuses any tool that could approve something or open the test set. No agent uses tools yet |
+
+**Running jobs**
+
+| Module | What it does |
+| --- | --- |
+| `runs.py`, `run_key.py` | Start or retry a run; build its key |
+| `workspace.py` | Creates the run's folder, which is its own Git repo |
+| `execution.py` | Submits, follows, cancels and records the run's job |
+| `worker.py` | Starts Docker containers with memory, CPU, time and network limits |
+| `packages.py` | Builds a model package into a Docker image |
+| `network.py`, `gateway.py` | The hosts a sandbox may reach, and the proxy that enforces it |
+| `untrusted.py` | Safe checks on files written by a job |
+
+**Data and scoring**
+
+| Module | What it does |
+| --- | --- |
+| `kaggle_data.py` | `mlteam data fetch` |
+| `splits.py`, `frozen.py` | Make the splits and folds; check they have not changed |
+| `evaluator.py` | Runs a model package and reads its predictions |
+| `scoring.py` | Freezes the rules; records validation and test scores |
+| `metrics.py` | accuracy, f1_macro, roc_auc, mae, rmse |
+| `approvals.py` | Approval requests and answers |
+
+**Records**
+
+| Module | What it does |
+| --- | --- |
+| `store.py` | The Postgres tables |
+| `jobs.py` | Experiments, logical jobs, attempts and results |
+| `spend.py` | Costs and caps |
+| `tracking.py` | Copies results to MLflow |
+
+## Outside `src/`
+
+| Path | What it is |
+| --- | --- |
+| `migrations/versions/` | Database changes, numbered in order |
+| `tests/` | Tests, with fake Claude and OpenAI servers |
+| `examples/titanic-hand-built/` | A small working model package |
+| `compose.yaml` | Local Postgres and MLflow |
+| `data/`, `runs/`, `evaluation/` | Created as you work. Ignored by Git |
+
+## Where do I change...?
+
+| To change | Look at |
+| --- | --- |
+| What an agent is asked | `agents.py` |
+| What an agent must answer | `spec.py`, then the step in `graph.py` |
+| The order of steps | `STEPS` and `_build` in `graph.py` |
+| A setting | `config.py`, `.env.example` and the main README |
+| A table | `store.py`, plus a new file in `migrations/versions/` |
+| A metric | `METRICS` in `metrics.py` |
+| A host a sandbox may reach | `network.py`, after reading [ADR 0006](../adr/0006-network-policy.md) |
