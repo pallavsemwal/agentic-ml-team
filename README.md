@@ -73,6 +73,16 @@ file, or added one with the same name as a new Kaggle file, the fetch stops and 
 `--overwrite` replaces it with Kaggle's. The Kaggle key or token is used only by this command
 and is never printed or recorded.
 
+`data fetch adult` gets Adult Income from the UCI Machine Learning Repository instead, with no key.
+UCI's two files become one, `data/adult/adult.csv`, with all 48,842 rows: `freeze` makes its own
+test set. Unknown values, `?` in UCI's files, are left empty. Use it like Titanic:
+
+```sh
+uv run mlteam data fetch adult
+uv run mlteam freeze --data data/adult/adult.csv --target income --metric accuracy
+uv run mlteam run --data data/adult/adult.csv --brief "Predict whether a person earns more than 50K a year" --budget 1
+```
+
 `freeze` fixes the target, metric and split for that version of the data, once. A run is
 refused until its data is frozen, and then gets only the training rows. Freezing also splits the
 development rows (all rows outside the sealed test set) into cross-validation folds, records the
@@ -318,6 +328,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | --- | --- |
 | `src/agentic_ml_team/cli.py` | Command-line entry point |
 | `src/agentic_ml_team/kaggle_data.py` | Downloading Kaggle data and recording its version |
+| `src/agentic_ml_team/uci_data.py` | Downloading Adult Income from UCI |
 | `src/agentic_ml_team/graph.py` | The supervisor graph: steps, checkpoints and resuming |
 | `src/agentic_ml_team/agents.py` | What each agent asks its model |
 | `src/agentic_ml_team/spec.py` | The model spec and each node's output schema |

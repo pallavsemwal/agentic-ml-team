@@ -56,6 +56,14 @@ uv run mlteam run --data data/titanic/train.csv --brief "Predict survival" --bud
 
 `freeze` is permanent for that version of the data, so check the target and metric first.
 
+**A bigger dataset?** Adult Income (48,842 rows) comes from UCI and needs no Kaggle account:
+
+```sh
+uv run mlteam data fetch adult
+uv run mlteam freeze --data data/adult/adult.csv --target income --metric accuracy
+uv run mlteam run --data data/adult/adult.csv --brief "Predict whether a person earns more than 50K a year" --budget 1
+```
+
 **No LLM key?** Use the example model, which skips the agents:
 
 ```sh

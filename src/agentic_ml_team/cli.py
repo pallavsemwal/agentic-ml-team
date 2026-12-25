@@ -59,31 +59,42 @@ app.add_typer(data_app, name="data")
 
 @data_app.command("fetch")
 def data_fetch(
-    competition: Annotated[str, typer.Argument(help="Kaggle competition, as in its URL.")],
+    dataset: Annotated[
+        str, typer.Argument(help="Kaggle competition, as in its URL; or adult, from UCI.")
+    ],
     overwrite: Annotated[
         bool,
         typer.Option(
             help="Replace fetched files you changed locally, and local files with the same "
-            "name as a new Kaggle file."
+            "name as a new fetched file."
         ),
     ] = False,
 ) -> None:
-    """Download a Kaggle competition's files and record their version.
+    """Download a dataset's files and record their version.
+
+    That is a Kaggle competition, or adult: Adult Income, from UCI, which needs no key.
 
     Files you add to the folder are kept. Fetched files you changed stop the fetch unless
     --overwrite is given.
     """
     from agentic_ml_team.kaggle_data import fetch, load_kaggle_settings
+    from agentic_ml_team.uci_data import ADULT, fetch_adult
 
     with _explain_errors():
-        fetched = fetch(load_kaggle_settings(), competition, overwrite=overwrite)
-    typer.echo(f"Fetched {competition} into {fetched.folder}")
+        settings = load_kaggle_settings()
+        if dataset == ADULT:
+            fetched = fetch_adult(
+                settings.data_dir, timeout_s=settings.kaggle_timeout_s, overwrite=overwrite
+            )
+        else:
+            fetched = fetch(settings, dataset, overwrite=overwrite)
+    typer.echo(f"Fetched {dataset} into {fetched.folder}")
     for name, digest in fetched.files.items():
         typer.echo(f"  {name}  sha256 {digest[:12]}")
     for label, names in (
         ("Restored missing", fetched.restored),
         ("Overwrote local changes to", fetched.replaced),
-        ("Removed, no longer on Kaggle", fetched.removed),
+        (f"Removed, no longer on {fetched.source}", fetched.removed),
         ("Kept local files", fetched.kept),
     ):
         if names:
@@ -93,7 +104,9 @@ def data_fetch(
     elif fetched.previous == fetched.version and not (fetched.restored or fetched.replaced):
         typer.echo(f"Version: {fetched.version[:12]} (unchanged)")
     elif fetched.previous == fetched.version:
-        typer.echo(f"Version: {fetched.version[:12]} (unchanged on Kaggle; local files repaired)")
+        typer.echo(
+            f"Version: {fetched.version[:12]} (unchanged on {fetched.source}; local files repaired)"
+        )
     else:
         typer.echo(
             f"Version: {fetched.version[:12]}, changed from {fetched.previous[:12]}. "

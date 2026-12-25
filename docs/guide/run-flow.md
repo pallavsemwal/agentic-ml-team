@@ -52,8 +52,9 @@ step LangGraph saves it to Postgres; this is called a checkpoint.
 
 ## Names worth knowing
 
-- **Run key**: `train@a1b2c3d4/ag-0a1b2c3d4e5f/s42/full` is dataset, data version, hypothesis, seed and rung.
-  The same key always means the same run. The dataset is named after the file, so `train.csv`
-  gives `train`.
+- **Run key**: `titanic@a1b2c3d4/ag-0a1b2c3d4e5f/s42/full` is dataset, data version, hypothesis, seed and rung.
+  The same key always means the same run. A file fetched with `mlteam data fetch` is
+  named after its dataset, so `data/titanic/train.csv` gives `titanic`; any other is named after
+  the file. Titanic runs from before this rule keep their `train@...` keys.
 - **Run ID**: a UUID. It names the run's folder. Commands accept either name.
 - **Attempt**: one try at a run. `--retry` adds one and starts again from the first step.

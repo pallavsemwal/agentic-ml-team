@@ -29,12 +29,25 @@ class RunKey:
 
 
 def dataset_name(data: Path) -> str:
-    """Name a dataset after its file or folder, using only characters safe in a run key."""
+    """Name a dataset after its file or folder, using only characters safe in a run key.
+
+    A file that ``mlteam data fetch`` put in a dataset's folder is named after the dataset, as
+    many of them are called ``train.csv``: ``titanic/train.csv`` is ``titanic``. Any other file in
+    that folder keeps its own name too: ``titanic/clean.csv`` is ``titanic-clean``.
+    """
     stem = data.name if data.is_dir() else data.stem
+    if record_file(data.parent).is_file():
+        fetched = data.parent.name
+        stem = fetched if stem.lower() in ("train", fetched) else f"{fetched}-{stem}"
     name = re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")
     if not name:
         raise ValueError(f"cannot name a dataset after {data.name!r}; use letters or digits")
     return name
+
+
+def record_file(folder: Path) -> Path:
+    """Where ``mlteam data fetch`` records what it put in a dataset's folder."""
+    return folder.parent / f"{folder.name}.mlteam.json"
 
 
 def hash_data(data: Path) -> str:
