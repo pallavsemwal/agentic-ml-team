@@ -251,9 +251,11 @@ def test_validation_failure_is_not_a_rejection(
 
     assert result.exit_code == 1, result.output
     [record] = records(db)
-    # The job ran and left its package; the experiment's evaluation is what failed.
+    # The job ran and left its package. Nothing says yet whether the package or the evaluator is
+    # to blame for the failed evaluation, and it is not a rejected hypothesis either way.
     assert (record["state"], record["job_status"]) == ("finished", "finished")
-    assert record["experiment_status"] == "evaluation_failed"
+    assert record["experiment_status"] == "undetermined"
+    assert record["experiment_status"] != "rejected"
     assert len(query(db, "SELECT 1 FROM results WHERE authoritative")) == 1
 
 

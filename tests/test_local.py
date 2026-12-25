@@ -1,8 +1,11 @@
 """The local backend, which runs jobs and model packages without Docker."""
 
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
+from uuid import UUID
 
 import numpy as np
 import pyarrow as pa
@@ -14,9 +17,12 @@ from typer.testing import CliRunner
 from agentic_ml_team import packages, worker
 from agentic_ml_team.cli import app
 from agentic_ml_team.config import Settings
+from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import Evaluator
+from agentic_ml_team.execution import Executor
 from agentic_ml_team.local import LocalPackages, LocalWorker
 from agentic_ml_team.packages import PackageError
+from agentic_ml_team.store import Run
 from agentic_ml_team.worker import Job, JobState, JobStatus, Limits, run_job
 
 # Predicts x > 0, which is wrong for every tenth row of the data.
@@ -174,7 +180,120 @@ def test_job_is_submitted_once_and_can_be_cancelled_by_another_worker(
     status = local.status("job")
     assert (status.state, status.reason) == (JobState.FAILED, "was cancelled")
     local.remove("job")
-    assert local.status("job") == JobStatus(JobState.FAILED, "the job's process no longer exists")
+    gone = JobStatus(JobState.FAILED, "the job's process no longer exists", lost=True)
+    assert local.status("job") == gone
+
+
+def test_removed_job_leaves_no_folder_while_its_supervisor_exits(
+    tmp_path: Path, local: LocalWorker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisors: list[subprocess.Popen[bytes]] = []
+    start = subprocess.Popen
+
+    def slow_to_exit(command: list[str], **options: Any) -> subprocess.Popen[bytes]:
+        code = (
+            "import sys, time; from pathlib import Path; from agentic_ml_team import local_job; "
+            "local_job.supervise(Path(sys.argv[1])); time.sleep(60)"
+        )
+        supervisors.append(start([sys.executable, "-c", code, command[-1]], **options))
+        return supervisors[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", slow_to_exit)
+    try:
+        status, logs = run_job(local, job(tmp_path, "print(1)"))
+
+        assert status.state is JobState.SUCCEEDED, logs
+        assert supervisors[0].poll() is None
+        assert not (tmp_path / "l" / "jobs" / "job").exists()
+    finally:
+        for supervisor in supervisors:
+            supervisor.kill()
+            supervisor.wait()
+
+
+def stage(runs_dir: Path, files: dict[str, str]) -> Path:
+    """What a submit does with the files of its job, without the database."""
+    executor = Executor.__new__(Executor)
+    executor._runs_dir = runs_dir
+    return executor._stage(Run(id=UUID(int=1), attempt=1), files)
+
+
+def test_resubmitted_files_are_reused_and_never_replaced(tmp_path: Path) -> None:
+    files = {"predict.py": "print(1)\n", "requirements.txt": ""}
+    folder = stage(tmp_path, files)
+    before = {path.name: path.stat() for path in [folder, *folder.iterdir()]}
+
+    assert stage(tmp_path, files) == folder
+
+    for changed in ({**files, "predict.py": "print(2)\n"}, {"predict.py": "print(1)\n"}):
+        with pytest.raises(MlteamError, match="mlteam cancel"):
+            stage(tmp_path, changed)
+    after = {path.name: path.stat() for path in [folder, *folder.iterdir()]}
+    assert {name: (s.st_ino, s.st_mtime_ns) for name, s in after.items()} == {
+        name: (s.st_ino, s.st_mtime_ns) for name, s in before.items()
+    }
+    assert (folder / "predict.py").read_text() == "print(1)\n"
+
+
+def test_submit_interrupted_while_writing_files_can_be_repeated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {"predict.py": "print(1)\n", "requirements.txt": ""}
+    write = Path.write_bytes
+
+    def interrupted(path: Path, content: bytes) -> int:
+        if path.name == "requirements.txt":
+            raise KeyboardInterrupt
+        return write(path, content)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            stage(tmp_path, files)
+
+    folder = stage(tmp_path, files)
+    assert {path.name: path.read_text() for path in folder.iterdir()} == files
+
+
+@pytest.mark.parametrize("vanished", ["training", "scoring"])
+def test_vanished_job_is_an_infrastructure_failure(
+    db: Engine,
+    runs_root: Path,
+    tmp_path: Path,
+    table: pa.Table,
+    freeze: Callable[[Path, str], None],
+    monkeypatch: pytest.MonkeyPatch,
+    vanished: str,
+) -> None:
+    monkeypatch.setenv("MLTEAM_WORKER_BACKEND", "local")
+    data = tmp_path / "titanic.parquet"
+    pq.write_table(table, data)
+    freeze(data, "survived")
+    submit = LocalWorker.submit
+
+    def submit_and_vanish(self: LocalWorker, job: Job) -> str:
+        job_id = submit(self, job)
+        if job.name.startswith("mlteam-evaluation-") == (vanished == "scoring"):
+            self.remove(job_id)
+        return job_id
+
+    monkeypatch.setattr(LocalWorker, "submit", submit_and_vanish)
+
+    result = CliRunner().invoke(app, ["run", "--data", str(data), "--brief", "b"])
+
+    assert result.exit_code == 1, result.output
+    assert "no longer exists" in result.output
+    with db.connect() as connection:
+        ends = connection.execute(
+            text(
+                "SELECT a.state::text, j.status::text, e.status::text, r.state::text "
+                "FROM attempts a JOIN logical_jobs j ON j.id = a.logical_job_id "
+                "JOIN experiments e ON e.id = j.experiment_id "
+                "JOIN reservations r ON r.attempt_id = a.id"
+            )
+        ).all()
+    trained = ("lost", "infrastructure_failed") if vanished == "training" else ("finished",) * 2
+    assert ends == [(*trained, "infrastructure_failed", "settled")]
 
 
 def test_docker_is_the_default_backend(monkeypatch: pytest.MonkeyPatch) -> None:

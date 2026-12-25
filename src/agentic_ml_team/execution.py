@@ -18,6 +18,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import baseline, jobs
+from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.packages import PackageError, build_package, prepare_environment
 from agentic_ml_team.spec import TrainingSettings
 from agentic_ml_team.spend import Caps, cap_reached, charge_compute, check_caps, remaining
@@ -271,10 +272,16 @@ class Executor:
             jobs.set_outcome(records, Outcome.FINISHED)
             self._record_package(session, run, records)
         else:
-            reason = cap or job.reason
-            jobs.end_attempt(session, attempt, AttemptState.FAILED, reason)
-            # A job that fails on its own runs code the agents chose.
-            outcome = Outcome.STOPPED if cap else Outcome.IMPLEMENTATION_FAILED
+            state, reason = AttemptState.FAILED, cap or job.reason
+            if job.lost:
+                state, reason = AttemptState.LOST, job.reason
+                outcome = Outcome.INFRASTRUCTURE_FAILED
+            elif cap:
+                outcome = Outcome.STOPPED
+            else:
+                # A job that fails on its own runs code the agents chose.
+                outcome = Outcome.IMPLEMENTATION_FAILED
+            jobs.end_attempt(session, attempt, state, reason)
             jobs.set_outcome(records, outcome, reason)
             run.status, run.status_reason = RunStatus.FAILED, reason
 
@@ -347,13 +354,29 @@ class Executor:
         path.write_text(output, encoding="utf-8", newline="\n")
 
     def _stage(self, run: Run, files: dict[str, str]) -> Path:
-        """Write a hand-built package's or a training's files where the job can mount them."""
+        """Write a hand-built package's or a training's files where the job can mount them.
+
+        An interrupted submit may have started the job, which then has the folder mounted. So a
+        folder that is there is never changed: it is used again if it holds the same files.
+        """
         folder = self._runs_dir / str(run.id) / "inputs" / f"attempt-{run.attempt}" / "package"
+        wanted = {Path(name).name: content.encode("utf-8") for name, content in files.items()}
         if folder.exists():
-            shutil.rmtree(folder)  # Left by a submit that was interrupted.
-        folder.mkdir(parents=True)
-        for name, content in files.items():
-            (folder / Path(name).name).write_bytes(content.encode("utf-8"))
+            if {path.name: path.read_bytes() for path in folder.iterdir()} != wanted:
+                raise MlteamError(
+                    f"the files of this attempt's job have changed since it was first submitted, "
+                    f"and it may be running with those in {folder}. Undo the change, or cancel "
+                    f"the run: mlteam cancel {run.id}"
+                )
+            return folder
+        # Renamed once complete, so that an interrupted write is never taken for the real one.
+        partial = folder.with_name("package.partial")
+        if partial.exists():
+            shutil.rmtree(partial)  # No job is ever given this one.
+        partial.mkdir(parents=True)
+        for name, content in wanted.items():
+            (partial / name).write_bytes(content)
+        partial.rename(folder)
         return folder
 
     def _output(self, run: Run) -> Path:
