@@ -15,6 +15,10 @@ from typing import Any
 DEFAULT_REPLIES = {
     "detect": {"summary": "A small synthetic table.", "findings": []},
     "baseline": {"strategy": "most_frequent", "reason": "The simplest honest baseline."},
+    "diagnose": {
+        "summary": "One slice is weak.",
+        "failures": [{"finding_id": "F1", "likely_cause": "Too few examples."}],
+    },
 }
 
 
@@ -52,7 +56,10 @@ class FakeClaude:
 
     def answer(self, body: dict[str, Any]) -> dict[str, Any]:
         properties = body["output_config"]["format"]["schema"]["properties"]
-        node = "detect" if "findings" in properties else "baseline"
+        if "failures" in properties:
+            node = "diagnose"
+        else:
+            node = "detect" if "findings" in properties else "baseline"
         with self._lock:
             self.requests.append((node, body))
             reply = self._script[node].popleft() if self._script[node] else Reply()

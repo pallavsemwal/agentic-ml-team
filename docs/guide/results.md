@@ -6,6 +6,7 @@
 uv run mlteam status <run>    # status, outcome, cost, settings and why, train time, score
 uv run mlteam logs <run>      # what the job's container printed
 uv run mlteam noise <run>     # log loss and Brier side by side, with their noise
+uv run mlteam diagnose <run> --data <file>   # where the champion fails, in aggregates
 ```
 
 `<run>` is the run key or run ID that `mlteam run` prints. The logs are the container's, not the
