@@ -169,9 +169,7 @@ class Executor:
             attempt = records.attempt
             jobs.reserve(session, run, attempt, self._cost(allowed.timeout_s))
             command = (*step, *arguments)
-            staged = (
-                None if package is None else self._stage(run, package, f"attempt-{run.attempt}")
-            )
+            staged = None if package is None else self._stage(run, package)
             job = Job(
                 attempt.submission_id,
                 image,
@@ -305,12 +303,19 @@ class Executor:
             allowed = replace(limits, timeout_s=self._affordable_s(session, run, limits))
             jobs.reserve(session, run, attempt, self._cost(allowed.timeout_s))
             session.add(_training_record(attempt, training))
+            # This attempt is new, so any job or files under its name are from a submit that was
+            # killed before it was recorded, perhaps with other settings. Nothing waits for it.
+            output = self._runs_dir / str(run.id) / "outputs" / name
+            self._worker.remove(attempt.submission_id)
+            for left in (self._inputs(run, name), output):
+                if left.exists():
+                    shutil.rmtree(left)
             job = Job(
                 attempt.submission_id,
                 image,
                 baseline.COMMAND,
                 data,
-                self._runs_dir / str(run.id) / "outputs" / name,
+                output,
                 allowed,
                 package=self._stage(run, files, name),
             )
@@ -346,10 +351,12 @@ class Executor:
                 path.write_text(output, encoding="utf-8", newline="\n")
             succeeded = status.state is JobState.SUCCEEDED
             state = AttemptState.FINISHED if succeeded else AttemptState.FAILED
+            failed = Outcome.STOPPED if stop or cap else Outcome.IMPLEMENTATION_FAILED
+            if status.lost:
+                state, failed = AttemptState.LOST, Outcome.INFRASTRUCTURE_FAILED
             jobs.end_attempt(session, attempt, state, status.reason)
             session.get_one(Training, attempt_id).train_s = status.runtime_s or None
             job = session.get_one(LogicalJob, attempt.logical_job_id)
-            failed = Outcome.STOPPED if stop or cap else Outcome.IMPLEMENTATION_FAILED
             job.status = Outcome.FINISHED if succeeded else failed
             job.status_reason = status.reason
         self._worker.remove(ref)
@@ -492,8 +499,7 @@ class Executor:
         An interrupted submit may have started the job, which then has the folder mounted. So a
         folder that is there is never changed: it is used again if it holds the same files.
         """
-        name = name or f"attempt-{run.attempt}"
-        folder = self._runs_dir / str(run.id) / "inputs" / name / "package"
+        folder = self._inputs(run, name or f"attempt-{run.attempt}")
         wanted = {Path(name).name: content.encode("utf-8") for name, content in files.items()}
         if folder.exists():
             if {path.name: path.read_bytes() for path in folder.iterdir()} != wanted:
@@ -512,6 +518,9 @@ class Executor:
             (partial / name).write_bytes(content)
         partial.rename(folder)
         return folder
+
+    def _inputs(self, run: Run, name: str) -> Path:
+        return self._runs_dir / str(run.id) / "inputs" / name / "package"
 
     def _output(self, run: Run) -> Path:
         return self._runs_dir / str(run.id) / "outputs" / f"attempt-{run.attempt}"

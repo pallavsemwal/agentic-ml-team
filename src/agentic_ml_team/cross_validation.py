@@ -1,5 +1,7 @@
 """Cross-validation of a run's experiment: one fit per frozen fold and seed (ADR 0004, 0007).
 
+A run uses the first few of the frozen seeds (MLTEAM_CV_SEEDS), so experiments stay paired.
+
 Every development row is scored, once per seed, by a model that did not train on it. The sealed
 test rows take no part. Each fit is a logical job. The evaluator runs the experiment's one model
 package with each fit's model, and the probabilities and per-row losses go to Postgres.
@@ -25,7 +27,7 @@ from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import baseline, jobs
-from agentic_ml_team.evaluator import EvaluationError, Evaluator
+from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
 from agentic_ml_team.execution import Executor, Fit
 from agentic_ml_team.frozen import development_folds, require_rules
 from agentic_ml_team.metrics import ROW_LOSSES
@@ -73,9 +75,14 @@ def cross_validate(
     data: Path,
     training: TrainingSettings,
     limits: Limits,
+    n_seeds: int,
     say: Callable[[str], None],
 ) -> None:
-    """Do the fits that are still missing, then record the experiment as champion 1."""
+    """Do the fits that are still missing, then record the experiment as champion 1.
+
+    It uses the first ``n_seeds`` frozen seeds, or all of them if fewer are frozen. Once it has
+    started, its number of seeds does not change.
+    """
     if run.package is None:
         raise ScoringError("this run did not produce a model package")
     if hash_data(data) != run.data_hash:
@@ -92,11 +99,23 @@ def cross_validate(
         )
 
     _record_lineage(engine, run, _config_hash(files(None)))
+    with Session(engine) as session, session.begin():
+        lock_run(session, run.id)
+        experiment = jobs.current(session, run.id).experiment
+        seeds = jobs.plan_folds(session, experiment, rules.n_folds, min(n_seeds, rules.n_seeds))
     done = _finished(engine, run)
-    total = rules.n_folds * rules.n_seeds
-    say(f"Cross-validating: {rules.n_folds} folds x {rules.n_seeds} seeds, {len(done)} done")
+    total = rules.n_folds * seeds
+    say(
+        f"Cross-validating: {rules.n_folds} folds x {seeds} of the {rules.n_seeds} frozen seeds, "
+        f"{len(done)} done"
+    )
+    if seeds != n_seeds:
+        why = (
+            "no more are frozen" if seeds == rules.n_seeds < n_seeds else "this run began with them"
+        )
+        say(f"  Seeds used: {seeds}, not the {n_seeds} of MLTEAM_CV_SEEDS: {why}")
     package = evaluator.resolve(run.package)
-    for seed in range(rules.n_seeds):
+    for seed in range(seeds):
         for fold in range(rules.n_folds):
             if (fold, seed) in done:
                 continue
@@ -149,7 +168,11 @@ def _score_fold(
             package, artifacts, table, held_out, rules.target, classes
         )
     except EvaluationError as error:
-        _record_failure(engine, run, fit, str(error).splitlines()[0])
+        # As for the run's own package: a vanished job says nothing about the package, and
+        # nothing checks yet whether the package or the evaluator is to blame for the rest.
+        lost = isinstance(error, ScoringJobLost)
+        cause = Outcome.INFRASTRUCTURE_FAILED if lost else Outcome.UNDETERMINED
+        _record_failure(engine, run, fit, cause, str(error).splitlines()[0])
         raise EvaluationError(f"fold {fold + 1} with seed {seed}: {error}") from error
     names = {name: index for index, name in enumerate(classes)}
     truth = np.array([names[str(label)] for label in labels.take(pa.array(held_out)).to_pylist()])
@@ -245,12 +268,12 @@ def _record(
         job.status, job.status_reason = Outcome.EVALUATED, None
 
 
-def _record_failure(engine: Engine, run: Run, fit: Fit, reason: str) -> None:
+def _record_failure(engine: Engine, run: Run, fit: Fit, cause: Outcome, reason: str) -> None:
     with Session(engine) as session, session.begin():
         lock_run(session, run.id)
         attempt = session.get_one(Attempt, fit.attempt_id)
         job = session.get_one(LogicalJob, attempt.logical_job_id)
-        job.status, job.status_reason = Outcome.EVALUATION_FAILED, reason
+        job.status, job.status_reason = cause, reason
 
 
 def _crown(engine: Engine, run: Run) -> None:
@@ -269,7 +292,8 @@ class Report:
     experiment: Experiment
     champion: int | None  # Its number, if it is one of the run's champions.
     n_folds: int
-    n_seeds: int
+    n_seeds: int  # How many it uses: the first of those the data was frozen with.
+    frozen_seeds: int
     done: int
     failed: int  # Jobs whose latest attempt failed.
     # For each metric, once every fold and seed is done. For accuracy it is that
@@ -296,11 +320,12 @@ def report(session: Session, run_id: UUID) -> Report | None:
     counts = {status: count for status, count in counted}
     if not counts or rules.n_folds is None or rules.n_seeds is None:
         return None
+    n_seeds = sum(counts.values()) // rules.n_folds  # Every job is recorded at the start.
     done = counts.pop(Outcome.EVALUATED, 0)
     waiting = (Outcome.PENDING, Outcome.RUNNING, Outcome.FINISHED)
     failed = sum(count for status, count in counts.items() if status not in waiting)
     noise, means = {}, {}
-    if done == rules.n_folds * rules.n_seeds:
+    if done == rules.n_folds * n_seeds:
         for metric in ROW_LOSSES:
             _, losses = loss_table(session, experiment.id, metric)
             noise[metric] = measure(losses)
@@ -308,7 +333,9 @@ def report(session: Session, run_id: UUID) -> Report | None:
     champion = session.scalar(
         select(Champion.number).where(Champion.experiment_id == experiment.id)
     )
-    return Report(experiment, champion, rules.n_folds, rules.n_seeds, done, failed, noise, means)
+    return Report(
+        experiment, champion, rules.n_folds, n_seeds, rules.n_seeds, done, failed, noise, means
+    )
 
 
 def loss_table(session: Session, experiment_id: UUID, metric: str) -> tuple[np.ndarray, np.ndarray]:

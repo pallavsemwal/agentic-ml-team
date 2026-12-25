@@ -23,14 +23,18 @@ from typer.testing import CliRunner, Result
 from agentic_ml_team import baseline, cross_validation
 from agentic_ml_team.cli import app
 from agentic_ml_team.cross_validation import code_commit, loss_table
+from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.execution import Executor
-from agentic_ml_team.local import LocalPackages
+from agentic_ml_team.local import LocalPackages, LocalWorker
 from agentic_ml_team.ui import page, queries
+from agentic_ml_team.worker import Job, JobState, JobStatus
 from fake_claude import FakeClaude, Reply
 
 pytestmark = pytest.mark.slow  # uses Postgres
 
 FOLDS, SEEDS = 2, 2
+FROZEN_SEEDS = 3  # A run uses the first SEEDS of them, the default.
+GONE = JobStatus(JobState.FAILED, "it vanished", lost=True)
 CHOICE = {
     "preset": "medium_quality",
     "time_limit_s": 5,
@@ -117,7 +121,8 @@ def data(
     monkeypatch.setenv("MLTEAM_WORKER_BACKEND", "local")
     monkeypatch.setenv("MLTEAM_BASELINE", "autogluon")
     monkeypatch.setenv("MLTEAM_N_FOLDS", str(FOLDS))
-    monkeypatch.setenv("MLTEAM_N_SEEDS", str(SEEDS))
+    monkeypatch.setenv("MLTEAM_N_SEEDS", str(FROZEN_SEEDS))
+    monkeypatch.setenv("MLTEAM_CV_SEEDS", "")  # the default, whatever .env says
     for name in ("DETECT", "BASELINE"):  # whatever .env says
         monkeypatch.setenv(f"MLTEAM_{name}_MODEL", "claude-sonnet-5-5")
     claude.script("baseline", *[Reply(CHOICE)] * 2)
@@ -285,6 +290,8 @@ def check_noise_shows_log_loss_and_brier_side_by_side(db: Engine) -> None:
     assert s_seed[0] > 0
     assert "(champion 1)" in result.output
     assert "48 development rows, 2 folds x 2 seeds = 4 fits" in result.output
+    assert "Seeds used: 2 of the 3 frozen with the data" in result.output
+    assert "With only 2 seeds" in result.output
 
 
 def test_failed_fold_is_tried_again_and_the_others_are_kept(
@@ -378,10 +385,93 @@ def test_bad_probabilities_stop_at_that_fold(db: Engine, data: Path, tmp_path: P
     assert "fold 1 with seed 0: each row's probabilities must add up to 1" in result.output
     [fit] = query(db, FITS)
     assert (fit["status"], fit["state"], fit["authoritative"]) == (
-        "evaluation_failed",
+        "undetermined",
         "finished",
         None,
     )
+
+
+@pytest.mark.parametrize("vanished", ["training", "scoring"])
+def test_vanished_fold_job_is_an_infrastructure_failure(
+    db: Engine, data: Path, monkeypatch: pytest.MonkeyPatch, vanished: str
+) -> None:
+    submit, score = LocalWorker.submit, Evaluator.probabilities
+
+    def submit_and_vanish(self: LocalWorker, job: Job) -> str:
+        job_id = submit(self, job)
+        if "-cv-" in job.name:
+            self.remove(job_id)
+        return job_id
+
+    def score_and_vanish(self: Evaluator, *given: Any) -> Any:
+        with monkeypatch.context() as patch:
+            patch.setattr(LocalWorker, "status", lambda *_: GONE)
+            return score(self, *given)
+
+    with monkeypatch.context() as patch:
+        if vanished == "training":
+            patch.setattr(LocalWorker, "submit", submit_and_vanish)
+        else:
+            patch.setattr(Evaluator, "probabilities", score_and_vanish)
+        result = run(data)
+
+    assert result.exit_code == 1, result.output
+    assert "it vanished" in result.output or "no longer exists" in result.output
+    [fit] = query(db, FITS)
+    state = "lost" if vanished == "training" else "finished"
+    assert (fit["status"], fit["state"]) == ("infrastructure_failed", state)
+
+
+def test_submit_killed_before_it_was_recorded_is_done_again(
+    db: Engine, data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    submit = LocalWorker.submit
+
+    def die(self: LocalWorker, job: Job) -> str:
+        job_id = submit(self, job)
+        if "-cv-" in job.name:
+            raise SystemExit(9)
+        return job_id
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalWorker, "submit", die)
+        assert run(data).exit_code == 9
+    assert query(db, FITS) == []
+    script = tmp_path / "scripts" / "train.py"
+    script.write_text(script.read_text() + "\n# changed\n")
+
+    result = run(data)
+
+    assert result.exit_code == 0, result.output
+    assert len(query(db, FITS)) == FOLDS * SEEDS
+
+
+def test_number_of_seeds_is_a_setting_that_a_started_run_keeps(
+    db: Engine, data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "fail-0").touch()
+    monkeypatch.setenv("MLTEAM_CV_SEEDS", "1")
+    assert run(data).exit_code == 1
+    (tmp_path / "fail-0").unlink()
+
+    monkeypatch.setenv("MLTEAM_CV_SEEDS", "3")
+    result = run(data)
+
+    assert result.exit_code == 0, result.output
+    assert "Seeds used: 1, not the 3 of MLTEAM_CV_SEEDS: this run began with them" in result.output
+    assert "2 of 2 fits done (2 folds x 1 seeds)" in result.output
+
+    # Another run may use more, but not more than are frozen.
+    monkeypatch.setenv("MLTEAM_CV_SEEDS", "9")
+    other = run(data, "--seed", "7")
+
+    assert other.exit_code == 0, other.output
+    assert "Seeds used: 3, not the 9 of MLTEAM_CV_SEEDS: no more are frozen" in other.output
+    assert "6 of 6 fits done (2 folds x 3 seeds)" in other.output
+    key = query(db, "SELECT run_key FROM runs WHERE run_key LIKE '%/s7/%'")[0]["run_key"]
+    shown = mlteam("noise", key).output
+    assert "Seeds used: 3 of the 3 frozen with the data" in shown
+    assert "With only 2 seeds" not in shown
 
 
 def test_cap_reached_between_folds_fails_the_run(

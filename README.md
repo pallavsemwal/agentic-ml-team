@@ -139,8 +139,9 @@ uv run mlteam cancel <run>
 
 ### Cross-validation and noise
 
-After the run's own model is scored, the same settings train once per frozen fold and seed. Each
-model gives a probability per class for the rows of its fold, none of which it was trained on, and
+After the run's own model is scored, the same settings train once per fold and seed: every frozen
+fold, with the first 2 of the frozen seeds (`MLTEAM_CV_SEEDS`). A run keeps the number of seeds it
+started with, so use another `--seed` to try more on the same data. Each model gives a probability per class for the rows of its fold, none of which it was trained on, and
 Postgres keeps these with the log loss, Brier score and error of each row. The sealed test rows take
 no part. These models train for log loss, whatever metric the data is frozen with.
 
@@ -151,7 +152,7 @@ uv run mlteam noise <run>       # log loss, Brier and accuracy side by side, wit
 It shows row noise, seed noise and the standard error of each mean, as defined in
 [ADR 0007](docs/adr/0007-acceptance-and-caps.md), and the experiment's lineage. Use it to choose the
 primary metric and `min_gain`. "Reseed gain" is how far the mean moves when only the seeds change; a
-gain much smaller than that says nothing.
+gain much smaller than that says nothing. With only 2 seeds, both it and seed noise are rough guesses.
 
 Allow (time limit + about 20 s) x folds x seeds. AutoGluon often uses its whole time limit, so for a
 quick run set `MLTEAM_BASELINE_TIME_LIMIT_S=30`. Ctrl+C stops the fit in progress; `mlteam cancel`
@@ -189,6 +190,7 @@ Git; never commit credentials.
 | `MLTEAM_HAND_BUILT_MAX_BYTES` | Most bytes in a hand-built package. Default: 10000000 |
 | `MLTEAM_EVALUATION_DIR` | Split manifests, training rows and sealed test sets, including labels. Keep it private. Default: `evaluation/` in the current folder |
 | `MLTEAM_N_FOLDS`, `MLTEAM_N_SEEDS`, `MLTEAM_GROUP_COLUMN` | Cross-validation, fixed when data is frozen. Defaults: 5 folds, 5 seeds, no group column (plain k-fold) |
+| `MLTEAM_CV_SEEDS` | How many of the frozen seeds a new run cross-validates with, from the first. Default: 2 |
 | `MLTEAM_MAX_PROPOSALS`, `MLTEAM_NO_PROGRESS_LIMIT`, `MLTEAM_MAX_REFUSALS*` | When a campaign of proposals ends. Defaults: 10 proposals, 5 rounds, 3 refused repeats in a row and 10 in all. Not used by a command yet |
 | `MLTEAM_MIN_GAIN`, `MLTEAM_GUARD_HARD_LIMITS` | The smallest gain worth accepting, and the most each guard metric may get worse (`accuracy=0.01`). No default: no proposal is judged until both are set. Not used by a command yet |
 | `MLTEAM_ACCEPT_POLICY`, `MLTEAM_PRIMARY_METRIC`, `MLTEAM_SCREEN_SEEDS`, `MLTEAM_FAMILY_ALPHA`, `MLTEAM_GUARD_METRICS`, `MLTEAM_GUARD_T` | The rest of the [acceptance rule](docs/adr/0007-acceptance-and-caps.md). See `.env.example` |

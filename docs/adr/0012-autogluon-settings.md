@@ -14,13 +14,13 @@ Trade-off: the environment is about 800 MB. In Docker, LightGBM is skipped, beca
 
 ## Cross-validation (added Dec 25, 2026, #37)
 
-After the holdout score, the same settings train once per frozen fold and seed.
+After the holdout score, the same settings train once per frozen fold and seed, using the first `MLTEAM_CV_SEEDS` seeds (2).
 
 - The fits train for log loss, not the frozen metric, because the acceptance rule compares probabilities (ADR 0007). Log loss also serves Brier, which AutoGluon does not offer.
 - The seed sets AutoGluon's own holdout rows and its models. By default AutoGluon seeds everything with 0, so without this seed noise would be zero.
 - The run's own model gets the seed of `mlteam run --seed` in the same way.
 - The run's package is the experiment's one image. The evaluator runs it with each fit's model mounted read-only (contract v2, ADR 0004). The models are deleted once their probabilities are stored.
-- Seeds are 0 to `n_seeds` - 1 for every experiment, so gains are paired.
+- Seeds count up from 0 for every experiment, so gains are paired on the seeds both have. Changing how many are used needs no new freeze.
 - A failed fold does not fail the run: repeating the command does that fold again.
 
 Trade-off: a model that is stopped by the time limit depends on how fast the machine was, which can add to the measured seed noise and to rerun differences. On Titanic, two fits with the same seed gave identical probabilities.

@@ -147,6 +147,28 @@ def _supersede(session: Session, which: ColumnElement[bool]) -> None:
     )
 
 
+def plan_folds(session: Session, experiment: Experiment, n_folds: int, n_seeds: int) -> int:
+    """Record the logical job of every fold and seed, once. Returns how many seeds they have: the
+    number given, or the one from when they were first recorded.
+    """
+    last = session.scalar(
+        select(func.max(LogicalJob.seed)).where(
+            LogicalJob.experiment_id == experiment.id, LogicalJob.split == JobSplit.CV
+        )
+    )
+    if last is not None:
+        return last + 1
+    session.add_all(
+        LogicalJob(
+            id=uuid4(), experiment_id=experiment.id, split=JobSplit.CV.value, fold=fold, seed=seed
+        )
+        for seed in range(n_seeds)
+        for fold in range(n_folds)
+    )
+    session.flush()
+    return n_seeds
+
+
 def fold_job(session: Session, run: Run, fold: int, seed: int) -> Current:
     """The logical job of one cross-validation fold and seed, with the attempt to work on.
 
@@ -161,17 +183,7 @@ def fold_job(session: Session, run: Run, fold: int, seed: int) -> Current:
             LogicalJob.fold == fold,
             LogicalJob.seed == seed,
         )
-    ).one_or_none()
-    if job is None:
-        job = LogicalJob(
-            id=uuid4(),
-            experiment_id=experiment.id,
-            split=JobSplit.CV.value,
-            fold=fold,
-            seed=seed,
-        )
-        session.add(job)
-        session.flush()
+    ).one()
     latest = session.scalars(
         select(Attempt)
         .where(Attempt.logical_job_id == job.id)

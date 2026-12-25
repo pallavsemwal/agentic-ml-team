@@ -338,6 +338,7 @@ def noise(run: RunName) -> None:
         f"{first.rows} development rows, {found.n_folds} folds x {found.n_seeds} seeds = "
         f"{found.total} fits. The sealed test set was not used"
     )
+    typer.echo(f"Seeds used: {found.n_seeds} of the {found.frozen_seeds} frozen with the data")
     for line in _noise_table(found):
         typer.echo(line)
     typer.echo("")
@@ -346,6 +347,11 @@ def noise(run: RunName) -> None:
     typer.echo("Standard error: sqrt(row noise^2 / rows + seed noise^2 / seeds)")
     typer.echo("Reseed gain: the mean gain that new seeds alone would give the same model (1 SD).")
     typer.echo("  A min_gain below about twice this cannot tell a change from luck with seeds.")
+    if found.n_seeds == 2:
+        typer.echo(
+            "With only 2 seeds, seed noise and reseed gain are rough guesses: one time in five"
+        )
+        typer.echo("  they come out below a quarter of their real size. MLTEAM_CV_SEEDS sets more.")
     typer.echo("These are the noise of the losses. A paired gain cancels most of the row noise, so")
     typer.echo("its standard error is smaller, and is measured for each proposal.")
     experiment = found.experiment
@@ -590,6 +596,7 @@ def _team(
         refs=refs,
         hand_built=hand_built,
         options=_baseline_options(settings),
+        cv_seeds=settings.cv_seeds,
         say=typer.echo,
     )
 
@@ -675,7 +682,8 @@ def _report_folds(engine: Engine, record: Run) -> None:
         typer.echo(f"Cross-validation: {done}{failed}. To continue, repeat the mlteam run command")
         return
     loss, error = found.noise["log_loss"], found.noise["accuracy"]
-    typer.echo(f"Cross-validation: log loss {_with_se(loss.mean, loss.se)}, {done}")
+    shape = f"{found.n_folds} folds x {found.n_seeds} seeds"
+    typer.echo(f"Cross-validation: log loss {_with_se(loss.mean, loss.se)}, {done} ({shape})")
     typer.echo(f"  Accuracy: {_with_se(1 - error.mean, error.se)}")
     if found.champion is not None:
         typer.echo(f"  Champion {found.champion} of this run")

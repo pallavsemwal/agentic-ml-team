@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     n_folds: int = Field(default=5, ge=2)
     n_seeds: int = Field(default=5, ge=1)
     group_column: str | None = None
+    # How many of the frozen seeds a run uses, from the first. Fixed when its cross-validation
+    # starts. Seed noise needs at least 2.
+    cv_seeds: int = Field(default=2, ge=1)
 
     # When a campaign of proposals ends (`policy`; ADR 0007). A repeat of a proposal already judged
     # is refused, which does not use up one of `max_proposals`.

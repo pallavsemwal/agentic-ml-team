@@ -93,6 +93,8 @@ class Team:
     hand_built: dict[str, str] | None = None
     # What the baseline builder may choose for AutoGluon. None: it chooses a constant instead.
     options: baseline.Options | None = None
+    # How many of the frozen seeds cross-validation uses.
+    cv_seeds: int = 2
     # Tells the user how a long step is getting on.
     say: Callable[[str], None] = lambda message: None
 
@@ -344,6 +346,7 @@ def _cross_validate(team: Team, state: State) -> State:
             data=team.data,
             training=spec.model.training,
             limits=team.limits,
+            n_seeds=team.cv_seeds,
             say=team.say,
         )
     except CapError as error:

@@ -198,7 +198,10 @@ def folds_tab(view: queries.RunView) -> None:
             ],
             hide_index=True,
         )
-        st.caption("`mlteam noise` explains each number, and shows each seed.")
+        st.caption(
+            f"From {folds.n_seeds} of the {folds.frozen_seeds} frozen seeds. "
+            "`mlteam noise` explains each number, and shows each seed."
+        )
     st.dataframe(
         [
             {
