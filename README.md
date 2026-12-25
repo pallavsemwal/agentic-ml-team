@@ -3,6 +3,8 @@
 A supervised team of agents that proposes, runs and evaluates ML experiments.
 Early days: the agents are minimal, and the baseline is a constant prediction.
 
+New here? Start with the [developer guide](docs/guide/README.md).
+
 ## Setup
 
 Requires [Docker](https://docs.docker.com/get-docker/), Git and [uv](https://docs.astral.sh/uv/),
