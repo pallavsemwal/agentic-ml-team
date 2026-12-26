@@ -44,6 +44,14 @@ Rerun tolerance: 1% relative (config).
 
 Approval is needed for full GPU runs, dropping a column, changing the split and opening the test set.
 
+The code (`approvals.py`, #17):
+
+- Dropping a column covers the baseline builder's choice too, not only proposals. After a no, the baseline keeps every column.
+- An approval is for one exact action. Its request holds a hash of the change, the code and settings it starts from and leads to, and its cost. If any of these changes, a new approval is needed.
+- Only `mlteam approve` and `mlteam reject` answer a request. A separate operator credential for them comes with the database roles (plan ticket T4.6).
+- While a request waits, work that needs no approval goes on; with nothing else to run, the run pauses instead of stopping.
+- A run may ask once for more budget, for one proposal it cannot afford, with a cheaper scored experiment as evidence. The request expires after `MLTEAM_BUDGET_REQUEST_EXPIRY_H` (24), which counts as a no. An approved top-up equals the proposal's cost, is added once to that run's cap, and counts towards the monthly cap.
+
 ## Spend caps
 
 $10 per run and $150 per month during the prototype (config). Enforced outside the model; a breach kills the run. Unresolved reservations count against both caps until reconciled (ADR 0009).

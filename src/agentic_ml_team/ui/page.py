@@ -16,6 +16,7 @@ import streamlit as st
 from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
+from agentic_ml_team import approvals
 from agentic_ml_team.cli import _backend
 from agentic_ml_team.config import Settings, load_settings
 from agentic_ml_team.errors import NO_POSTGRES, OLD_SCHEMA, MlteamError
@@ -147,6 +148,11 @@ def header(view: queries.RunView) -> None:
     }
     st.text("   |   ".join(f"{name}: {value}" for name, value in facts.items()))
     st.text(f"Brief: {run.brief}\nRun key: {run.run_key}\nRun ID: {run.id}")
+    for request in view.waiting:
+        st.warning("The run asks for your approval. Answer in a terminal.")
+        why = "" if request.why is None else f"Why: {request.why}\n"
+        answer = approvals.how_to_answer(run.run_key, request)
+        block(f"To {approvals.describe(request)}\n{why}{answer}")
     if run.status_reason:
         st.error("The run ended with a problem. The Problems tab has the details and the logs.")
         block(run.status_reason)

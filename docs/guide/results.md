@@ -91,7 +91,7 @@ writing.
 | `scores` | Validation or test score |
 | `costs` | Spend by attempt, month and kind (`llm` or `compute`) |
 | `reservations` | Money set aside for an attempt |
-| `decisions` | Approval request and its answer |
+| `decisions` | Approval or budget request, what it covers, and its answer |
 | `evaluation_rules` | Frozen data version |
 
 Latest runs with their validation scores:

@@ -33,8 +33,10 @@ class Caps:
     month_usd: Decimal
 
     def for_run(self, run: Run) -> Decimal:
-        """A run's budget can lower the run cap but not raise it."""
-        return min(run.budget_usd, self.run_usd)
+        """A run's budget can lower the run cap but not raise it. Only a top-up that the user
+        approved adds to it, for this run (``approvals.apply_top_up``).
+        """
+        return min(run.budget_usd, self.run_usd) + run.top_up_usd
 
 
 def record_llm_cost(engine: Engine, run_id: UUID, usd: Decimal) -> None:

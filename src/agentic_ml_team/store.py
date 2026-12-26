@@ -136,6 +136,7 @@ class Run(Base):
             name="ck_runs_status",
         ),
         CheckConstraint("attempt >= 1", name="ck_runs_attempt"),
+        CheckConstraint("top_up_usd >= 0", name="ck_runs_top_up_usd"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -143,6 +144,8 @@ class Run(Base):
     data_hash: Mapped[str] = mapped_column(Text)
     brief: Mapped[str] = mapped_column(Text)
     budget_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6))
+    # What the user added on request, on top of the run cap (``approvals.apply_top_up``).
+    top_up_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default="0")
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default="0")
     attempt: Mapped[int] = mapped_column(server_default="1")
     status: Mapped[str] = mapped_column(Text, server_default=RunStatus.CREATED.value)
@@ -623,34 +626,75 @@ class LlmCall(Base):
 
 
 class Decision(Base):
-    """A request for the user's approval and, once ``verdict`` is set, their answer."""
+    """A request for the user's approval and, once ``verdict`` is set, their answer.
+
+    ``approvals`` writes them and explains the rules.
+    """
 
     __tablename__ = "decisions"
     __table_args__ = (
-        CheckConstraint("gate IN ('open_test_set')", name="ck_decisions_gate"),
-        CheckConstraint("verdict IN ('approved', 'rejected')", name="ck_decisions_verdict"),
+        CheckConstraint(
+            "gate IN "
+            "('open_test_set', 'full_gpu_run', 'drop_column', 'change_split', 'raise_budget')",
+            name="ck_decisions_gate",
+        ),
+        CheckConstraint(
+            "verdict IN ('approved', 'rejected', 'expired')", name="ck_decisions_verdict"
+        ),
         CheckConstraint(
             "num_nulls(verdict, decided_by, decided_at) IN (0, 3)", name="ck_decisions_complete"
+        ),
+        # Only a budget request has an amount and an expiry, and only an approved one is applied.
+        CheckConstraint(
+            "num_nonnulls(usd, expires_at) = CASE WHEN gate = 'raise_budget' THEN 2 ELSE 0 END "
+            "AND (usd IS NULL OR usd > 0)",
+            name="ck_decisions_budget",
+        ),
+        CheckConstraint(
+            "applied_at IS NULL OR (gate = 'raise_budget' AND withdrawn_at IS NULL "
+            "AND verdict IS NOT DISTINCT FROM 'approved')",
+            name="ck_decisions_applied",
         ),
         Index(
             "uq_decisions_one_waiting",
             "run_id",
+            "gate",
+            "subject",
             unique=True,
-            postgresql_where=text("verdict IS NULL"),
+            postgresql_where=text("verdict IS NULL AND withdrawn_at IS NULL"),
+        ),
+        Index(
+            "uq_decisions_one_budget_request",
+            "run_id",
+            unique=True,
+            postgresql_where=text("gate = 'raise_budget'"),
         ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", name="fk_decisions_run_id"))
     gate: Mapped[str] = mapped_column(Text)
-    # What exactly is approved. For the test set, the image ID of the model package.
+    # What it is about: a proposal, such as P1; "baseline"; or, for the test set, the image ID of
+    # the model package.
     subject: Mapped[str] = mapped_column(Text)
+    # A hash of exactly what would be done. An approval counts only while it is the same.
+    artifact_hash: Mapped[str] = mapped_column(Text)
+    # What the user is shown: the action, and the reason for it.
+    what: Mapped[str] = mapped_column(Text)
+    why: Mapped[str | None] = mapped_column(Text)
+    # The top-up that a budget request asks for, and until when it can be answered.
+    usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     requested_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
     verdict: Mapped[str | None] = mapped_column(Text)
     decided_by: Mapped[str | None] = mapped_column(Text)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When an approved top-up was added to the run's budget. That happens once.
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when the request no longer mattered. It then counts for nothing, whatever the answer.
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 def connect(url: str, *, read_only: bool = False) -> Engine:

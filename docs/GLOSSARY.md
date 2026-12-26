@@ -56,11 +56,15 @@
 
 **Refusal** — A proposal turned down because it repeats an earlier one of the run. It is not evaluated and uses no proposal slot. 3 in a row end the round without progress; 10 in all end the campaign (config). An idea whose experiment failed for technical reasons may be proposed again.
 
-**Approval gate** — A step that pauses for the user: a full GPU run, dropping a column, changing the split, opening the test set.
+**Approval gate** — A step that pauses for the user: a full GPU run, dropping a column, changing the split, opening the test set. An approval covers one exact action, known by a hash; if anything in it changes, the user is asked again.
+
+**Budget request** — A run's one request for more budget, for a proposal it cannot afford, backed by a cheaper experiment. It expires after 24 hours (config), which counts as a no.
+
+**Top-up** — The amount of an approved budget request. It is added once, to that run only, and counts towards the monthly cap.
 
 **Sealed test set** — The test rows and labels set aside when data is frozen. Scored once per dataset version, after approval. Labels are never given to a run or a model package.
 
-**Decision** — A request for approval and the user's answer: who, what and when. Kept in Postgres.
+**Decision** — A request for approval or more budget, and the user's answer: who, what and when. Kept in Postgres.
 
 **Accepted change** — A proposal that passes the acceptance rule (ADR 0007): over grouped 5-fold CV × 5 paired seeds, `t = mean gain / SE` is above `accept_t` (SE from row noise plus seed noise), the mean gain is at least `min_gain`, and no guard fails. `accept_t` comes from the run's false-accept budget and the proposal cap. Pallav sets `min_gain` and the guard hard limits from the measured baseline noise. Every number is a config value.
 

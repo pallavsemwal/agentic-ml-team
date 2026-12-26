@@ -182,6 +182,16 @@ def run(data: Path) -> Result:
     return mlteam("run", "--data", str(data), "--brief", "Predict survival")
 
 
+def approved_run(data: Path) -> Result:
+    """The baseline drops a column, so the run waits for the user before it trains."""
+    waiting = run(data)
+    assert waiting.exit_code == 1
+    assert "Waiting for your approval to drop column id from the baseline" in waiting.output
+    [key] = [line.split()[-1] for line in waiting.output.splitlines() if "Run key:" in line]
+    assert mlteam("approve", key).exit_code == 0
+    return run(data)
+
+
 def one(db: Engine, sql: str) -> dict[str, Any]:
     with db.connect() as connection:
         return dict(connection.execute(text(sql)).mappings().one())
@@ -204,7 +214,7 @@ def constant_accuracy(data: Path, evaluation_dir: Path) -> float:
 
 
 def check_beats_constant(db: Engine, data: Path, runs_root: Path, claude: FakeClaude) -> None:
-    result = run(data)
+    result = approved_run(data)
 
     assert result.exit_code == 0, result.output
     assert claude.nodes() == ["detect", "baseline"]
@@ -249,7 +259,7 @@ def test_local_run(
     ranked = write(tmp_path / "ranked.parquet", 1)
     args = ["--data", str(ranked), "--target", "survived", "--metric", "roc_auc"]
     assert mlteam("freeze", *args).exit_code == 0
-    result = run(ranked)
+    result = approved_run(ranked)
     assert result.exit_code == 0, result.output
     row = one(db, LATEST)
     assert row["metric"] == "roc_auc"
@@ -304,7 +314,7 @@ def test_failed_training_keeps_its_settings(
     # Nothing to install, so the training job has no AutoGluon to import.
     monkeypatch.setattr(baseline, "requirements", lambda: "")
 
-    result = run(data)
+    result = approved_run(data)
 
     assert result.exit_code == 1
     training = one(db, "SELECT * FROM trainings")

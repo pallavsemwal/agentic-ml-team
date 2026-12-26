@@ -49,7 +49,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `cross_validation.py` | Fits and scores every fold and seed; lineage and champion 1 |
 | `noise.py` | Row noise, seed noise and standard error |
 | `metrics.py` | accuracy, f1_macro, roc_auc, mae, rmse |
-| `approvals.py` | Approval requests and answers |
+| `approvals.py` | Approval and budget requests, your answers, and what each covers |
 
 **The proposal loop** (built, but not in the graph yet)
 
