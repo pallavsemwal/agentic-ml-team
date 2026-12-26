@@ -165,6 +165,25 @@ Only the current attempt at a fold can record a result. One that was replaced, o
 changed since, is refused if it finishes late, with an error that names the attempt; the debug page
 keeps that error with the step.
 
+### Where the champion fails
+
+```sh
+uv run mlteam diagnose <run> --data data/titanic/train.csv
+```
+
+Scripts compare the champion's cross-validation predictions with the truth and list the few failures
+that stand out most: weak subgroups (a feature value, a range, a missing value, or a pair of these),
+probabilities that are off, and errors that fall on one true class. A finding must exceed the noise
+of rows and seeds, allowing for how many slices were tried. It is a lead to test, not a proven cause.
+The command asks no agent and records nothing.
+
+The findings are aggregates. A group of fewer than `MLTEAM_DIAGNOSE_MIN_ROWS` rows (30; never below
+10) is not reported, nor is a finding that would let one be worked out from the others. With two
+classes, a group needs that many rows of each before its probabilities are judged. The diagnostician
+agent, which joins the graph with the proposal loop, reads only this report. So unlike the other
+agents it does see values from the data: those that at least that many rows share, such as
+`Sex = female`, and the rounded limits of ranges.
+
 ### Debug page
 
 ```sh
@@ -204,7 +223,8 @@ Git; never commit credentials.
 | `MLTEAM_BASELINE_TIME_LIMIT_S` | The longest AutoGluon may train, in seconds. Default: 120 |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
-| `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
+| `MLTEAM_DIAGNOSE_*` | What `mlteam diagnose` looks for and reports. See `.env.example` |
+| `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL`, `MLTEAM_DIAGNOSE_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
 | `OPENAI_API_KEY` | OpenAI. Needed only if an agent uses an `openai:` model |
 | `MLTEAM_MODEL_PRICES` | Model prices, as JSON. Claude's are built in; OpenAI models need theirs here |
 | `MLTEAM_DOCKER_USD_PER_HOUR` | Price of local compute. Default: 0 |

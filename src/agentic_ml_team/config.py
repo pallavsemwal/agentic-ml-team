@@ -67,6 +67,22 @@ class Settings(BaseSettings):
     guard_t: float = Field(default=1.645, gt=0, allow_inf_nan=False)
     guard_hard_limits: Annotated[dict[str, Limit], NoDecode] = {}
 
+    # Where the champion fails (`diagnostics`), measured on `primary_metric`. Groups of fewer rows
+    # than `diagnose_min_rows` are never reported; 10 is the floor. `diagnose_alpha` is the chance
+    # of any finding when there is only noise. A number with more values than `diagnose_max_values`
+    # is cut into `diagnose_bins` ranges. `diagnose_combine` is how many features a slice may
+    # combine. Pairs are left out if they would take more than `diagnose_max_tests` tests. Of two
+    # findings of one kind, the weaker is left out if they share more than `diagnose_max_overlap`
+    # of the smaller one's rows.
+    diagnose_min_rows: int = Field(default=30, ge=10)
+    diagnose_alpha: float = Field(default=0.05, gt=0, lt=1)
+    diagnose_bins: int = Field(default=4, ge=2)
+    diagnose_max_values: int = Field(default=10, ge=2)
+    diagnose_combine: int = Field(default=2, ge=1, le=2)
+    diagnose_max_tests: int = Field(default=20_000, ge=1)
+    diagnose_max_overlap: float = Field(default=0.5, ge=0, le=1)
+    diagnose_max_findings: int = Field(default=5, ge=1)
+
     # What runs jobs and model packages. `local` has no sandbox: for development only (ADR 0011).
     worker_backend: Literal["docker", "local"] = "docker"
 
@@ -101,6 +117,7 @@ class Settings(BaseSettings):
     # The model for each node, as provider:model (ADR 0010); defaults from ADR 0008.
     detect_model: str = "claude-sonnet-5-5"
     baseline_model: str = "claude-sonnet-5-5"
+    diagnose_model: str = "claude-sonnet-5-5"
     # Prices by model name, as JSON. They add to the built-in ones, or replace them.
     model_prices: dict[str, Price] = {}
 
