@@ -179,10 +179,12 @@ uv run mlteam notebook show <run>                              # one entry per e
 
 `--kind` is `hypothesis`, `result` or `decision`. In a search, `or` between words gives a choice.
 A status says whether the idea was tested: only `accepted` and `rejected` are, and every failure
-reads as untested. `show` prints the compact view that agents are to be given. The evaluator's own
+reads as untested. A proposal refused because it repeats an earlier one is a decision without a status:
+`mlteam notebook search refused` finds them. `show` prints the compact view that agents are to be given. The evaluator's own
 error messages are marked "Not shown to agents"; the views that agents read leave them out. The
 sealed test score is never in the notebook. Runs from before the notebook have no entries, but
 `show` still gives their status.
+
 ### Where the champion fails
 
 ```sh

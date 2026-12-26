@@ -14,6 +14,7 @@ from agentic_ml_team.policy import (
     PickRefused,
     Review,
     after_experiment,
+    after_refused_round,
     after_review,
     before_round,
     check_pick,
@@ -233,3 +234,11 @@ def test_repeats_are_proposed_again_until_a_limit(
     assert before_round(campaign, LIMITS).action == (
         Action.STOP if total == 10 else Action.CONTINUE
     )
+
+
+def test_a_round_that_ends_in_repeats_counts_as_no_progress_and_uses_no_slot() -> None:
+    before = replace(FRESH, refusals_in_a_row=3, refusals=7, rounds_without_progress=4)
+    after = after_refused_round(before)
+    assert after == replace(before, refusals_in_a_row=0, rounds_without_progress=5)
+    assert after.evaluated == 0
+    assert before_round(after, LIMITS).reason == "5 rounds without progress"

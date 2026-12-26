@@ -47,8 +47,8 @@ class Settings(BaseSettings):
     # starts. Seed noise needs at least 2.
     cv_seeds: int = Field(default=2, ge=1)
 
-    # When a campaign of proposals ends (`policy`; ADR 0007). A repeat of a proposal already judged
-    # is refused, which does not use up one of `max_proposals`.
+    # When a campaign of proposals ends (`policy`; ADR 0007). An exact repeat of an
+    # earlier proposal is refused, which does not use up one of `max_proposals`.
     max_proposals: int = Field(default=10, ge=1)
     no_progress_limit: int = Field(default=5, ge=1)
     max_refusals_in_a_row: int = Field(default=3, ge=1)

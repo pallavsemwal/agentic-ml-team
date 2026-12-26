@@ -46,6 +46,12 @@
 
 **Compact view** — The notebook in short: one entry per experiment with its hypothesis, proposal type, status, key result and reason (planning doc 9.1). A failed implementation reads as untested.
 
+**Proposal** — One change to the champion, as data that code can check: a hypothesis, the change, a competing explanation and a way to disprove it. Its approvals, effective configuration and fingerprint are worked out in code. Numbered P1, P2 and so on within a run.
+
+**Fingerprint** — A hash of a proposal's parent, type, change in normal form and effective configuration (planning doc 7.2). An equal one is an exact repeat. A change given only in words has none, so it is never refused as a repeat.
+
+**Refusal** — A proposal turned down because it repeats an earlier one of the run. It is not evaluated and uses no proposal slot. 3 in a row end the round without progress; 10 in all end the campaign (config). An idea whose experiment failed for technical reasons may be proposed again.
+
 **Approval gate** — A step that pauses for the user: a full GPU run, dropping a column, changing the split, opening the test set.
 
 **Sealed test set** — The test rows and labels set aside when data is frozen. Scored once per dataset version, after approval. Labels are never given to a run or a model package.

@@ -412,6 +412,26 @@ def test_migration_moves_existing_runs(old_schema: Engine) -> None:
     assert jobs[ids["cancelled", 3, "cancelled by the user"]] == "pqr678"
 
 
+def test_proposals_migration_can_be_undone_and_keeps_the_compact_view(
+    old_schema: Engine,
+) -> None:
+    def view() -> str:
+        [row] = query(old_schema, "SELECT pg_get_viewdef('notebook_compact'::regclass) AS sql")
+        return str(row["sql"])
+
+    with pytest.MonkeyPatch.context() as patch:
+        url = old_schema.url.render_as_string(hide_password=False)
+        patch.setenv("MLTEAM_DATABASE_URL", url)
+        config = Config(ROOT / "alembic.ini")
+        command.upgrade(config, "0011")
+        before = view()
+        command.upgrade(config, "0012")
+        assert view() != before
+        command.downgrade(config, "0011")
+        assert view() == before
+        command.upgrade(config, "0012")
+
+
 def test_migration_adds_lineage_and_can_be_undone_after_cross_validation(
     old_schema: Engine,
 ) -> None:

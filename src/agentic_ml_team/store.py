@@ -349,6 +349,53 @@ class Champion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ProposalRecord(Base):
+    """A change proposed to a champion. ``proposals.record`` writes them and explains the rules."""
+
+    __tablename__ = "proposals"
+    __table_args__ = (
+        UniqueConstraint("run_id", "number", name="uq_proposals_number"),
+        UniqueConstraint("experiment_id", name="uq_proposals_experiment_id"),
+        CheckConstraint("number >= 1 AND round >= 1 AND turn >= 1", name="ck_proposals_counted"),
+        CheckConstraint("cost_usd >= 0", name="ck_proposals_cost_usd"),
+        # Only a proposal with a fingerprint can be a repeat, and a repeat never runs.
+        CheckConstraint(
+            "repeats_id IS NULL OR (fingerprint IS NOT NULL AND experiment_id IS NULL)",
+            name="ck_proposals_refused",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", name="fk_proposals_run_id"))
+    # Counts the run's proposals from 1, refused ones included.
+    number: Mapped[int]
+    # The campaign's round, and which request for proposals in it this answered.
+    round: Mapped[int]
+    turn: Mapped[int]
+    # The champion it changes.
+    parent_id: Mapped[UUID] = mapped_column(
+        ForeignKey("experiments.id", name="fk_proposals_parent_id")
+    )
+    type: Mapped[str] = mapped_column(Text)
+    hypothesis: Mapped[str] = mapped_column(Text)
+    # What the agent handed back, and the configuration it leads to.
+    draft: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    config: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    # Null if the change is too unclear to compare.
+    fingerprint: Mapped[str | None] = mapped_column(Text)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6))
+    gated_actions: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    # The earlier proposal it repeats, if it was refused.
+    repeats_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("proposals.id", name="fk_proposals_repeats_id")
+    )
+    # The experiment that tests it, once there is one.
+    experiment_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("experiments.id", name="fk_proposals_experiment_id")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class NotebookEntry(Base):
     """An entry of the lab notebook. ``notebook.record`` writes them and explains the fields."""
 
