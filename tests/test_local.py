@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
@@ -14,7 +15,7 @@ import pytest
 from sqlalchemy import Engine, text
 from typer.testing import CliRunner
 
-from agentic_ml_team import packages, worker
+from agentic_ml_team import local_job, packages, worker
 from agentic_ml_team.cli import app
 from agentic_ml_team.config import Settings
 from agentic_ml_team.errors import MlteamError
@@ -225,6 +226,82 @@ def test_removed_job_leaves_no_folder_while_its_supervisor_exits(
         for supervisor in supervisors:
             supervisor.kill()
             supervisor.wait()
+
+
+# Windows refuses to open a file while it is being swapped in, and to swap one that is open.
+
+
+def deny(monkeypatch: pytest.MonkeyPatch, method: str, name: str, times: int) -> list[Path]:
+    """Refuse the first ``times`` uses of a Path method on a file. Returns the refused ones."""
+    refused: list[Path] = []
+    real = getattr(Path, method)
+
+    def flaky(self: Path, *args: Any, **options: Any) -> Any:
+        if self.name == name and len(refused) < times:
+            refused.append(self)
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *args, **options)
+
+    monkeypatch.setattr(Path, method, flaky)
+    return refused
+
+
+def test_result_that_windows_is_still_putting_in_place_is_read_after_a_moment(
+    tmp_path: Path, local: LocalWorker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused = deny(monkeypatch, "read_text", local_job.RESULT, times=3)
+    status, logs = run_job(local, job(tmp_path, "print(1)"))
+    assert status.state is JobState.SUCCEEDED, logs
+    assert len(refused) == 3
+
+
+def test_state_is_written_once_nobody_has_the_file_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused = deny(monkeypatch, "replace", "result.partial", times=3)
+    local_job.write_json(tmp_path / local_job.RESULT, {"code": 0})
+    assert len(refused) == 3
+    assert local_job.read_json(tmp_path / local_job.RESULT) == {"code": 0}
+
+
+@pytest.mark.parametrize("method", ["read_text", "replace"])
+def test_file_that_stays_out_of_reach_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    path = tmp_path / local_job.RESULT
+    local_job.write_json(path, {"code": 0})
+    monkeypatch.setattr(local_job, "FILE_WAIT_S", 0.1)
+    name = path.name if method == "read_text" else "result.partial"
+    refused = deny(monkeypatch, method, name, times=1000)
+    with pytest.raises(PermissionError):
+        if method == "read_text":
+            local_job.read_json(path)
+        else:
+            local_job.write_json(path, {"code": 1})
+    assert len(refused) > 1
+
+
+def test_state_can_be_read_while_it_is_written(tmp_path: Path) -> None:
+    """The real race. Without the wait it fails on Windows, within a few of these."""
+    path = tmp_path / local_job.RESULT
+    local_job.write_json(path, {"at": 0})
+    errors: list[OSError] = []
+
+    def write() -> None:
+        try:
+            for number in range(200):
+                local_job.write_json(path, {"at": number})
+        except OSError as error:
+            errors.append(error)
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        while writer.is_alive():
+            assert local_job.read_json(path)["at"] in range(200)
+    finally:
+        writer.join()
+    assert errors == []
 
 
 def stage(runs_dir: Path, files: dict[str, str]) -> Path:

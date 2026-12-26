@@ -15,13 +15,16 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 JOB, STARTED, RESULT, CANCEL = "job.json", "started.json", "result.json", "cancel"
 LOG, LOCK = "log.txt", "lock"
+
+# How long to wait for a file that Windows keeps out of reach.
+FILE_WAIT_S = 5.0
 
 # On Windows, a hidden console of its own: Ctrl+C in mlteam's terminal does not reach the job.
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
@@ -55,11 +58,31 @@ def _try_lock(descriptor: int) -> bool:
     return True
 
 
+def _when_free[T](use: Callable[[], T]) -> T:
+    """Use a file as soon as Windows allows it. It refuses to open a file while that is being
+    swapped in, and to swap one that is open, both only for a moment. One that stays out of reach
+    is an error.
+    """
+    deadline = time.monotonic() + FILE_WAIT_S
+    while True:
+        try:
+            return use()
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.01)
+
+
 def write_json(path: Path, content: dict[str, Any]) -> None:
     """Write the file so that nobody reads half of it."""
     partial = path.with_suffix(".partial")
     partial.write_text(json.dumps(content), encoding="utf-8")
-    partial.replace(path)
+    _when_free(lambda: partial.replace(path))
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    content: dict[str, Any] = json.loads(_when_free(lambda: path.read_text(encoding="utf-8")))
+    return content
 
 
 def supervise(folder: Path) -> None:
