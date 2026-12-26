@@ -12,12 +12,26 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-DEFAULT_REPLIES = {
+DEFAULT_REPLIES: dict[str, dict[str, Any]] = {
     "detect": {"summary": "A small synthetic table.", "findings": []},
     "baseline": {"strategy": "most_frequent", "reason": "The simplest honest baseline."},
     "diagnose": {
         "summary": "One slice is weak.",
         "failures": [{"finding_id": "F1", "likely_cause": "Too few examples."}],
+    },
+    "critique": {
+        "summary": "Nothing stands out.",
+        "leakage": [
+            {"check": check, "answer": "clear", "reason": "The code shows no sign of it."}
+            for check in (
+                "target_leakage",
+                "held_out_fit",
+                "inconsistent_prediction",
+                "fold_shortcut",
+                "evaluation_changed",
+            )
+        ],
+        "concerns": [],
     },
 }
 
@@ -58,6 +72,8 @@ class FakeClaude:
         properties = body["output_config"]["format"]["schema"]["properties"]
         if "failures" in properties:
             node = "diagnose"
+        elif "concerns" in properties:
+            node = "critique"
         else:
             node = "detect" if "findings" in properties else "baseline"
         with self._lock:

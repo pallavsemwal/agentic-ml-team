@@ -111,6 +111,23 @@ def measure(champion: np.ndarray, candidate: np.ndarray) -> PairedGain:
     return PairedGain(mean, s_row, s_seed, se, mean / se if se > 0 else None)
 
 
+def paired_gains(
+    champion: Losses, candidate: Losses, metrics: Sequence[str]
+) -> dict[str, PairedGain]:
+    """Each metric's gain, over the seeds the candidate has run."""
+    if champion.folds_hash != candidate.folds_hash:
+        raise EvidenceError("the champion and the candidate were scored on other folds")
+    if not np.array_equal(champion.row_ids, candidate.row_ids):
+        raise EvidenceError("the champion and the candidate were scored on other rows")
+    return {
+        metric: measure(
+            champion.for_seeds(metric, candidate.seeds),
+            candidate.for_seeds(metric, candidate.seeds),
+        )
+        for metric in dict.fromkeys(metrics)
+    }
+
+
 @dataclass(frozen=True, eq=False)
 class Candidate:
     experiment_id: UUID
@@ -325,7 +342,8 @@ class Acceptance:
         ran = candidate.losses.seeds
         if set(ran) not in (set(self.first_seeds()), set(self.seeds)):
             raise EvidenceError("the candidate must have run the first seeds, or all of them")
-        gains = self._measure(champion.losses, candidate.losses)
+        metrics = (self.primary_metric, *self.guard_metrics)
+        gains = paired_gains(champion.losses, candidate.losses, metrics)
         evidence = Evidence(champion, candidate, self.seeds, self.primary_metric, gains)
         ruling = self.policy.rule(evidence)
         if evidence.complete and ruling.decision == Decision.MORE_SEEDS:
@@ -348,16 +366,3 @@ class Acceptance:
             gains=gains,
         )
         return verdict, stands
-
-    def _measure(self, champion: Losses, candidate: Losses) -> dict[str, PairedGain]:
-        if champion.folds_hash != candidate.folds_hash:
-            raise EvidenceError("the champion and the candidate were scored on other folds")
-        if not np.array_equal(champion.row_ids, candidate.row_ids):
-            raise EvidenceError("the champion and the candidate were scored on other rows")
-        return {
-            metric: measure(
-                champion.for_seeds(metric, candidate.seeds),
-                candidate.for_seeds(metric, candidate.seeds),
-            )
-            for metric in dict.fromkeys((self.primary_metric, *self.guard_metrics))
-        }

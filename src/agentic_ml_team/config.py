@@ -120,6 +120,7 @@ class Settings(BaseSettings):
     detect_model: str = "claude-sonnet-5-5"
     baseline_model: str = "claude-sonnet-5-5"
     diagnose_model: str = "claude-sonnet-5-5"
+    critique_model: str = "claude-sonnet-5-5"
     # Prices by model name, as JSON. They add to the built-in ones, or replace them.
     model_prices: dict[str, Price] = {}
 

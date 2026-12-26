@@ -6,7 +6,7 @@ Status: accepted (Dec 18, 2026)
 - Baseline builder and ML engineer are coding nodes with a turn limit.
 - Fixed graph edges; the lead decides only which proposal runs and when to stop.
 - Every node returns a validated schema; two retries, then fail.
-- The critic gets a fresh context with evidence only.
+- The critic gets a fresh context with evidence only. It answers a fixed list of leakage questions, adapted from RD-Agent, and flags concerns; it never decides (ADR 0007).
 - Model per node: Sonnet for lead, engineer, researcher, critic; Haiku for write-ups and logs (prices to be rechecked). The provider is chosen per node too, with Anthropic as the default: see [ADR 0010](0010-llm-providers.md).
 
 Why: predictable, testable behaviour early; LLM freedom only where the task needs code.

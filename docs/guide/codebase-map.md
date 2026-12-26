@@ -60,6 +60,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `diagnostician.py` | The agent that reads their report and names likely causes |
 | `policy.py` | Which proposals may run, and when the campaign ends |
 | `acceptance.py` | Whether a proposal becomes the champion. The deciding policy is swappable |
+| `critic.py` | The agent that looks for leakage and other reasons not to trust a scored proposal. It flags concerns in the notebook and never decides |
 
 **Records**
 
