@@ -19,7 +19,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
 
 from agentic_ml_team import local_job
 from agentic_ml_team.packages import BUILD_LIMITS, PackageError
@@ -178,11 +177,11 @@ class LocalWorker:
             return JobStatus(JobState.FAILED, _GONE, lost=True)
         if not (folder / local_job.STARTED).exists():
             return JobStatus(JobState.RUNNING)
-        started = _read_json(folder / local_job.STARTED)["at"]
+        started = local_job.read_json(folder / local_job.STARTED)["at"]
         # The lock is tried first: a job that ends in between has left its result by then.
         ended = self._has_ended(folder)
         if (folder / local_job.RESULT).exists():
-            result = _read_json(folder / local_job.RESULT)
+            result = local_job.read_json(folder / local_job.RESULT)
             runtime_s = max(result["at"] - started, 0)
             if result["reason"] is None and result["code"] == 0:
                 return JobStatus(JobState.SUCCEEDED, runtime_s=runtime_s)
@@ -320,8 +319,3 @@ def _read_files(folder: Path) -> dict[str, bytes]:
 def _hash_files(files: dict[str, bytes]) -> str:
     listed = sorted((name, hashlib.sha256(content).hexdigest()) for name, content in files.items())
     return hashlib.sha256(json.dumps(listed).encode()).hexdigest()
-
-
-def _read_json(path: Path) -> dict[str, Any]:
-    content: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    return content
