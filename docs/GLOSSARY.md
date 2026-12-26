@@ -70,10 +70,10 @@
 
 **Coding node** — A node that writes code in the agent sandbox as a tool loop with a turn limit. Baseline builder and ML engineer.
 
-**Node output** — A validated schema (e.g. `DataReport`, `Proposal`, `CriticVerdict`). Two retries on invalid output, then the run is marked failed.
+**Node output** — A validated schema (e.g. `DataReport`, `Proposal`, `CriticReply`). Two retries on invalid output, then the run is marked failed.
 
 **Fixed edges** — Graph order is fixed: detect → baseline → diagnose → propose → run → evaluate → critique. The lead chooses only which proposal runs and when to stop.
 
-**Critic** — Runs after scoring, not before the run. It reviews the proposal, code diff, evaluation method, criteria, scores and guard measurements, and may flag concerns for review. The deterministic acceptance rule decides.
+**Critic** — Runs after scoring, not before the run. It reviews the proposal, code diff, evaluation method, criteria, scores and guard measurements, and may flag concerns for review. It answers a fixed list of leakage questions, and every concern quotes the evidence. The deterministic acceptance rule decides.
 
 **Critic context** — The critic starts fresh with only the evidence. It never sees the initial verdict, the lead's reasoning, other proposals or historical memory (planning doc 9.2).
