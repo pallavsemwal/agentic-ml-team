@@ -49,7 +49,7 @@ from agentic_ml_team.worker import DockerWorker, Limits, Worker
 from agentic_ml_team.workspace import branch_name
 
 if TYPE_CHECKING:
-    from agentic_ml_team import graph, llm
+    from agentic_ml_team import diagnostics, graph, llm
     from agentic_ml_team.cross_validation import Report
     from agentic_ml_team.evaluator import Evaluator
 
@@ -474,6 +474,53 @@ def _noise_table(found: "Report") -> list[str]:
 
 
 @app.command()
+def diagnose(run: RunName, data: DataFile) -> None:
+    """Show where a run's champion fails, in aggregates. Asks no agent and records nothing."""
+    with _explain_errors():
+        # Imported late because the numeric libraries are slow to load.
+        from agentic_ml_team import diagnostics
+
+        settings = load_settings()
+        options = _diagnostics_options(settings)
+        engine = connect(settings.database_url.get_secret_value(), read_only=True)
+        with Session(engine) as session:
+            record = find_run(session, run)
+            if record is None:
+                raise RunError(f"there is no run with run key or run ID {run}")
+            evidence = diagnostics.load(session, record, data)
+        found = diagnostics.diagnose(evidence.features, evidence.predictions, options)
+    typer.echo(f"Champion {evidence.champion} of {record.run_key}")
+    typer.echo(
+        f"{found.rows} development rows, {found.seeds} seeds: {found.metric} {found.loss:.4f}, "
+        f"error rate {found.error_rate:.1%}. The sealed test set was not used"
+    )
+    typer.echo(
+        f"{found.tests} tests; a finding needs |z| above {found.z_needed:.2f} "
+        f"and at least {found.min_rows} rows"
+    )
+    if not found.findings:
+        typer.echo("Nothing stands out from the noise")
+    for finding in found.findings:
+        kind = finding.kind.replace("_", " ")
+        typer.echo(f"{finding.id} {kind}: {finding.where} (z {finding.z:+.1f})")
+        typer.echo(
+            f"  {finding.rows} rows: {finding.share_of_rows:.0%} of the rows, "
+            f"{finding.share_of_loss:.0%} of the loss"
+        )
+        typer.echo(
+            f"  {found.metric} {finding.loss:.4f}, elsewhere {finding.loss_elsewhere:.4f}; "
+            f"error rate {finding.error_rate:.1%}, elsewhere {finding.error_rate_elsewhere:.1%}, "
+            f"by its own probabilities {finding.expected_error_rate:.1%}"
+        )
+        if finding.calibration_gap is not None:
+            typer.echo(f"  {found.gap_of} minus actual: {finding.calibration_gap:+.3f}")
+    if found.not_covered:
+        typer.echo(f"Not covered by any script: {', '.join(found.not_covered)}")
+    for note in found.notes:
+        typer.echo(note)
+
+
+@app.command()
 def logs(run: RunName) -> None:
     """Print the logs of a run's latest attempt."""
     with _explain_errors():
@@ -647,6 +694,22 @@ def _baseline_options(settings: Settings) -> Options | None:
             "or the job may be stopped before it saves its model"
         )
     return Options(settings.baseline_presets, settings.baseline_time_limit_s)
+
+
+def _diagnostics_options(settings: Settings) -> "diagnostics.Options":
+    from agentic_ml_team import diagnostics
+
+    return diagnostics.Options(
+        metric=settings.primary_metric,
+        min_rows=settings.diagnose_min_rows,
+        alpha=settings.diagnose_alpha,
+        bins=settings.diagnose_bins,
+        max_values=settings.diagnose_max_values,
+        combine=settings.diagnose_combine,
+        max_tests=settings.diagnose_max_tests,
+        max_overlap=settings.diagnose_max_overlap,
+        max_findings=settings.diagnose_max_findings,
+    )
 
 
 def _team(

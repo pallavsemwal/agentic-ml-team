@@ -56,6 +56,8 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | Module | What it does |
 | --- | --- |
 | `proposals.py` | A placeholder for the proposal schema |
+| `diagnostics.py` | Scripts that find where the champion fails. Reports aggregates only; `mlteam diagnose` shows them |
+| `diagnostician.py` | The agent that reads their report and names likely causes |
 | `policy.py` | Which proposals may run, and when the campaign ends |
 | `acceptance.py` | Whether a proposal becomes the champion. The deciding policy is swappable |
 
