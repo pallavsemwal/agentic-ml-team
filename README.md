@@ -178,7 +178,8 @@ of rows and seeds, allowing for how many slices were tried. It is a lead to test
 The command asks no agent and records nothing.
 
 The findings are aggregates. A group of fewer than `MLTEAM_DIAGNOSE_MIN_ROWS` rows (30; never below
-10) is not reported, nor is a finding that would give one away by subtraction. The diagnostician
+10) is not reported, nor is a finding that would let one be worked out from the others. With two
+classes, a group needs that many rows of each before its probabilities are judged. The diagnostician
 agent, which joins the graph with the proposal loop, reads only this report. So unlike the other
 agents it does see values from the data: those that at least that many rows share, such as
 `Sex = female`, and the rounded limits of ranges.

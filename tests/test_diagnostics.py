@@ -153,6 +153,9 @@ def test_every_outcome_the_same_by_luck_is_not_miscalibrated() -> None:
     table = pa.table({"part": [0] * 40 + [1] * 200})
     kinds = [f.kind for f in diagnostics.diagnose(table, made, Options()).findings]
     assert "miscalibrated" not in kinds
+    # Nor would its gap stand out, if it had enough rows of both classes to be tested.
+    predicted = made.probabilities[:, :, 1]
+    assert abs(diagnostics._z_gap(predicted, predicted - truth[:, None], np.arange(240) < 40)) < 2
 
 
 def test_small_groups_are_never_reported_however_bad() -> None:
@@ -175,18 +178,24 @@ def test_small_groups_are_never_reported_however_bad() -> None:
 
 
 def test_finding_is_withheld_if_it_gives_a_few_rows_away() -> None:
-    # Every "yes" is among the highest probabilities, with only about 10 "no". Reporting both that
-    # range and the class would describe those few.
+    # The "yes" rows are predicted badly, and all have the flag, with 10 "no". Either the class or
+    # the flag can be reported, but both would describe those 10.
     truth = np.repeat([0, 1], [600, 200])
     made = predictions(np.where(truth == 0, 0.1, np.tile([0.2, 0.8], 400)), truth)
-    table = pa.table({"noise": np.random.default_rng(0).permutation(800) % 2})
-    masks = [c.slice.mask for c in _chosen(table, made, Options())]
-    for a in masks:
-        for b in masks:
-            if not (b & ~a).any():
-                assert (a & ~b).sum() == 0 or (a & ~b).sum() >= 30
-    kinds = {f.kind for f in diagnostics.diagnose(table, made, Options()).findings}
-    assert kinds == {"miscalibrated"}
+    flag, noise = (np.arange(800) >= 590).astype(int), np.random.default_rng(0).permutation(800) % 2
+
+    masks = [c.slice.mask for c in _chosen(pa.table({"flag": flag}), made, Options())]
+    regions = np.unique(np.column_stack(masks), axis=0, return_counts=True)[1]
+    assert regions.min() >= 30
+
+    def reported(column: np.ndarray) -> set[str]:
+        report = diagnostics.diagnose(pa.table({"flag": column}), made, Options())
+        return {f.where for f in report.findings} & {"true class = yes", "flag = 1"}
+
+    assert len(reported(flag)) == 1
+    # Without such a flag, nothing keeps the class from being reported; nor the flag without it.
+    assert "true class = yes" in reported(noise)
+    assert diagnostics._z_loss(made.losses["log_loss"], flag == 1) > 10
 
 
 def _chosen(table: pa.Table, made: Predictions, options: Options) -> list[diagnostics._Candidate]:
@@ -224,6 +233,84 @@ def test_small_group_cannot_be_worked_out_by_subtraction() -> None:
     c = slice_of("c", "x", range(50, 100))
     assert not diagnostics._leaves_small_group([a, c], 100, 10)
     assert not diagnostics._leaves_small_group([a, slice_of("d", "y", range(0, 30))], 100, 10)
+
+
+def test_small_group_cannot_be_worked_out_from_different_features() -> None:
+    # Women, and men in 1st class: apart from each other, and 5 rows are in neither.
+    women = diagnostics._Slice("w", ("sex",), ("sex",), np.arange(100) < 50)
+    men = np.arange(100)
+    first_class = diagnostics._Slice(
+        "m", ("sex", "class"), ("sex", "class"), (men >= 50) & (men < 95)
+    )
+    assert diagnostics._leaves_small_group([women, first_class], 100, 10)
+    # A + B - (A and B) leaves 5 rows too.
+    a, b = slice_of("a", "x", range(0, 60)), slice_of("b", "y", range(30, 95))
+    both = diagnostics._Slice("a and b", ("x", "y"), ("x", "y"), a.mask & b.mask)
+    assert diagnostics._leaves_small_group([a, b, both], 100, 10)
+
+    found = [diagnostics._Candidate("weak_slice", s, z) for s, z in ((women, 9), (first_class, 8))]
+    assert diagnostics._choose(found, 100, Options(min_rows=10)) == found[:1]
+
+
+def test_rare_target_class_is_not_named_or_counted() -> None:
+    truth = np.zeros(600, dtype=int)
+    truth[:4] = 1
+    city = np.array(["Rome"] * 100 + ["Oslo"] * 500)
+    made = predictions(np.where(city == "Rome", 0.3, 0.02), truth)
+    report = diagnostics.diagnose(pa.table({"city": city}), made, Options())
+    assert "yes" not in report.model_dump_json()
+    # A gap, with the expected error rate, would say how many of the 4 are in the slice.
+    assert report.findings
+    assert [f.calibration_gap for f in report.findings] == [None] * len(report.findings)
+    assert "miscalibrated" not in {f.kind for f in report.findings}
+
+
+def test_calibration_needs_enough_rows_of_both_classes_in_the_slice() -> None:
+    # Both classes are common, but Rome has only 5 "yes".
+    rng = np.random.default_rng(0)
+    city = np.array(["Rome"] * 200 + ["Oslo"] * 600)
+    truth = np.concatenate([np.arange(200) < 5, rng.random(600) < 0.5]).astype(int)
+    made = predictions(np.where(city == "Rome", 0.4, 0.5), truth)
+    report = diagnostics.diagnose(pa.table({"city": city}), made, Options())
+    for chosen in _chosen(pa.table({"city": city}), made, Options()):
+        yes = truth[chosen.slice.mask]
+        assert chosen.kind != "miscalibrated" or min(yes.sum(), (1 - yes).sum()) >= 30
+    for finding in report.findings:
+        if "Rome" in finding.where:
+            assert finding.kind != "miscalibrated" and finding.calibration_gap is None
+    assert ("miscalibrated", "city = Rome") in [
+        (f.kind, f.where)
+        for f in diagnostics.diagnose(
+            pa.table({"city": city}),
+            predictions(
+                np.where(city == "Rome", 0.9, 0.5), np.where(np.arange(800) < 40, 1, truth)
+            ),
+            Options(),
+        ).findings
+    ]
+
+
+def test_slice_that_is_always_wrong_is_found_when_the_rest_never_is() -> None:
+    bad = np.arange(400) < 100
+    truth = np.random.default_rng(0).integers(0, 2, 400)
+    made = predictions(np.where((truth == 1) ^ bad, 0.9, 0.1), truth)
+    table = pa.table({"part": bad.astype(int)})
+    first = diagnostics.diagnose(table, made, Options(metric="accuracy")).findings[0]
+    assert (first.kind, first.where, first.error_rate) == ("weak_slice", "part = 1", 1)
+    assert np.isfinite(first.z)
+    # No difference and no noise is still nothing.
+    assert diagnostics._z_loss(np.ones((400, 2)), bad) == 0
+
+
+def test_share_of_a_loss_that_is_zero_is_zero() -> None:
+    # Never wrong, but far less sure than it could be.
+    truth = np.random.default_rng(0).integers(0, 2, 400)
+    part = np.where(truth == 1, "a", "b")
+    part[:80] = "a"
+    made = predictions(np.where(truth == 1, 0.6, 0.4), truth)
+    report = diagnostics.diagnose(pa.table({"part": part}), made, Options(metric="accuracy"))
+    assert report.findings
+    assert [f.share_of_loss for f in report.findings] == [0] * len(report.findings)
 
 
 def test_choice_skips_what_repeats_a_stronger_finding_or_leaves_a_small_group() -> None:

@@ -14,8 +14,10 @@ noise of rows and seeds by ``z``, which allows for the number of tests (Bonferro
 only a lead: what comes of it is judged by the acceptance rule.
 
 **Privacy (planning doc 9.2).** Agents may read a ``Report``. It names no rows, and describes no
-group smaller than ``min_rows``, nor one that is left over when reported groups are subtracted from
-a larger one (``_leaves_small_group``). Values of a column appear only if that many rows share them.
+group smaller than ``min_rows``, nor any that could be worked out from the reported ones by adding
+and subtracting them (``_leaves_small_group``). Values of a column, and the target's classes, are
+named only if that many rows have them. With two classes, a slice's calibration is reported only if
+it has that many rows of each: a gap tells how many there are.
 """
 
 from collections.abc import Iterator, Sequence
@@ -47,6 +49,10 @@ SMALLEST_GROUP = 10
 
 # Longer values, such as text that many rows share, are cut in a slice's name.
 _LONGEST_VALUE = 60
+
+# Where losses do not vary at all, there is no noise to measure a difference by. This stands in, so
+# that a real difference still counts and a negligible one does not.
+_SMALLEST_SE = 1e-3
 
 Kind = Literal["weak_slice", "miscalibrated", "class_errors"]
 
@@ -100,7 +106,8 @@ class SliceFinding(Strict):
     # error_rate: these rows are hard, and the model knows it.
     expected_error_rate: float
     # Predicted minus actual, of what ``Report.gap_of`` names. Above 0: predicted too high. None
-    # for class_errors: rows picked by what happened are never predicted right on average.
+    # for class_errors, as rows picked by what happened are never predicted right on average, and
+    # where one of two classes has too few rows.
     calibration_gap: float | None
     z: float  # How many standard errors it stands out by.
 
@@ -145,7 +152,7 @@ def diagnose(features: pa.Table, predictions: Predictions, options: Options) -> 
     rows, seeds = losses.shape
     if features.num_rows != rows:
         raise ValueError("the features and the predictions have different rows")
-    predicted, actual, gap_of = _calibration(predictions)
+    predicted, actual, gap_of = _calibration(predictions, options)
     gaps = predicted - actual
 
     singles: list[_Slice] = []
@@ -171,7 +178,17 @@ def diagnose(features: pa.Table, predictions: Predictions, options: Options) -> 
             notes.append("Pairs of features were not tried: there are too many (max_tests).")
         else:
             slices += [s for s in _pairs(singles) if _large(s.mask, options)]
-    tests = 2 * len(slices) + fixed
+    # With two classes, a gap gives away how many rows are of each.
+    of_class = predictions.truth == 1 if len(predictions.classes) == 2 else None
+
+    def shows_gap(mask: np.ndarray) -> bool:
+        if of_class is None:
+            return True
+        ones = int(of_class[mask].sum())
+        return options.min_rows <= ones <= int(mask.sum()) - options.min_rows
+
+    calibrated = [s for s in slices + bands if shows_gap(s.mask)]
+    tests = len(slices) + len(classes) + len(calibrated)
     needed = NormalDist().inv_cdf(1 - options.alpha / (2 * tests)) if tests else 0.0
     if seeds == 1:
         notes.append("There is only 1 seed, so seed noise is not allowed for.")
@@ -179,7 +196,7 @@ def diagnose(features: pa.Table, predictions: Predictions, options: Options) -> 
     candidates = [_Candidate("weak_slice", s, _z_loss(losses, s.mask)) for s in slices]
     candidates += [_Candidate("class_errors", s, _z_loss(losses, s.mask)) for s in classes]
     candidates += [
-        _Candidate("miscalibrated", s, _z_gap(predicted, gaps, s.mask)) for s in slices + bands
+        _Candidate("miscalibrated", s, _z_gap(predicted, gaps, s.mask)) for s in calibrated
     ]
     # A slice with a lower loss than the rest is no failure; a gap is one in either direction.
     standing_out = [
@@ -190,6 +207,7 @@ def diagnose(features: pa.Table, predictions: Predictions, options: Options) -> 
 
     wrong = predictions.losses["accuracy"]
     expected = 1 - predictions.probabilities.max(axis=2)
+    total = losses.sum()
     findings = []
     for number, c in enumerate(chosen, 1):
         mask = c.slice.mask
@@ -201,13 +219,17 @@ def diagnose(features: pa.Table, predictions: Predictions, options: Options) -> 
                 columns=list(c.slice.columns),
                 rows=int(mask.sum()),
                 share_of_rows=_rounded(mask.mean()),
-                share_of_loss=_rounded(losses[mask].sum() / losses.sum()),
+                share_of_loss=_rounded(losses[mask].sum() / total if total else 0),
                 loss=_rounded(losses[mask].mean()),
                 loss_elsewhere=_rounded(losses[~mask].mean()),
                 error_rate=_rounded(wrong[mask].mean()),
                 error_rate_elsewhere=_rounded(wrong[~mask].mean()),
                 expected_error_rate=_rounded(expected[mask].mean()),
-                calibration_gap=(None if c.kind == "class_errors" else _rounded(gaps[mask].mean())),
+                calibration_gap=(
+                    None
+                    if c.kind == "class_errors" or not shows_gap(mask)
+                    else _rounded(gaps[mask].mean())
+                ),
                 z=round(c.z, 1),
             )
         )
@@ -238,7 +260,7 @@ def _large(mask: np.ndarray, options: Options) -> bool:
     return options.min_rows <= size <= len(mask) - options.min_rows
 
 
-def _calibration(predictions: Predictions) -> tuple[np.ndarray, np.ndarray, str]:
+def _calibration(predictions: Predictions, options: Options) -> tuple[np.ndarray, np.ndarray, str]:
     """What is predicted and what happened, by row and seed, and a name for it.
 
     With two classes it is the probability of the second. With more, it is that of the class the
@@ -247,7 +269,9 @@ def _calibration(predictions: Predictions) -> tuple[np.ndarray, np.ndarray, str]
     probabilities = predictions.probabilities
     if len(predictions.classes) == 2:
         actual = np.repeat((predictions.truth == 1)[:, None], probabilities.shape[1], axis=1)
-        name = f"predicted probability of {_text(predictions.classes[1])}"
+        rare = np.bincount(predictions.truth, minlength=2).min() < options.min_rows
+        which = "one of the classes" if rare else _text(predictions.classes[1])
+        name = f"predicted probability of {which}"
         return probabilities[:, :, 1], actual.astype(float), name
     right = probabilities.argmax(axis=2) == predictions.truth[:, None]
     name = "predicted probability of the class it picks"
@@ -280,7 +304,7 @@ def _z(by_seed: np.ndarray, row_variance: float) -> float:
     seeds = len(by_seed)
     seed_variance = float(by_seed.var(ddof=1)) / seeds if seeds > 1 else 0.0
     se = (row_variance + seed_variance) ** 0.5
-    return float(by_seed.mean()) / se if se > 1e-12 else 0.0
+    return float(by_seed.mean()) / max(se, _SMALLEST_SE)
 
 
 def _choose(candidates: Sequence[_Candidate], rows: int, options: Options) -> list[_Candidate]:
@@ -303,16 +327,16 @@ def _choose(candidates: Sequence[_Candidate], rows: int, options: Options) -> li
 
 
 def _leaves_small_group(slices: Sequence[_Slice], rows: int, min_rows: int) -> bool:
-    """Whether subtracting slices from one that holds them, or from all rows, leaves a few rows.
+    """Whether some region that the slices divide the rows into, by overlapping, is a small one.
 
-    Their average would then follow from the reported ones, as if they were reported too.
+    Whatever group adding and subtracting slices can single out is made of such regions, so if none
+    is small, no small group can be worked out. The rows in no slice are a region too.
     """
-    for whole in [np.ones(rows, dtype=bool), *(s.mask for s in slices)]:
-        for by in {s.by for s in slices}:
-            parts = [s.mask for s in slices if s.by == by and not (s.mask & ~whole).any()]
-            if parts and 0 < (whole & ~np.logical_or.reduce(parts)).sum() < min_rows:
-                return True
-    return False
+    region = np.zeros(rows, dtype=np.int64)
+    for s in slices:
+        # Renumbered each time, so that the numbers stay small however many slices there are.
+        region = np.unique(2 * region + s.mask, return_inverse=True)[1]
+    return bool(np.bincount(region).min() < min_rows)
 
 
 def _by_column(name: str, column: pa.ChunkedArray, options: Options) -> list[_Slice]:
