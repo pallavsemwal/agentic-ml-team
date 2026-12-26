@@ -80,6 +80,10 @@
 
 **Fixed edges** — Graph order is fixed: detect → baseline → diagnose → propose → run → evaluate → critique. The lead chooses only which proposal runs and when to stop.
 
+**Lead** — The agent that picks which allowed proposal runs next, or stops the campaign early. The policy makes the allowed list and checks the pick; the lead reads blocked proposals but cannot run one.
+
+**Shadow rule** — A fixed rule that picks beside the lead: proposals that target a failure the diagnostician named, then those with no open competing explanation, then the cheapest. Cost breaks ties at each step. Its pick never runs; the lab notebook records both picks and whether they differ (planning doc 5.1b).
+
 **Critic** — Runs after scoring, not before the run. It reviews the proposal, code diff, evaluation method, criteria, scores and guard measurements, and may flag concerns for review. It answers a fixed list of leakage questions, and every concern quotes the evidence. The deterministic acceptance rule decides.
 
 **Critic context** — The critic starts fresh with only the evidence. It never sees the initial verdict, the lead's reasoning, other proposals or historical memory (planning doc 9.2).

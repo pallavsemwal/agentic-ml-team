@@ -15,6 +15,7 @@ from typing import Any
 DEFAULT_REPLIES: dict[str, dict[str, Any]] = {
     "detect": {"summary": "A small synthetic table.", "findings": []},
     "baseline": {"strategy": "most_frequent", "reason": "The simplest honest baseline."},
+    "lead": {"action": "run", "proposal_id": "P1", "reason": "It tests the weak slice."},
     "diagnose": {
         "summary": "One slice is weak.",
         "failures": [{"finding_id": "F1", "likely_cause": "Too few examples."}],
@@ -70,7 +71,9 @@ class FakeClaude:
 
     def answer(self, body: dict[str, Any]) -> dict[str, Any]:
         properties = body["output_config"]["format"]["schema"]["properties"]
-        if "failures" in properties:
+        if "proposal_id" in properties:
+            node = "lead"
+        elif "failures" in properties:
             node = "diagnose"
         elif "concerns" in properties:
             node = "critique"
