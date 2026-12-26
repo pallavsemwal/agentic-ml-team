@@ -1,0 +1,482 @@
+"""Proposals: what an agent may propose, when two are the same, and how refusals are counted."""
+
+import json
+from decimal import Decimal
+from typing import Any
+from uuid import UUID, uuid4
+
+import anthropic
+import openai
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import Engine, text
+from sqlalchemy.orm import Session
+from typer.testing import CliRunner
+
+from agentic_ml_team import notebook, proposals
+from agentic_ml_team.baseline import Options
+from agentic_ml_team.cli import app
+from agentic_ml_team.policy import Action, Campaign, Limits, after_review, before_round, review
+from agentic_ml_team.proposals import (
+    Config,
+    GatedAction,
+    Parent,
+    ProposalDraft,
+    Rules,
+    fingerprint,
+    gated_actions,
+)
+from agentic_ml_team.store import (
+    Attempt,
+    AttemptState,
+    Champion,
+    EvaluationRules,
+    Experiment,
+    JobSplit,
+    LogicalJob,
+    Outcome,
+    ProposalRecord,
+    Run,
+    Training,
+)
+
+RULES = Rules(
+    columns=frozenset({"age", "fare", "name", "sibsp", "parch", "ticket", "id"}),
+    target="survived",
+    options=Options(("medium_quality", "good_quality"), 120),
+    findings=frozenset({"F1"}),
+)
+PARENT = Parent(
+    UUID(int=1),
+    "code-and-settings",
+    Config(preset="medium_quality", time_limit_s=60, drop_columns=["id"]),
+)
+LIMITS = Limits(max_proposals=10, no_progress_limit=5, max_refusals_in_a_row=3, max_refusals=10)
+
+
+def add(name: str, operation: str, *columns: str, **more: Any) -> dict[str, Any]:
+    empty: dict[str, Any] = {"group_by": [], "bins": None, "pattern": None}
+    step = {"kind": "add_feature", "name": name, "operation": operation, "columns": list(columns)}
+    return step | empty | more
+
+
+def fill(column: str, method: str, *group_by: str) -> dict[str, Any]:
+    return {
+        "kind": "fill_missing", "column": column, "method": method, "group_by": list(group_by),
+    }  # fmt: skip
+
+
+def features(*steps: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "features", "steps": list(steps)}
+
+
+def settings(preset: str | None = None, time_limit_s: int | None = None) -> dict[str, Any]:
+    return {"type": "training_settings", "preset": preset, "time_limit_s": time_limit_s}
+
+
+def drop(*columns: str) -> dict[str, Any]:
+    return {"type": "drop_columns", "columns": list(columns)}
+
+
+FAMILY = features(add("family", "sum", "sibsp", "parch"))
+OTHER = {"type": "other", "description": "Stack a linear model on top"}
+
+
+def content(change: dict[str, Any], **more: Any) -> dict[str, Any]:
+    return {
+        "hypothesis": "Families travel and survive together",
+        "change": change,
+        "competing_explanation": "It is only a proxy for fare",
+        "disproof": "No gain for passengers with relatives",
+        "finding_ids": [],
+    } | more
+
+
+def draft(change: dict[str, Any], **more: Any) -> ProposalDraft:
+    # As a reply arrives: as JSON.
+    return ProposalDraft.model_validate_json(json.dumps(content(change, **more)))
+
+
+def key(change: dict[str, Any], parent: Parent = PARENT, **more: Any) -> str | None:
+    return fingerprint(draft(change, **more), parent, RULES)
+
+
+# The schema.
+
+
+def test_both_providers_accept_the_schema() -> None:
+    for schema in (
+        anthropic.transform_schema(ProposalDraft),
+        openai.pydantic_function_tool(ProposalDraft)["function"]["parameters"],
+    ):
+        assert "oneOf" not in json.dumps(schema)
+        assert "discriminator" not in json.dumps(schema)
+
+
+@pytest.mark.parametrize("name", ["hypothesis", "competing_explanation", "disproof"])
+def test_a_proposal_says_why_and_how_it_could_be_wrong(name: str) -> None:
+    for bad in (" ", "a\0b", None):
+        with pytest.raises(ValidationError, match=name):
+            draft(FAMILY, **{name: bad})
+
+
+def test_an_agent_cannot_claim_what_code_works_out() -> None:
+    for claim in ("cost_usd", "gated_actions", "fingerprint", "id"):
+        with pytest.raises(ValidationError, match=claim):
+            draft(FAMILY, **{claim: "0"})
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        (features(), "at least one step"),
+        (features(add("x", "sum", "sibsp", "cabin")), "no column cabin"),
+        (features(add("x", "ratio", "fare", "survived")), "target"),
+        (features(add("x", "group_mean", "survived", group_by=["ticket"])), "target"),
+        (features(add("x", "log", "id")), "champion drops id"),
+        (features(add("age", "log", "fare")), "age is taken"),
+        (features(add("survived", "log", "fare")), "survived is taken"),
+        (features(add("x", "log", "fare"), add("y", "log", "fare")), "y is the same as x"),
+        (features(add("x", "ratio", "fare")), "ratio takes 2 columns"),
+        (features(add("x", "sum", "fare")), "sum takes at least 2 columns"),
+        (features(add("x", "log", "fare", group_by=["ticket"])), "log takes no group_by"),
+        (features(add("x", "group_mean", "fare")), "group_mean needs group_by"),
+        (features(add("x", "bin", "fare")), "bin needs bins"),
+        (features(add("x", "bin", "fare", bins=1)), "at least 2"),
+        (features(add("x", "log", "fare", bins=4)), "log takes no bins"),
+        (features(add("x", "extract", "name")), "extract needs pattern"),
+        (features(add("x", "extract", "name", pattern="(")), "not a valid regular expression"),
+        (features(add("x", "group_count", group_by=["ticket", "ticket"])), "ticket twice"),
+        (features(add("x", "sqrt", "fare")), "operation"),
+        (features(fill("age", "mean", "age")), "age by itself"),
+        (drop(), "at least one column"),
+        (drop("fare", "fare"), "fare twice"),
+        (drop("id"), "champion drops id"),
+        (drop("survived"), "target"),
+        (drop("age", "fare", "name", "sibsp", "parch", "ticket"), "no features"),
+        (settings(), "changes nothing"),
+        (settings("medium_quality", 60), "changes nothing"),
+        (settings("best_quality"), "preset must be one of"),
+        (settings(time_limit_s=121), "from 1 to 120"),
+        ({"type": "change_split", "group_column": "cabin"}, "no column cabin"),
+        ({"type": "other", "description": " "}, "description"),
+        ({"type": "magic"}, "change"),
+    ],
+)
+def test_a_change_must_be_possible_and_change_something(
+    change: dict[str, Any], problem: str
+) -> None:
+    with pytest.raises(ValueError, match=problem):
+        proposals.check(PARENT, RULES)(draft(change))
+
+
+def test_evidence_names_findings_of_the_scripts() -> None:
+    check = proposals.check(PARENT, RULES)
+    check(draft(FAMILY, finding_ids=["F1"]))
+    with pytest.raises(ValueError, match="F9"):
+        check(draft(FAMILY, finding_ids=["F9"]))
+
+
+def test_approvals_follow_from_the_change() -> None:
+    assert gated_actions(draft(drop("fare"))) == {GatedAction.DROP_COLUMN}
+    split = {"type": "change_split", "group_column": "ticket"}
+    assert gated_actions(draft(split)) == {GatedAction.CHANGE_SPLIT}
+    for change in (FAMILY, settings("good_quality"), OTHER):
+        assert gated_actions(draft(change)) == frozenset()
+
+
+# The fingerprint.
+
+
+@pytest.mark.parametrize(
+    ("one", "same"),
+    [
+        (FAMILY, features(add("relatives", "sum", "parch", "sibsp"))),
+        (
+            features(add("a", "log", "fare"), add("b", "text_length", "name")),
+            features(add("x", "text_length", "name"), add("y", "log", "fare")),
+        ),
+        (
+            features(
+                add("title", "extract", "name", pattern=r" (\w+)\."), fill("age", "median", "title")
+            ),
+            features(add("t", "extract", "name", pattern=r" (\w+)\."), fill("age", "median", "t")),
+        ),
+        (
+            features(add("g", "group_mean", "fare", group_by=["ticket", "parch"])),
+            features(add("g", "group_mean", "fare", group_by=["parch", "ticket"])),
+        ),
+        (drop("fare", "age"), drop("age", "fare")),
+        # What it leaves as it is does not matter.
+        (settings("good_quality"), settings("good_quality", 60)),
+    ],
+)
+def test_the_same_change_in_another_form_is_the_same(
+    one: dict[str, Any], same: dict[str, Any]
+) -> None:
+    assert key(one) is not None
+    assert key(one) == key(same, hypothesis="Put another way", finding_ids=["F1"])
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        (features(add("x", "ratio", "fare", "age")), features(add("x", "ratio", "age", "fare"))),
+        (features(add("x", "sum", "fare", "age")), features(add("x", "product", "fare", "age"))),
+        (features(add("x", "bin", "fare", bins=4)), features(add("x", "bin", "fare", bins=5))),
+        (features(fill("age", "median")), features(fill("age", "median", "parch"))),
+        (FAMILY, features(add("a", "sum", "sibsp", "parch"), add("b", "log", "fare"))),
+        # Filling a column before or after it is used is not the same.
+        (
+            features(fill("age", "mean"), add("x", "is_missing", "age")),
+            features(add("x", "is_missing", "age"), fill("age", "mean")),
+        ),
+        # Nor is a group's mean by one column the mean of that column by the other.
+        (
+            features(add("x", "group_mean", "fare", group_by=["age"])),
+            features(add("x", "group_mean", "age", group_by=["fare"])),
+        ),
+        (drop("fare"), drop("age")),
+        (settings("good_quality"), settings("good_quality", 90)),
+    ],
+)
+def test_any_real_difference_is_another_change(one: dict[str, Any], other: dict[str, Any]) -> None:
+    assert None not in (key(one), key(other))
+    assert key(one) != key(other)
+
+
+def test_the_parent_and_its_configuration_are_part_of_the_fingerprint() -> None:
+    config = PARENT.config
+    others = [
+        Parent(UUID(int=2), PARENT.config_hash, config),
+        Parent(PARENT.experiment_id, "other-code", config),
+        Parent(
+            PARENT.experiment_id,
+            PARENT.config_hash,
+            config.model_copy(update={"time_limit_s": 90}),
+        ),
+    ]
+    assert len({key(FAMILY), *(key(FAMILY, parent) for parent in others)}) == 4
+
+
+def test_a_change_in_words_only_has_no_fingerprint_and_is_never_a_repeat() -> None:
+    assert key(OTHER) is None
+    one, two = (proposals.Proposal(name, None, Decimal(1)) for name in ("P1", "P2"))
+    campaign = Campaign(remaining_usd=Decimal(5))
+    assert review([one, two], campaign, LIMITS).allowed == (one, two)
+
+
+def test_a_change_builds_on_what_the_champion_already_has() -> None:
+    config = proposals.apply(draft(FAMILY), PARENT, RULES)
+    assert config.features.keys() == {"family"}
+    assert (config.preset, config.drop_columns) == ("medium_quality", ["id"])
+    champion = Parent(UUID(int=2), "c", config)
+    check = proposals.check(champion, RULES)
+    check(draft(features(add("each", "ratio", "fare", "family"))))
+    with pytest.raises(ValueError, match="n is the same as family"):
+        check(draft(features(add("n", "sum", "parch", "sibsp"))))
+    with pytest.raises(ValueError, match="family is taken"):
+        check(draft(features(add("family", "log", "fare"))))
+    # Its approvals and unclear changes carry over, too.
+    later = proposals.apply(draft(OTHER), champion, RULES)
+    assert later.features == config.features
+    assert later.other == ["Stack a linear model on top"]
+
+
+# Refusals, kept in Postgres.
+
+
+@pytest.fixture
+def run(db: Engine) -> Run:
+    """A run whose baseline is its champion."""
+    run = Run(
+        id=uuid4(), run_key="titanic/made-up", data_hash="d", brief="b",
+        budget_usd=Decimal(1), status="succeeded",
+    )  # fmt: skip
+    experiment = Experiment(
+        id=uuid4(), run_id=run.id, number=1, hypothesis="baseline", config_hash="c",
+        status=Outcome.EVALUATED,
+    )  # fmt: skip
+    job = LogicalJob(
+        id=uuid4(), experiment_id=experiment.id, split=JobSplit.HOLDOUT, fold=0, seed=0
+    )
+    attempt = Attempt(
+        id=uuid4(), logical_job_id=job.id, number=1, submission_id="s",
+        state=AttemptState.FINISHED,
+    )  # fmt: skip
+    rules = EvaluationRules(
+        data_hash="d", target="survived", metric="accuracy", seed=0, manifest_hash="m",
+        training_hash="t",
+    )  # fmt: skip
+    training = Training(
+        attempt_id=attempt.id, preset="medium_quality", time_limit_s=60,
+        dropped_columns=[{"name": "id", "reason": "an identifier"}], reason="r",
+    )  # fmt: skip
+    champion = Champion(run_id=run.id, number=1, experiment_id=experiment.id)
+    with Session(db, expire_on_commit=False) as session, session.begin():
+        for row in (rules, run, experiment, job, attempt, training, champion):
+            session.add(row)
+            session.flush()
+    return run
+
+
+def propose(
+    db: Engine, run: Run, *changes: dict[str, Any], round: int = 1, turn: int = 1
+) -> list[proposals.Proposal]:
+    with Session(db) as session, session.begin():
+        return proposals.record(
+            session,
+            run.id,
+            [draft(change) for change in changes],
+            round=round,
+            turn=turn,
+            rules=RULES,
+            price=lambda config: Decimal(config.time_limit_s) / 60,
+        )
+
+
+def refusals(db: Engine, run: Run, round: int = 1) -> tuple[int, int]:
+    with Session(db) as session:
+        counted = proposals.refusals(session, run.id, round)
+    return counted.in_a_row, counted.total
+
+
+def test_a_repeat_is_refused_counted_and_in_the_notebook(db: Engine, run: Run) -> None:
+    first, longer = propose(db, run, FAMILY, settings(time_limit_s=120))
+    assert (first.id, first.repeats, first.cost_usd) == ("P1", None, Decimal(1))
+    assert longer.cost_usd == 2
+    assert refusals(db, run) == (0, 0)
+
+    [again] = propose(db, run, features(add("relatives", "sum", "parch", "sibsp")), turn=2)
+    assert (again.id, again.repeats) == ("P3", "P1")
+    assert again.fingerprint == first.fingerprint
+    assert refusals(db, run) == (1, 1)
+
+    # The policy blocks it, even without being given the first.
+    campaign = Campaign(remaining_usd=Decimal(5), refusals_in_a_row=1, refusals=1)
+    reviewed = review([again], campaign, LIMITS)
+    [blocked] = reviewed.blocked
+    assert [(b.reason, b.detail) for b in blocked.blocks] == [("repeat", "it repeats P1")]
+    assert after_review(reviewed, campaign, LIMITS).action == Action.PROPOSE_AGAIN
+
+    with Session(db) as session:
+        [entry] = notebook.search_run(session, run.id, words="repeats", limit=9)
+        [compact] = notebook.compact_view(session, run.id)
+    assert (entry.kind, entry.step, entry.status) == ("decision", "propose", None)
+    assert entry.summary == (
+        "Refused P3 without evaluating it: it repeats P1 (not run yet). "
+        "Its hypothesis: Families travel and survive together"
+    )
+    assert entry.details["repeats"] == "P1"
+    assert entry.details["refusals"] == {"in_a_row": 1, "total": 1}
+    assert compact.status == Outcome.EVALUATED and compact.reason is None
+    shown = CliRunner().invoke(app, ["notebook", "search", "refused"]).output
+    assert "Refused P3 without evaluating it" in shown
+
+
+def test_two_equal_proposals_in_one_reply_are_a_repeat(db: Engine, run: Run) -> None:
+    assert [p.repeats for p in propose(db, run, FAMILY, FAMILY, OTHER, OTHER)] == [
+        None, "P1", None, None,
+    ]  # fmt: skip
+    assert refusals(db, run) == (0, 1)  # Another proposal was let through after it.
+
+
+def test_recording_a_reply_again_counts_once(db: Engine, run: Run) -> None:
+    propose(db, run, FAMILY)
+    first = propose(db, run, FAMILY, turn=2)
+    # A step that was killed asks again, and gets another reply: the recorded one stands.
+    assert propose(db, run, drop("age"), turn=2) == first
+    assert refusals(db, run) == (1, 1)
+    with Session(db) as session:
+        assert proposals.recorded(session, run.id, round=1, turn=2) == first
+        assert proposals.recorded(session, run.id, round=1, turn=3) == []
+        assert len(notebook.search_run(session, run.id, limit=9)) == 1
+
+
+def test_refusals_are_counted_in_a_row_within_a_round_and_in_all(db: Engine, run: Run) -> None:
+    propose(db, run, FAMILY)
+    for turn in (2, 3, 4):
+        propose(db, run, FAMILY, turn=turn)
+    assert refusals(db, run) == (3, 3)
+    campaign = Campaign(Decimal(5), refusals_in_a_row=3, refusals=3)
+    reviewed = review(propose(db, run, FAMILY, turn=4), campaign, LIMITS)
+    assert after_review(reviewed, campaign, LIMITS).action == Action.END_ROUND
+
+    # The next round starts its own streak; the total goes on.
+    assert refusals(db, run, round=2) == (0, 3)
+    propose(db, run, FAMILY, round=2)
+    assert refusals(db, run, round=2) == (1, 4)
+    propose(db, run, drop("age"), round=2, turn=2)
+    assert refusals(db, run, round=2) == (0, 4)
+    propose(db, run, *[FAMILY] * 6, round=2, turn=3)
+    assert refusals(db, run, round=2) == (6, 10)
+    stopped = before_round(Campaign(Decimal(5), refusals=10), LIMITS)
+    assert (stopped.action, stopped.reason) == (Action.STOP, "refused 10 repeated proposals")
+
+
+@pytest.mark.parametrize("outcome", list(Outcome))
+def test_only_an_idea_that_was_never_tested_may_be_proposed_again(
+    db: Engine, run: Run, outcome: Outcome
+) -> None:
+    propose(db, run, FAMILY)
+    with Session(db) as session, session.begin():
+        parent = proposals.load_parent(session, run)
+        record = session.query(ProposalRecord).one()
+        experiment = Experiment(
+            id=uuid4(), run_id=run.id, number=2, hypothesis=record.hypothesis,
+            parent_id=parent.experiment_id, status=outcome,
+        )  # fmt: skip
+        session.add(experiment)
+        session.flush()
+        record.experiment_id = experiment.id
+    [again] = propose(db, run, FAMILY, turn=2)
+    untested = notebook.MEANING[outcome].startswith("untested")
+    assert again.repeats == (None if untested else "P1")
+    # A third repeats the second, which is still open, whatever came of the first.
+    [third] = propose(db, run, FAMILY, turn=3)
+    assert third.repeats == ("P2" if untested else "P1")
+    with Session(db) as session:
+        _, compact = notebook.compact_view(session, run.id)
+        entries = notebook.search_run(session, run.id, limit=9)
+    assert compact.proposal_type == "features"
+    if not untested:
+        assert f"P1 ({notebook.MEANING[outcome]})" in entries[-1].summary
+
+
+def test_an_accepted_proposal_is_the_next_parent(db: Engine, run: Run) -> None:
+    propose(db, run, FAMILY)
+    with Session(db) as session, session.begin():
+        first = proposals.load_parent(session, run)
+        assert first.config == PARENT.config
+        record = session.query(ProposalRecord).one()
+        experiment = Experiment(
+            id=uuid4(), run_id=run.id, number=2, hypothesis="h", config_hash="c2",
+            parent_id=first.experiment_id, status=Outcome.ACCEPTED,
+        )  # fmt: skip
+        session.add(experiment)
+        session.flush()
+        record.experiment_id = experiment.id
+        session.add(Champion(run_id=run.id, number=2, experiment_id=experiment.id))
+        session.flush()
+        parent = proposals.load_parent(session, run)
+        assert parent.experiment_id == experiment.id
+    assert parent.config.features.keys() == {"family"}
+    # The same change to another champion is another proposal, if it still changes anything.
+    longer = settings(time_limit_s=90)
+    assert propose(db, run, longer, turn=2)[0].repeats is None
+    with pytest.raises(ValueError, match="the same as family"):
+        propose(db, run, features(add("n", "sum", "sibsp", "parch")), turn=3)
+
+
+def test_nothing_is_recorded_if_one_of_a_reply_is_not_valid(db: Engine, run: Run) -> None:
+    with pytest.raises(ValueError, match="no column cabin"):
+        propose(db, run, FAMILY, drop("cabin"))
+    with db.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM proposals")).scalar_one() == 0
+
+
+def test_a_run_without_a_champion_takes_no_proposals(db: Engine, run: Run) -> None:
+    with db.begin() as connection:
+        connection.execute(text("DELETE FROM champions"))
+    with pytest.raises(proposals.NoChampion, match="no champion"):
+        propose(db, run, FAMILY)

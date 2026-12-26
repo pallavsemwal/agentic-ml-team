@@ -48,7 +48,8 @@ class Campaign:
     # Proposals that used one of the slots: a validation score was seen, even from one seed.
     evaluated: int = 0
     rounds_without_progress: int = 0
-    # Proposals refused as repeats: since the last one that was allowed, and in all.
+    # Repeats refused (``proposals.refusals``): in this round, since the last proposal that was let
+    # through, and in all.
     refusals_in_a_row: int = 0
     refusals: int = 0
     # Fingerprints that already got a valid verdict. One whose code or backend failed is not here:
@@ -113,7 +114,8 @@ def review(proposals: Sequence[Proposal], campaign: Campaign, limits: Limits) ->
     seen = set(campaign.judged)
     for proposal in proposals:
         blocks = _blocks(proposal, campaign, limits, seen)
-        seen.add(proposal.fingerprint)
+        if proposal.fingerprint is not None:
+            seen.add(proposal.fingerprint)
         if blocks:
             blocked.append(Blocked(proposal, blocks))
         else:
@@ -196,6 +198,7 @@ def after_experiment(
     judged = outcome in (Outcome.ACCEPTED, Outcome.REJECTED)
     if judged and not score_seen:
         raise ValueError(f"an experiment without a score cannot be {outcome}")
+    tested = {proposal.fingerprint} if judged and proposal.fingerprint is not None else set()
     idle = campaign.rounds_without_progress
     if outcome == Outcome.ACCEPTED:
         idle = 0
@@ -205,8 +208,16 @@ def after_experiment(
         campaign,
         evaluated=campaign.evaluated + score_seen,
         rounds_without_progress=idle,
-        judged=campaign.judged | {proposal.fingerprint} if judged else campaign.judged,
+        judged=campaign.judged | tested,
     )
+
+
+def after_refused_round(campaign: Campaign) -> Campaign:
+    """The counters once repeats have ended a round (``END_ROUND``): it made no progress, and used
+    no slot. The next round counts its refusals in a row afresh.
+    """
+    idle = campaign.rounds_without_progress + 1
+    return replace(campaign, rounds_without_progress=idle, refusals_in_a_row=0)
 
 
 def _blocks(
@@ -224,7 +235,9 @@ def _blocks(
         if (proposal.id, action) not in campaign.approved:
             detail = f"{action} needs the user's approval"
             blocks.append(Block(BlockReason.NEEDS_APPROVAL, detail))
-    if proposal.fingerprint in seen:
+    if proposal.repeats is not None:
+        blocks.append(Block(BlockReason.REPEAT, f"it repeats {proposal.repeats}"))
+    elif proposal.fingerprint in seen:
         detail = "the same change to the same champion was already proposed"
         blocks.append(Block(BlockReason.REPEAT, detail))
     return tuple(blocks)
