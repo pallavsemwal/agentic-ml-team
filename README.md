@@ -349,7 +349,8 @@ uv run mlteam run ...                       # the same command as before: goes o
 `--request` can be left out if only one request waits. An approval covers exactly what was shown: if
 the change, the code or settings it starts from, or its cost is different later, you are asked
 again. After a rejection the run goes on without the change; a baseline then keeps every column.
-Postgres records who decided, what and when, and the lab notebook shows it.
+Postgres records who decided, what and when, and the lab notebook shows it, except for the test set:
+agents read the notebook.
 
 A run may ask once for more budget, for one proposal it cannot afford. No answer within
 `MLTEAM_BUDGET_REQUEST_EXPIRY_H` (24 hours) counts as a no. An approved amount is added once, to

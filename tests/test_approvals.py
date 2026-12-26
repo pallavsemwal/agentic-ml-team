@@ -1,7 +1,6 @@
 """Approval gates and budget requests: what is asked, what an answer covers, and the pause."""
 
 import ast
-import json
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
@@ -417,11 +416,10 @@ def test_the_test_set_request_stays_out_of_the_agents_notebook(team: Campaigner)
     mlteam("approve", team.key)
     approvals.require_approval(team.db, team.run_id, Gate.OPEN_TEST_SET, "sha256:made-up")
 
-    shown = json.dumps([[note.summary, note.details] for note in team.notes()])
-    assert "test" not in shown and "sha256" not in shown
-    private = query(team.db, "SELECT private_note FROM notebook_entries WHERE step = 'approval'")
-    assert len(private) == 2
-    assert all("sealed test set" in row["private_note"] for row in private)
+    assert query(team.db, "SELECT * FROM notebook_entries") == []
+    [answer] = team.decisions()
+    assert (answer["verdict"], answer["artifact_hash"]) == ("approved", "sha256:made-up")
+    assert "sealed test set" in answer["what"]
     # Another package needs its own approval, and this request does not hold up the campaign.
     with pytest.raises(ApprovalError):
         approvals.require_approval(team.db, team.run_id, Gate.OPEN_TEST_SET, "sha256:other")

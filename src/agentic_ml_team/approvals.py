@@ -21,7 +21,8 @@ The loop (plan ticket T2.10) does this each round: ``apply_top_up``; ``policy.re
 ``standing``; ``request_approvals``; then ``policy.after_review`` with a fresh ``standing``.
 
 Requests and answers are in the lab notebook, on the champion they are about and without a status:
-they say nothing about an idea. One about the sealed test set gives agents no details.
+they say nothing about an idea. The sealed test set is the exception: agents read the notebook, so
+opening it leaves no trace there. Postgres has that request and its answer.
 """
 
 import hashlib
@@ -441,22 +442,19 @@ def _withdraw(session: Session, decision: Decision, reason: str) -> None:
 
 
 def _note(session: Session, decision: Decision, event: str, reason: str | None = None) -> None:
-    """Put it in the lab notebook. The request's ID keeps two alike apart."""
-    details: dict[str, Any] = {"request": decision.id}
+    """Put it in the lab notebook, except about the sealed test set: agents read the notebook."""
+    if decision.gate == Gate.OPEN_TEST_SET:
+        return
     text = f"{event}: {describe(decision)}"
     if reason is not None:
         text += f". Reason: {_one_line(reason)}"
-    private = None
-    if decision.gate == Gate.OPEN_TEST_SET:
-        # Agents read the summary and the details.
-        text, private = f"{event}: a step outside the agents' work", text
-    else:
-        details |= {"gate": decision.gate, "subject": decision.subject}
+    # The request's ID keeps two alike apart.
+    details = {"request": decision.id, "gate": decision.gate, "subject": decision.subject}
     experiment_id = jobs.current(session, decision.run_id).experiment.id
-    if decision.subject != BASELINE and decision.gate != Gate.OPEN_TEST_SET:
+    if decision.subject != BASELINE:
         experiment_id = proposals.find(session, decision.run_id, decision.subject).parent_id
     kind = notebook.EntryKind.DECISION
-    notebook.record(session, experiment_id, kind, STEP, text, details=details, private_note=private)
+    notebook.record(session, experiment_id, kind, STEP, text, details=details)
 
 
 def _outdated(session: Session, run: Run, decision: Decision) -> bool:
