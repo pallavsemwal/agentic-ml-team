@@ -578,6 +578,15 @@ def recorded(session: Session, run_id: UUID, *, round: int, turn: int) -> list[P
     return found
 
 
+def find(session: Session, run_id: UUID, name: str) -> ProposalRecord:
+    """The record of a run's proposal, by its ID, such as P1."""
+    of_run = select(ProposalRecord).where(ProposalRecord.run_id == run_id)
+    for row in session.scalars(of_run):
+        if _name(row) == name:
+            return row
+    raise MlteamError(f"the run has no proposal {name}")
+
+
 def refusals(session: Session, run_id: UUID, round: int) -> Refusals:
     """How many repeats were refused: in a row in this round so far, and in the whole run."""
     of_run = ProposalRecord.run_id == run_id

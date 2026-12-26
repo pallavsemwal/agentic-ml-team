@@ -85,6 +85,14 @@ class Settings(BaseSettings):
     diagnose_max_overlap: float = Field(default=0.5, ge=0, le=1)
     diagnose_max_findings: int = Field(default=5, ge=1)
 
+    # The ML engineer (`engineer`) tries a candidate's code on about `build_rows` training rows,
+    # with AutoGluon limited to `build_time_limit_s` and the whole job to `build_timeout_s`. Code
+    # that fails there goes back to the agent, at most `build_repairs` times.
+    build_rows: int = Field(default=200, ge=20)
+    build_time_limit_s: int = Field(default=20, ge=1)
+    build_timeout_s: int = Field(default=300, ge=1)
+    build_repairs: int = Field(default=3, ge=0)
+
     # What runs jobs and model packages. `local` has no sandbox: for development only (ADR 0011).
     worker_backend: Literal["docker", "local"] = "docker"
 
@@ -122,6 +130,7 @@ class Settings(BaseSettings):
     lead_model: str = "claude-sonnet-5-5"
     diagnose_model: str = "claude-sonnet-5-5"
     critique_model: str = "claude-sonnet-5-5"
+    engineer_model: str = "claude-sonnet-5-5"
     # Prices by model name, as JSON. They add to the built-in ones, or replace them.
     model_prices: dict[str, Price] = {}
 

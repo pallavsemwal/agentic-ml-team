@@ -141,6 +141,8 @@ class LocalPackages:
 class LocalWorker:
     """Runs each job as a process, under ``local_job``, which outlives mlteam."""
 
+    sandboxed = False
+
     def __init__(self, root: Path, packages: LocalPackages) -> None:
         self._jobs = root / "jobs"
         self._packages = packages

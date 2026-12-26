@@ -14,7 +14,7 @@ trusted (``exp_feedback`` in its data science scenario, MIT licence). There the 
 the experiment; here it is only a concern.
 
 ``run_node`` is not a step of the graph yet: it joins with the loop (plan ticket T2.10). The diff
-will come from the ML engineer (T2.4), and the proposal from its real schema (see ``Change``).
+is that of the ML engineer's ``Candidate``, and ``Change.of`` makes the change from its proposal.
 """
 
 import json
@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from agentic_ml_team import notebook
 from agentic_ml_team.acceptance import Losses, PairedGain, StatisticalRule, paired_gains
 from agentic_ml_team.llm import Llm
+from agentic_ml_team.proposals import OtherChange, ProposalDraft
 from agentic_ml_team.records import storable
 from agentic_ml_team.spec import Column, Strict
 from agentic_ml_team.store import Experiment
@@ -48,15 +49,19 @@ Said = Annotated[str, AfterValidator(lambda value: storable(_not_blank(value).st
 
 
 class Change(Strict):
-    """What was proposed: the little that the critic needs of a proposal.
-
-    A stand-in until the real schema (#87, plan ticket T2.3). To connect it, make a ``Change`` from
-    the proposal's hypothesis and its structured change, as text. Leave out anything that says why
-    the lead picked it.
+    """What was proposed: the little that the critic needs of a proposal. It has nothing that says
+    why the lead picked it.
     """
 
     hypothesis: Given
     description: Given
+
+    @classmethod
+    def of(cls, draft: ProposalDraft) -> Self:
+        change = draft.change
+        if isinstance(change, OtherChange):
+            return cls(hypothesis=draft.hypothesis, description=change.description)
+        return cls(hypothesis=draft.hypothesis, description=change.model_dump_json())
 
 
 class Method(Strict):

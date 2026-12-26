@@ -5,6 +5,7 @@ Status: accepted (Dec 18, 2026)
 - Data detective and diagnostician are script-first: predetermined scripts with options, LLM reads results; code-writing fallback when data is unusual, logged in the notebook.
 - Baseline builder and ML engineer are coding nodes with a turn limit.
 - Fixed graph edges; the lead decides only which proposal runs and when to stop.
+- The ML engineer changes only Python files. Settings are applied by code, and the environment stays the champion's. It tries its code on a small sample first, and sees errors without values from the data (planning doc 8.2, 9.2; #93).
 - Every node returns a validated schema; two retries, then fail.
 - The critic gets a fresh context with evidence only. It answers a fixed list of leakage questions, adapted from RD-Agent, and flags concerns; it never decides (ADR 0007).
 - The lead picks from the policy's allowed list or stops; code checks the pick again after its reply. A shadow rule picks by the evidence order of planning doc 5.1b, and the lab notebook records both picks and whether they differ (#95).

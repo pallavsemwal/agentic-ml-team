@@ -35,7 +35,9 @@ from agentic_ml_team.store import (
     ATTEMPT_ACTIVE,
     Attempt,
     AttemptState,
+    Build,
     Experiment,
+    JobSplit,
     LogicalJob,
     Outcome,
     Run,
@@ -111,6 +113,17 @@ class Fit:
     config_hash: str  # Of the settings it trained with.
     output: Path
     train_s: float
+
+
+@dataclass(frozen=True)
+class Tried:
+    """How a candidate's code did as a job on the sample."""
+
+    attempt_id: UUID
+    number: int
+    status: JobStatus
+    output: Path
+    log: str  # As the job wrote it, so not for agents.
 
 
 class Executor:
@@ -282,6 +295,66 @@ class Executor:
             raise FitError(f"{what} {status.reason}. Its log: {log}")
         return Fit(attempt_id, config_hash, output, status.runtime_s)
 
+    @property
+    def sandboxed(self) -> bool:
+        """Whether jobs run in a sandbox, as code that an agent wrote must (ADR 0011)."""
+        return self._worker.sandboxed
+
+    def check_caps(self, run_id: UUID) -> None:
+        """Raise ``CapError`` if the run has reached a spend cap."""
+        with Session(self._engine) as session:
+            check_caps(session, session.get_one(Run, run_id), self._caps)
+
+    def build(
+        self,
+        run_id: UUID,
+        experiment_id: UUID,
+        data: Path,
+        files: dict[str, str],
+        limits: Limits,
+        code: Build,
+        poll_s: float = 0.5,
+    ) -> Tried:
+        """Run a candidate's training on a sample, and wait for it.
+
+        ``files`` are the job's, with the sample's settings. ``code`` is recorded with the attempt.
+        If this process is killed, the next call goes on with the same job, whatever it is given.
+        A job that fails is not an error here, and what it left is judged by the caller.
+        """
+        image = self._prepare(files["requirements.txt"], self._build_limits)
+        with Session(self._engine) as session, session.begin():
+            run = lock_run(session, run_id)
+            if run.status != RunStatus.SUCCEEDED:
+                raise FitError(f"the run is {run.status}")
+            check_caps(session, run, self._caps)
+            experiment = session.get_one(Experiment, experiment_id)
+            records = jobs.build_job(session, run, experiment)
+            attempt = records.attempt
+            attempt_id, number = attempt.id, attempt.number
+            name = _fit_name(records.job, attempt, experiment)
+            if attempt.state == AttemptState.QUEUED:
+                code.attempt_id = attempt.id
+                session.add(code)
+                self._start_fit(session, run, records, data, files, limits, image, name)
+        try:
+            while (status := self._follow_fit(run_id, attempt_id, name)) is None:
+                time.sleep(poll_s)
+        except KeyboardInterrupt:
+            self._follow_fit(run_id, attempt_id, name, stop="stopped with Ctrl+C")
+            raise
+        log = _log_named(self._runs_dir, run_id, name)
+        return Tried(
+            attempt_id,
+            number,
+            status,
+            self._runs_dir / str(run_id) / "outputs" / name,
+            log.read_text(encoding="utf-8") if log.exists() else "",
+        )
+
+    def package(self, folder: Path, tag: str) -> str:
+        """Build the model package that a job left in ``folder``, and return its ID."""
+        return self._build(folder, tag, self._build_limits)
+
     def stop_folds(self, session: Session, run: Run, reason: str) -> int:
         """Stop the training of the run's folds, and return how many were in progress. The caller
         must hold the run's row lock.
@@ -328,37 +401,52 @@ class Executor:
                 jobs.end_attempt(session, records.attempt, AttemptState.FAILED, reason)
                 records = jobs.fold_job(session, run, fold, seed)
             attempt = records.attempt
-            name = _fit_name(records.job, attempt)
+            name = _fit_name(records.job, attempt, records.experiment)
             if attempt.state != AttemptState.QUEUED:
                 return attempt.id, name
-            allowed = replace(limits, timeout_s=self._affordable_s(session, run, limits))
-            jobs.reserve(session, run, attempt, self._cost(allowed.timeout_s))
             session.add(_training_record(attempt, training))
-            # This attempt is new, so any job or files under its name are from a submit that was
-            # killed before it was recorded, perhaps with other settings. Nothing waits for it.
-            output = self._runs_dir / str(run.id) / "outputs" / name
-            self._worker.remove(attempt.submission_id)
-            label = _fit_label(records.job, attempt)
-            for kind in ("inputs", "outputs"):
-                for left in (self._runs_dir / str(run.id) / kind).glob(f"{label}-*"):
-                    shutil.rmtree(left, ignore_errors=True)  # In use if a process outlived it.
-            job = Job(
-                attempt.submission_id,
-                image,
-                baseline.COMMAND,
-                data,
-                output,
-                allowed,
-                package=self._stage(run, files, name),
-            )
-            try:
-                attempt.backend_id = self._worker.submit(job)
-            except KeyboardInterrupt:
-                self._worker.remove(attempt.submission_id)  # It would run on, with no record.
-                raise
-            attempt.state = AttemptState.RUNNING
-            records.job.status, records.job.status_reason = Outcome.RUNNING, None
+            self._start_fit(session, run, records, data, files, limits, image, name)
             return attempt.id, name
+
+    def _start_fit(
+        self,
+        session: Session,
+        run: Run,
+        records: jobs.Current,
+        data: Path,
+        files: dict[str, str],
+        limits: Limits,
+        image: str,
+        name: str,
+    ) -> None:
+        """Submit a new attempt's training job. The caller must hold the run's row lock."""
+        attempt = records.attempt
+        allowed = replace(limits, timeout_s=self._affordable_s(session, run, limits))
+        jobs.reserve(session, run, attempt, self._cost(allowed.timeout_s))
+        # This attempt is new, so any job or files under its name are from a submit that was
+        # killed before it was recorded, perhaps with other settings. Nothing waits for it.
+        output = self._runs_dir / str(run.id) / "outputs" / name
+        self._worker.remove(attempt.submission_id)
+        label = _fit_label(records.job, attempt, records.experiment)
+        for kind in ("inputs", "outputs"):
+            for left in (self._runs_dir / str(run.id) / kind).glob(f"{label}-*"):
+                shutil.rmtree(left, ignore_errors=True)  # In use if a process outlived it.
+        job = Job(
+            attempt.submission_id,
+            image,
+            baseline.COMMAND,
+            data,
+            output,
+            allowed,
+            package=self._stage(run, files, name),
+        )
+        try:
+            attempt.backend_id = self._worker.submit(job)
+        except KeyboardInterrupt:
+            self._worker.remove(attempt.submission_id)  # It would run on, with no record.
+            raise
+        attempt.state = AttemptState.RUNNING
+        records.job.status, records.job.status_reason = Outcome.RUNNING, None
 
     def _follow_fit(
         self, run_id: UUID, attempt_id: UUID, name: str, stop: str | None = None
@@ -404,7 +492,8 @@ class Executor:
             status = JobStatus(JobState.FAILED, reason, status.runtime_s)
         output = self._worker.logs(ref)
         if output is not None:
-            path = _log_named(self._runs_dir, run.id, _fit_name(job, attempt))
+            experiment = session.get_one(Experiment, job.experiment_id)
+            path = _log_named(self._runs_dir, run.id, _fit_name(job, attempt, experiment))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(output, encoding="utf-8", newline="\n")
         succeeded = status.state is JobState.SUCCEEDED
@@ -413,10 +502,11 @@ class Executor:
         if status.lost:
             state, failed = AttemptState.LOST, Outcome.INFRASTRUCTURE_FAILED
         jobs.end_attempt(session, attempt, state, status.reason)
-        session.get_one(Training, attempt.id).train_s = status.runtime_s or None
+        if (training := session.get(Training, attempt.id)) is not None:
+            training.train_s = status.runtime_s or None
         job.status = Outcome.FINISHED if succeeded else failed
         job.status_reason = status.reason
-        if not succeeded:
+        if not succeeded and job.split == JobSplit.CV:  # A build's caller says more about it.
             notebook.record(
                 session,
                 job.experiment_id,
@@ -643,16 +733,18 @@ def _log_named(runs_dir: Path, run_id: UUID, name: str) -> Path:
     return runs_dir / str(run_id) / "logs" / f"{name}.log"
 
 
-def _fit_label(job: LogicalJob, attempt: Attempt) -> str:
+def _fit_label(job: LogicalJob, attempt: Attempt, experiment: Experiment) -> str:
+    if job.split == JobSplit.BUILD:
+        return f"build-x{experiment.number}-a{attempt.number}"
     return f"cv-f{job.fold}-s{job.seed}-a{attempt.number}"
 
 
-def _fit_name(job: LogicalJob, attempt: Attempt) -> str:
+def _fit_name(job: LogicalJob, attempt: Attempt, experiment: Experiment) -> str:
     """What a fold's files are named after. It has the attempt's own ID, as its number is used
     again if a submit is killed before the attempt is recorded. A process that such a submit left
     behind then never shares a folder with the attempt that replaces it.
     """
-    return f"{_fit_label(job, attempt)}-{attempt.id.hex[:8]}"
+    return f"{_fit_label(job, attempt, experiment)}-{attempt.id.hex[:8]}"
 
 
 def _training_record(attempt: Attempt, training: TrainingSettings) -> Training:

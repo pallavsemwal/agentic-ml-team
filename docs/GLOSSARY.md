@@ -48,6 +48,10 @@
 
 **Proposal** — One change to the champion, as data that code can check: a hypothesis, the change, a competing explanation and a way to disprove it. Its approvals, effective configuration and fingerprint are worked out in code. Numbered P1, P2 and so on within a run.
 
+**Candidate** — A proposal built into code and a model package by the ML engineer, starting from the champion's code. It is a new experiment, ready to be cross-validated.
+
+**Build** — One try at a candidate's code: it trains on a small sample of the training rows, and its package predicts other rows of the sample. Nothing is scored. Code that fails is repaired, up to a limit (config); after that the experiment is `IMPLEMENTATION_FAILED`. The code, its diff and what went wrong are kept in Postgres.
+
 **Fingerprint** — A hash of a proposal's parent, type, change in normal form and effective configuration (planning doc 7.2). An equal one is an exact repeat. A change given only in words has none, so it is never refused as a repeat.
 
 **Refusal** — A proposal turned down because it repeats an earlier one of the run. It is not evaluated and uses no proposal slot. 3 in a row end the round without progress; 10 in all end the campaign (config). An idea whose experiment failed for technical reasons may be proposed again.
@@ -74,7 +78,7 @@
 
 **Script-first node** — A node that runs a library of predetermined scripts with options (profiling, error slicing) and has the LLM read the output. If the data does not fit any script, it may fall back to writing code in the agent sandbox, and the fallback is logged in the lab notebook. Data detective and diagnostician are script-first.
 
-**Coding node** — A node that writes code in the agent sandbox as a tool loop with a turn limit. Baseline builder and ML engineer.
+**Coding node** — A node that writes code in the agent sandbox as a tool loop with a turn limit. Baseline builder and ML engineer. Until the agent sandbox exists (#13), the ML engineer hands back whole files, which run as a job without a network, and gets the error back.
 
 **Node output** — A validated schema (e.g. `DataReport`, `Proposal`, `CriticReply`). Two retries on invalid output, then the run is marked failed.
 

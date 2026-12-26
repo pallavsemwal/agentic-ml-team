@@ -98,7 +98,7 @@ def cross_validate(
             training, target=rules.target, metric=TRAINING_METRIC, limits=limits, seed=seed
         )
 
-    config_hash = _config_hash(files(None))
+    config_hash = hash_files(files(None))
     _record_lineage(engine, executor, run, config_hash)
     with Session(engine) as session, session.begin():
         lock_run(session, run.id)
@@ -156,7 +156,7 @@ def _score_fold(
     """Train on the other folds, and record this fold's probabilities and losses."""
     held_out = folds.rows_in(fold)
     labels = table.column(rules.target)
-    classes = _classes(labels.take(pa.array(folds.rows)))
+    classes = class_names(labels.take(pa.array(folds.rows)))
     work = evaluation_dir / "work"
     work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
@@ -186,12 +186,12 @@ def _score_fold(
     return losses, fit.train_s
 
 
-def _classes(labels: pa.ChunkedArray) -> list[str]:
+def class_names(labels: pa.ChunkedArray) -> list[str]:
     """The target's classes as text, in the order of their values."""
     return [str(value) for value in sorted(set(labels.to_pylist()) - {None})]
 
 
-def _config_hash(files: dict[str, str]) -> str:
+def hash_files(files: dict[str, str]) -> str:
     """A hash of what every fit works from: the training code, its environment and settings."""
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
