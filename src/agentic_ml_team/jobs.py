@@ -51,7 +51,7 @@ def submission_id(run_id: UUID, experiment: Experiment, job: LogicalJob, number:
     """The attempt's deterministic name at the backend. Its run comes first, so the backend's
     jobs for a run are easy to find.
     """
-    split = "-cv" if job.split == JobSplit.CV else ""
+    split = "" if job.split == JobSplit.HOLDOUT else f"-{job.split}"
     return f"mlteam-{run_id}-x{experiment.number}{split}-f{job.fold}-s{job.seed}-a{number}"
 
 
@@ -203,6 +203,31 @@ def fold_job(session: Session, run: Run, fold: int, seed: int) -> Current:
             LogicalJob.seed == seed,
         )
     ).one()
+    return _working_attempt(session, run, experiment, job)
+
+
+def build_job(session: Session, run: Run, experiment: Experiment) -> Current:
+    """The logical job that tries a candidate's code on a sample, with the attempt to work on, as
+    for ``fold_job``.
+    """
+    job = session.scalars(
+        select(LogicalJob).where(
+            LogicalJob.experiment_id == experiment.id, LogicalJob.split == JobSplit.BUILD
+        )
+    ).one_or_none()
+    if job is None:
+        job = LogicalJob(
+            id=uuid4(), experiment_id=experiment.id, split=JobSplit.BUILD.value, fold=0, seed=0
+        )
+        session.add(job)
+        session.flush()
+    return _working_attempt(session, run, experiment, job)
+
+
+def _working_attempt(
+    session: Session, run: Run, experiment: Experiment, job: LogicalJob
+) -> Current:
+    """The job's latest attempt if it is still active, and otherwise a new one."""
     latest = session.scalars(
         select(Attempt)
         .where(Attempt.logical_job_id == job.id)

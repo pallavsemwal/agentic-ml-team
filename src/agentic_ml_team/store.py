@@ -115,6 +115,8 @@ class JobSplit(StrEnum):
     HOLDOUT = "holdout"
     # The development rows outside its fold, scored on that fold.
     CV = "cv"
+    # A small sample of the training rows, to see whether a candidate's code works. Never scored.
+    BUILD = "build"
 
 
 def _enum(kind: type[StrEnum], name: str) -> Enum:
@@ -191,7 +193,7 @@ class LogicalJob(Base):
     __tablename__ = "logical_jobs"
     __table_args__ = (
         UniqueConstraint("experiment_id", "split", "fold", "seed", name="uq_logical_jobs_key"),
-        CheckConstraint("split IN ('holdout', 'cv')", name="ck_logical_jobs_split"),
+        CheckConstraint("split IN ('holdout', 'cv', 'build')", name="ck_logical_jobs_split"),
         CheckConstraint("fold >= 0", name="ck_logical_jobs_fold"),
         CheckConstraint("seed >= 0", name="ck_logical_jobs_seed"),
     )
@@ -393,6 +395,30 @@ class ProposalRecord(Base):
     experiment_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("experiments.id", name="fk_proposals_experiment_id")
     )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Build(Base):
+    """The code of one try at a candidate, and what came of it on the sample (``engineer``)."""
+
+    __tablename__ = "builds"
+    __table_args__ = (
+        CheckConstraint("num_nonnulls(problem, package) <= 1", name="ck_builds_one_end"),
+    )
+
+    attempt_id: Mapped[UUID] = mapped_column(
+        ForeignKey("attempts.id", name="fk_builds_attempt_id"), primary_key=True
+    )
+    # Every file that cross-validation will train with, by name; not the sample's settings.
+    files: Mapped[dict[str, str]] = mapped_column(JSONB)
+    # From the champion's files.
+    diff: Mapped[str] = mapped_column(Text)
+    # What the agent says it did.
+    summary: Mapped[str] = mapped_column(Text)
+    # Why it did not work, in words that agents may see. Null while that is not known.
+    problem: Mapped[str | None] = mapped_column(Text)
+    # Image ID of the model package it left, if it worked.
+    package: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

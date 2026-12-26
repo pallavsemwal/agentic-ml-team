@@ -33,6 +33,10 @@ DEFAULT_REPLIES: dict[str, dict[str, Any]] = {
         ],
         "concerns": [],
     },
+    "engineer": {
+        "summary": "Adds a note.",
+        "files": [{"name": "note.py", "content": "NOTE = 1\n"}],
+    },
 }
 
 
@@ -74,6 +78,8 @@ class FakeClaude:
             node = "diagnose"
         elif "concerns" in properties:
             node = "critique"
+        elif "files" in properties:
+            node = "engineer"
         else:
             node = "detect" if "findings" in properties else "baseline"
         with self._lock:
