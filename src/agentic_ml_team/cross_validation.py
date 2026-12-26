@@ -26,7 +26,7 @@ import pyarrow.parquet as pq
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import baseline, jobs
+from agentic_ml_team import baseline, jobs, notebook
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
 from agentic_ml_team.execution import Executor, Fit, StaleAttempt
 from agentic_ml_team.frozen import development_folds, require_rules
@@ -279,6 +279,15 @@ def _record_failure(engine: Engine, run: Run, fit: Fit, cause: Outcome, reason: 
         attempt = _current_attempt(session, run, fit)
         job = session.get_one(LogicalJob, attempt.logical_job_id)
         job.status, job.status_reason = cause, reason
+        notebook.record(
+            session,
+            job.experiment_id,
+            notebook.EntryKind.RESULT,
+            "cross_validate",
+            f"Fold {job.fold + 1}, seed {job.seed}, try {attempt.number}: scoring its model failed",
+            status=cause,
+            private_note=reason,
+        )
 
 
 def _current_attempt(session: Session, run: Run, fit: Fit) -> Attempt:
@@ -295,12 +304,61 @@ def _current_attempt(session: Session, run: Run, fit: Fit) -> Attempt:
 
 
 def _crown(engine: Engine, run: Run) -> None:
-    """Record the run's baseline as its champion 1, unless it already is."""
+    """Record the run's baseline as its champion 1, unless it already is, and its result.
+
+    Refused unless every fold and seed has a result that counts: another command may have reset
+    some since this one did them.
+    """
     with Session(engine) as session, session.begin():
         lock_run(session, run.id)
-        experiment = jobs.current(session, run.id).experiment
+        found = report(session, run.id)
+        assert found is not None, "cross-validation has started"
+        experiment = found.experiment
+        counted = session.scalars(
+            select(Result.id)
+            .join(LogicalJob, LogicalJob.id == Result.logical_job_id)
+            .where(
+                LogicalJob.experiment_id == experiment.id,
+                LogicalJob.split == JobSplit.CV,
+                Result.authoritative,
+            )
+            .order_by(Result.id)
+        ).all()
+        if len(counted) != found.total or not found.noise:
+            raise ScoringError(
+                f"cross-validation is not complete: {len(counted)} of {found.total} fits count, as "
+                "another command reset the others. No champion was recorded. To do them again, "
+                "repeat the mlteam run command"
+            )
+        _note_result(session, found)
         if session.get(Champion, (run.id, 1)) is None:
             session.add(Champion(run_id=run.id, number=1, experiment_id=experiment.id))
+            notebook.record(
+                session,
+                experiment.id,
+                notebook.EntryKind.DECISION,
+                "cross_validate",
+                "Champion 1 of the run: it is the baseline, so no rule had to judge it",
+                details={"results": list(counted)},
+            )
+
+
+def _note_result(session: Session, found: "Report") -> None:
+    """Put the finished cross-validation in the notebook."""
+    loss, error = found.noise["log_loss"], found.noise["accuracy"]
+    se = "" if loss.se is None else f" (standard error {loss.se:.4f})"
+    notebook.record(
+        session,
+        found.experiment.id,
+        notebook.EntryKind.RESULT,
+        "cross_validate",
+        f"Cross-validated log loss {loss.mean:.4f}{se}, accuracy {1 - error.mean:.4f}, "
+        f"over {found.n_folds} folds x {found.n_seeds} seeds",
+        status=Outcome.EVALUATED,
+        details={
+            metric: {"mean": noise.mean, "se": noise.se} for metric, noise in found.noise.items()
+        },
+    )
 
 
 @dataclass(frozen=True)

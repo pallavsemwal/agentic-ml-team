@@ -24,7 +24,7 @@ def describe_error(error: BaseException) -> str:
     if isinstance(error, KeyboardInterrupt):
         return "stopped with Ctrl+C"
     text = str(error) if isinstance(error, MlteamError) else f"{type(error).__name__}: {error}"
-    return _storable(text)
+    return storable(text)
 
 
 @contextmanager
@@ -44,9 +44,9 @@ def step(engine: Engine, run_id: UUID, name: str) -> Iterator[None]:
 
 def save_call(engine: Engine, call: LlmCall) -> None:
     """Write the call as it stands now. It belongs to the attempt that is current at its start."""
-    call.prompt = _storable(call.prompt)
-    call.reply = None if call.reply is None else _storable(call.reply)
-    call.problem = None if call.problem is None else _storable(call.problem)
+    call.prompt = storable(call.prompt)
+    call.reply = None if call.reply is None else storable(call.reply)
+    call.problem = None if call.problem is None else storable(call.problem)
     _save(engine, call)
 
 
@@ -59,6 +59,6 @@ def _save(engine: Engine, record: Step | LlmCall) -> None:
         session.merge(record)
 
 
-def _storable(text: str) -> str:
+def storable(text: str) -> str:
     """Postgres text cannot hold NUL, which output of a job or a model could contain."""
     return text.replace("\0", "\\0")

@@ -17,10 +17,12 @@ from uuid import UUID, uuid4
 from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.orm import Session
 
+from agentic_ml_team import notebook
 from agentic_ml_team.store import (
     ATTEMPT_ACTIVE,
     Attempt,
     AttemptState,
+    Champion,
     EvaluationRules,
     Experiment,
     JobSplit,
@@ -84,6 +86,7 @@ def record_experiment(session: Session, run: Run, *, hypothesis: str, seed: int)
     session.flush()
     session.add(attempt)
     session.flush()
+    notebook.record(session, experiment.id, notebook.EntryKind.HYPOTHESIS, "start", hypothesis)
     return Current(experiment, job, attempt)
 
 
@@ -127,7 +130,9 @@ def add_attempt(session: Session, run: Run) -> Current:
 
 
 def supersede_folds(session: Session, experiment: Experiment) -> None:
-    """Stop counting the results of the experiment's folds, so that they are all done again."""
+    """Stop counting the results of the experiment's folds, so that they are all done again. If
+    they had made it a champion, it no longer is one.
+    """
     folds = (LogicalJob.experiment_id == experiment.id) & (LogicalJob.split == JobSplit.CV)
     _supersede(session, folds)
     session.execute(
@@ -136,6 +141,20 @@ def supersede_folds(session: Session, experiment: Experiment) -> None:
         .values(status=Outcome.PENDING, status_reason=None)
         .execution_options(synchronize_session=False)
     )
+    champion = session.scalars(
+        select(Champion).where(Champion.experiment_id == experiment.id)
+    ).one_or_none()
+    if champion is not None:
+        notebook.record(
+            session,
+            experiment.id,
+            notebook.EntryKind.DECISION,
+            "cross_validate",
+            f"No longer champion {champion.number}: its folds are to be done again",
+            details={"champion_since": champion.created_at.isoformat()},
+        )
+        session.delete(champion)
+        session.flush()
 
 
 def _supersede(session: Session, which: ColumnElement[bool]) -> None:

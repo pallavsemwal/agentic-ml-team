@@ -17,7 +17,7 @@ from uuid import UUID
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import baseline, jobs
+from agentic_ml_team import baseline, jobs, notebook
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.packages import PackageError, build_package, prepare_environment
 from agentic_ml_team.spec import TrainingSettings
@@ -35,11 +35,13 @@ from agentic_ml_team.store import (
     ATTEMPT_ACTIVE,
     Attempt,
     AttemptState,
+    Experiment,
     LogicalJob,
     Outcome,
     Run,
     RunStatus,
     Score,
+    Step,
     Training,
     lock_run,
 )
@@ -414,6 +416,16 @@ class Executor:
         session.get_one(Training, attempt.id).train_s = status.runtime_s or None
         job.status = Outcome.FINISHED if succeeded else failed
         job.status_reason = status.reason
+        if not succeeded:
+            notebook.record(
+                session,
+                job.experiment_id,
+                notebook.EntryKind.RESULT,
+                "cross_validate",
+                f"Fold {job.fold + 1}, seed {job.seed}, try {attempt.number}: "
+                f"training ended early: {status.reason}",
+                status=job.status,
+            )
         return status
 
     def logs(self, run: Run) -> str:
@@ -526,10 +538,14 @@ class Executor:
         with Session(self._engine, expire_on_commit=False) as session, session.begin():
             run = lock_run(session, run_id)
             was_active = run.status in ACTIVE
+            before = jobs.current(session, run.id).experiment.status
             change(session, run)
             # Everything the change wrote is flushed by the commit, together.
             with session.no_autoflush:
-                job_ref = _job_ref(jobs.current(session, run.id).attempt)
+                records = jobs.current(session, run.id)
+                job_ref = _job_ref(records.attempt)
+                if records.experiment.status not in (before, Outcome.PENDING, Outcome.RUNNING):
+                    _note_end(session, run, records.experiment, before)
         # The transaction is committed here. Until then, the job is the only record of its end.
         if was_active and run.status not in ACTIVE:
             self._worker.remove(job_ref)
@@ -579,6 +595,34 @@ class Executor:
 
     def _log_path(self, run: Run) -> Path:
         return _log_file(self._runs_dir, run.id, run.attempt)
+
+
+def _note_end(session: Session, run: Run, experiment: Experiment, before: Outcome) -> None:
+    """Put how the experiment ended, or that its job finished, in the notebook. ``before`` is its
+    status until now.
+    """
+    outcome, reason = experiment.status, experiment.status_reason or "no reason was recorded"
+    note = None
+    if outcome == Outcome.FINISHED:
+        left = "left no model package" if run.package is None else "left a model package"
+        summary = f"The job finished and {left}"
+    elif before in (Outcome.FINISHED, Outcome.EVALUATED) and outcome != Outcome.STOPPED:
+        # It failed in scoring, so the reason is the evaluator's, which agents never see.
+        summary, note = "Scoring the model package failed", reason
+    else:
+        summary = reason
+    step = session.scalar(
+        select(Step.name).where(Step.run_id == run.id).order_by(Step.started_at.desc()).limit(1)
+    )
+    notebook.record(
+        session,
+        experiment.id,
+        notebook.EntryKind.RESULT,
+        step or "start",
+        summary,
+        status=outcome,
+        private_note=note,
+    )
 
 
 def read_logs(worker: Worker, runs_dir: Path, run_id: UUID, attempt: Attempt) -> str:

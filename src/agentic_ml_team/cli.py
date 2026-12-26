@@ -16,7 +16,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import __version__
+from agentic_ml_team import __version__, notebook
 from agentic_ml_team.approvals import Verdict, decide, describe, waiting_request
 from agentic_ml_team.baseline import OVERHEAD_S, Options
 from agentic_ml_team.config import ConfigError, Settings, load_settings
@@ -34,7 +34,16 @@ from agentic_ml_team.packages import (
 from agentic_ml_team.run_key import BASELINE_HYPOTHESIS, Rung, RunKey, dataset_name, hash_data
 from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_run
 from agentic_ml_team.spend import Caps
-from agentic_ml_team.store import ACTIVE, Run, RunStatus, Score, Training, connect, find_run
+from agentic_ml_team.store import (
+    ACTIVE,
+    Outcome,
+    Run,
+    RunStatus,
+    Score,
+    Training,
+    connect,
+    find_run,
+)
 from agentic_ml_team.tracking import MlflowTracker
 from agentic_ml_team.worker import DockerWorker, Limits, Worker
 from agentic_ml_team.workspace import branch_name
@@ -320,10 +329,8 @@ def noise(run: RunName) -> None:
 
         engine = _engine()
         with Session(engine) as session:
-            record = find_run(session, run)
-            found = None if record is None else report(session, record.id)
-        if record is None:
-            raise RunError(f"there is no run with run key or run ID {run}")
+            record = _find_run(session, run)
+            found = report(session, record.id)
         if found is None:
             raise RunError("this run was not cross-validated")
         if not found.noise:
@@ -366,6 +373,73 @@ def noise(run: RunName) -> None:
         ("package", experiment.package),
     ):
         typer.echo(f"  {name:<11}{value or 'unknown'}")
+
+
+notebook_app = typer.Typer(
+    help="The lab notebook: what was tried, what came of it and why.", no_args_is_help=True
+)
+app.add_typer(notebook_app, name="notebook")
+
+
+@notebook_app.command("search")
+def notebook_search(
+    words: Annotated[
+        list[str] | None,
+        typer.Argument(help="Words an entry must have, in any form. Leave out for every entry."),
+    ] = None,
+    run: Annotated[str | None, typer.Option(help="Only this run: its run key or run ID.")] = None,
+    kind: Annotated[notebook.EntryKind | None, typer.Option(help="Only this kind.")] = None,
+    status: Annotated[Outcome | None, typer.Option(help="Only this status.")] = None,
+    limit: Annotated[
+        int | None, typer.Option(min=1, help="Most entries to show. Default: MLTEAM_NOTEBOOK_LIMIT")
+    ] = None,
+) -> None:
+    """Search the entries of every run, newest first."""
+    with _explain_errors():
+        settings = load_settings()
+        most = limit or settings.notebook_limit
+        with Session(connect(settings.database_url.get_secret_value())) as session:
+            found = notebook.search(
+                session,
+                words=" ".join(words or ()),
+                run_id=None if run is None else _find_run(session, run).id,
+                kind=kind,
+                status=status,
+                limit=most + 1,
+            )
+    if not found:
+        typer.echo("No entries match")
+    for item in found[:most]:
+        entry = item.entry
+        outcome = (
+            "" if entry.status is None else f"  {entry.status} ({notebook.MEANING[entry.status]})"
+        )
+        typer.echo(
+            f"{entry.created_at.astimezone():%Y-%m-%d %H:%M}  {item.run_key}  "
+            f"experiment {item.experiment}, attempt {entry.attempt}"
+        )
+        typer.echo(f"  {entry.kind}, {entry.step}{outcome}")
+        for line in entry.summary.splitlines():
+            typer.echo(f"    {line}")
+        if entry.private_note is not None:
+            typer.echo(f"    Not shown to agents: {entry.private_note}")
+    if len(found) > most:
+        typer.echo(f"Only the newest {most} are shown. For more: --limit")
+
+
+@notebook_app.command("show")
+def notebook_show(run: RunName) -> None:
+    """Show a run's notebook in short, one entry per experiment, as agents would be given it."""
+    with _explain_errors(), Session(_engine()) as session:
+        entries = notebook.compact_view(session, _find_run(session, run).id)
+    typer.echo(notebook.render(entries))
+
+
+def _find_run(session: Session, name: str) -> Run:
+    record = find_run(session, name)
+    if record is None:
+        raise RunError(f"there is no run with run key or run ID {name}")
+    return record
 
 
 def _noise_table(found: "Report") -> list[str]:
@@ -589,9 +663,7 @@ def _open_run(name: str) -> tuple[Executor, Run]:
     settings = load_settings()
     engine = connect(settings.database_url.get_secret_value())
     with Session(engine) as session:
-        record = find_run(session, name)
-    if record is None:
-        raise RunError(f"there is no run with run key or run ID {name}")
+        record = _find_run(session, name)
     return _executor(settings, engine), record
 
 

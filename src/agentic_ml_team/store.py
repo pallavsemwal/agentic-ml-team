@@ -349,6 +349,43 @@ class Champion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class NotebookEntry(Base):
+    """An entry of the lab notebook. ``notebook.record`` writes them and explains the fields."""
+
+    __tablename__ = "notebook_entries"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('hypothesis', 'result', 'decision')", name="ck_notebook_entries_kind"
+        ),
+        CheckConstraint(
+            "kind <> 'hypothesis' OR status IS NULL", name="ck_notebook_entries_hypothesis"
+        ),
+        # A technical failure is a result, so it can never read as a rejected hypothesis.
+        CheckConstraint(
+            "status NOT IN ('accepted', 'rejected') OR kind = 'decision'",
+            name="ck_notebook_entries_judged",
+        ),
+        CheckConstraint("status NOT IN ('pending', 'running')", name="ck_notebook_entries_ended"),
+        CheckConstraint("attempt >= 1", name="ck_notebook_entries_attempt"),
+        Index("ix_notebook_entries_experiment_id", "experiment_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    experiment_id: Mapped[UUID] = mapped_column(
+        ForeignKey("experiments.id", name="fk_notebook_entries_experiment_id")
+    )
+    # The attempt at the experiment's holdout job, which counts the user's retries.
+    attempt: Mapped[int]
+    kind: Mapped[str] = mapped_column(Text)
+    step: Mapped[str] = mapped_column(Text)
+    status: Mapped[Outcome | None] = mapped_column(_enum(Outcome, "outcome"))
+    summary: Mapped[str] = mapped_column(Text)
+    details: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
+    # For the user only: raw errors of the evaluator, for example. No view for agents has it.
+    private_note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Reservation(Base):
     """Spend set aside for an attempt when it is submitted.
 

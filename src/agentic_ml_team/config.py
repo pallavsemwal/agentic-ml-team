@@ -67,6 +67,8 @@ class Settings(BaseSettings):
     guard_t: float = Field(default=1.645, gt=0, allow_inf_nan=False)
     guard_hard_limits: Annotated[dict[str, Limit], NoDecode] = {}
 
+    # The most entries `mlteam notebook search` shows.
+    notebook_limit: int = Field(default=50, ge=1)
     # Where the champion fails (`diagnostics`), measured on `primary_metric`. Groups of fewer rows
     # than `diagnose_min_rows` are never reported; 10 is the floor. `diagnose_alpha` is the chance
     # of any finding when there is only noise. A number with more values than `diagnose_max_values`

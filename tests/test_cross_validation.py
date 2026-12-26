@@ -21,12 +21,13 @@ from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
-from agentic_ml_team import baseline, cross_validation, graph
+from agentic_ml_team import baseline, cross_validation, graph, jobs
 from agentic_ml_team.cli import app
 from agentic_ml_team.cross_validation import code_commit, loss_table
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.local import LocalPackages, LocalWorker
+from agentic_ml_team.store import Run
 from agentic_ml_team.ui import page, queries
 from agentic_ml_team.worker import Job, JobState, JobStatus
 from fake_claude import FakeClaude, Reply
@@ -158,6 +159,11 @@ FITS = """
     LEFT JOIN results r ON r.attempt_id = a.id WHERE j.split = 'cv' ORDER BY a.created_at
 """
 
+NOTEBOOK = """
+    SELECT kind, status::text, summary, details, private_note FROM notebook_entries
+    WHERE step = 'cross_validate' ORDER BY id
+"""
+
 
 def test_baseline_is_scored_on_every_fold_and_seed(
     db: Engine, data: Path, tmp_path: Path, runs_root: Path
@@ -211,10 +217,19 @@ def test_baseline_is_scored_on_every_fold_and_seed(
     check_folds_train_for_log_loss_whatever_the_frozen_metric(db, data)
 
     page_shows_the_folds(run_row["id"])
+    written = query(db, NOTEBOOK)
+    assert [(entry["kind"], entry["status"]) for entry in written] == [
+        ("result", "evaluated"), ("decision", None),
+    ]  # fmt: skip
+    assert f"Cross-validated log loss {losses.mean():.4f} (standard error" in written[0]["summary"]
+    assert "over 2 folds x 2 seeds" in written[0]["summary"]
+    assert written[0]["details"]["log_loss"]["mean"] == pytest.approx(losses.mean())
+    assert written[1]["summary"].startswith("Champion 1 of the run")
 
     again = run(data)
     assert again.exit_code == 0, again.output
     assert len(query(db, FITS)) == len(fits)
+    assert query(db, NOTEBOOK) == written
 
 
 def page_shows_the_folds(run_id: UUID) -> None:
@@ -317,6 +332,9 @@ def test_failed_fold_is_tried_again_and_the_others_are_kept(
     assert len(view.attempts) == 1  # The folds' attempts are not the run's.
     assert "Fold 1, seed 1, try 1" in [problem.what for problem in view.problems]
     before = query(db, FITS)
+    [noted] = query(db, NOTEBOOK)
+    assert noted["status"] == "implementation_failed"
+    assert noted["summary"] == "Fold 1, seed 1, try 1: training ended early: exited with code 1"
 
     (tmp_path / "fail-1").unlink()
     result = run(data)
@@ -376,6 +394,66 @@ def test_other_training_code_does_the_folds_again(db: Engine, data: Path, tmp_pa
     assert len([f for f in query(db, FITS) if f["authoritative"] is False]) == 2
 
 
+CHAMPIONS = "SELECT number, experiment_id FROM champions"
+
+
+def test_folds_reset_before_the_end_leave_no_champion(
+    db: Engine, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    crown = cross_validation._crown
+
+    def reset_then_crown(engine: Engine, run: Run) -> None:
+        with Session(engine) as session, session.begin():
+            jobs.supersede_folds(session, jobs.current(session, run.id).experiment)
+        crown(engine, run)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cross_validation, "_crown", reset_then_crown)
+        result = run(data)
+
+    assert result.exit_code == 1, result.output
+    assert "0 of 4 fits count" in result.output
+    assert query(db, CHAMPIONS) == []
+    assert query(db, NOTEBOOK) == []
+
+    again = run(data)
+    assert again.exit_code == 0, again.output
+    assert [row["number"] for row in query(db, CHAMPIONS)] == [1]
+
+
+def test_champion_is_removed_when_its_folds_are_reset(
+    db: Engine, data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    crown = cross_validation._crown
+
+    def crown_then_die(engine: Engine, run: Run) -> None:
+        crown(engine, run)
+        raise SystemExit(9)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cross_validation, "_crown", crown_then_die)
+        assert run(data).exit_code == 9
+    before = query(db, CHAMPIONS)
+    assert [row["number"] for row in before] == [1]
+    change_training(data)
+    (tmp_path / "fail-1").touch()
+
+    assert run(data).exit_code == 1
+
+    assert query(db, CHAMPIONS) == []
+    decisions = [e["summary"] for e in query(db, NOTEBOOK) if e["kind"] == "decision"]
+    assert [summary.split(":")[0] for summary in decisions] == [
+        "Champion 1 of the run", "No longer champion 1",
+    ]  # fmt: skip
+
+    (tmp_path / "fail-1").unlink()
+    again = run(data)
+    assert again.exit_code == 0, again.output
+    assert query(db, CHAMPIONS) == before
+    last = query(db, NOTEBOOK)[-1]
+    assert last["summary"].startswith("Champion 1 of the run")
+
+
 def test_bad_probabilities_stop_at_that_fold(db: Engine, data: Path, tmp_path: Path) -> None:
     script = tmp_path / "scripts" / "predict.py"
     script.write_text(PREDICT.replace("[1 - p for p in ones]", "ones"))
@@ -390,6 +468,11 @@ def test_bad_probabilities_stop_at_that_fold(db: Engine, data: Path, tmp_path: P
         "finished",
         None,
     )
+    # What the evaluator said is kept from agents.
+    [noted] = query(db, NOTEBOOK)
+    assert noted["status"] == "undetermined"
+    assert noted["summary"] == "Fold 1, seed 0, try 1: scoring its model failed"
+    assert "must add up to 1" in noted["private_note"]
 
 
 @pytest.mark.parametrize("vanished", ["training", "scoring"])

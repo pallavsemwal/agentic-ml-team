@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import Engine, ScalarSelect, func, select, text, true
 from sqlalchemy.orm import Session
 
+from agentic_ml_team import notebook
 from agentic_ml_team.cross_validation import Report, report
 from agentic_ml_team.store import (
     ACTIVE,
@@ -101,6 +102,7 @@ class RunView:
     problems: list[Problem]  # Oldest first.
     fits: list[FitRow]  # In the order they started.
     folds: Report | None  # None if cross-validation has not started.
+    entries: list[notebook.Found]  # Newest first.
 
 
 def list_runs(engine: Engine) -> list[RunRow]:
@@ -150,7 +152,8 @@ def load_run(engine: Engine, run_id: UUID) -> RunView | None:
         fits = _fits(session, run_id)
         problems = [*find_problems(views, steps), *fit_problems(fits, row.run.attempt)]
         problems.sort(key=lambda problem: problem.at)
-        return RunView(row, outcome, views, problems, fits, report(session, run_id))
+        entries = notebook.search(session, run_id=run_id, limit=None)
+        return RunView(row, outcome, views, problems, fits, report(session, run_id), entries)
 
 
 def _fits(session: Session, run_id: UUID) -> list[FitRow]:

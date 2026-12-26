@@ -10,7 +10,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import jobs
+from agentic_ml_team import jobs, notebook
 from agentic_ml_team.approvals import Gate, require_approval
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import ROW_ID, Evaluator
@@ -249,6 +249,16 @@ def score_run(
         if created is not None:
             experiment = jobs.current(session, run.id).experiment
             experiment.status, experiment.status_reason = Outcome.EVALUATED, None
+            notebook.record(
+                session,
+                experiment.id,
+                notebook.EntryKind.RESULT,
+                "evaluate",
+                f"Validation {rules.metric} {value:.6g} "
+                f"({METRICS[rules.metric].direction} is better)",
+                status=Outcome.EVALUATED,
+                details={rules.metric: value},
+            )
             return Scored(created, created=True)
         existing = _find_score(session, run)
         assert existing is not None
