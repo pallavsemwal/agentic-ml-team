@@ -87,6 +87,7 @@ def content(change: dict[str, Any], **more: Any) -> dict[str, Any]:
         "hypothesis": "Families travel and survive together",
         "change": change,
         "competing_explanation": "It is only a proxy for fare",
+        "explanation_kind": "other",
         "disproof": "No gain for passengers with relatives",
         "finding_ids": [],
     } | more
@@ -118,6 +119,20 @@ def test_a_proposal_says_why_and_how_it_could_be_wrong(name: str) -> None:
     for bad in (" ", "a\0b", None):
         with pytest.raises(ValidationError, match=name):
             draft(FAMILY, **{name: bad})
+
+
+def test_only_a_possible_leak_is_still_open() -> None:
+    kinds = ("leak", "luck", "other")
+    assert [draft(FAMILY, explanation_kind=kind).explanation_open for kind in kinds] == [
+        True, False, False,
+    ]  # fmt: skip
+    for bad in ("none", None):
+        with pytest.raises(ValidationError, match="explanation_kind"):
+            draft(FAMILY, explanation_kind=bad)
+    with pytest.raises(ValidationError, match="explanation_open"):
+        draft(FAMILY, explanation_open=False)
+    # It is wording, not part of the change.
+    assert key(FAMILY, explanation_kind="leak") == key(FAMILY, explanation_kind="luck")
 
 
 def test_an_agent_cannot_claim_what_code_works_out() -> None:
@@ -207,6 +222,8 @@ def test_approvals_follow_from_the_change() -> None:
             features(add("g", "group_mean", "fare", group_by=["parch", "ticket"])),
         ),
         (drop("fare", "age"), drop("age", "fare")),
+        # Models write an option that is not used as null or as empty text.
+        (features(add("x", "log", "fare")), features(add("x", "log", "fare", pattern=""))),
         # What it leaves as it is does not matter.
         (settings("good_quality"), settings("good_quality", 60)),
     ],

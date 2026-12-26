@@ -1,5 +1,6 @@
 """Experiments, logical jobs and attempts: how ``mlteam run`` records its work (ADR 0009)."""
 
+import json
 from collections.abc import Callable, Iterator
 from decimal import Decimal
 from pathlib import Path
@@ -15,6 +16,7 @@ from typer.testing import CliRunner, Result
 
 from agentic_ml_team.cli import app
 from agentic_ml_team.config import load_settings
+from agentic_ml_team.proposals import ProposalDraft
 from agentic_ml_team.store import Outcome, connect
 from fake_claude import FakeClaude, Reply
 
@@ -468,6 +470,44 @@ def test_builds_migration_can_be_undone_after_a_build(old_schema: Engine) -> Non
         assert view() == before
     assert query(old_schema, "SELECT id FROM attempts") == []
     assert query(old_schema, "SELECT id FROM experiments") == [{"id": ids["experiment"]}]
+
+
+def test_explanation_kind_migration_keeps_old_proposals_open(old_schema: Engine) -> None:
+    ids = {name: uuid4() for name in ("run", "experiment", "proposal")}
+    old = {
+        "hypothesis": "h",
+        "change": {"type": "other", "description": "d"},
+        "competing_explanation": "c",
+        "disproof": "d",
+        "finding_ids": [],
+    }
+
+    def stored() -> dict[str, Any]:
+        [row] = query(old_schema, "SELECT draft FROM proposals")
+        return dict(row["draft"])
+
+    with pytest.MonkeyPatch.context() as patch:
+        url = old_schema.url.render_as_string(hide_password=False)
+        patch.setenv("MLTEAM_DATABASE_URL", url)
+        config = Config(ROOT / "alembic.ini")
+        command.upgrade(config, "0013")
+        for sql in (
+            "INSERT INTO runs (id, run_key, data_hash, brief, budget_usd) "
+            "VALUES (:run, 'k', 'h', 'b', 5)",
+            "INSERT INTO experiments (id, run_id, number, hypothesis, status) "
+            "VALUES (:experiment, :run, 1, 'h', 'evaluated')",
+            "INSERT INTO proposals (id, run_id, number, round, turn, parent_id, type, hypothesis, "
+            "draft, config, cost_usd, gated_actions) VALUES (:proposal, :run, 1, 1, 1, "
+            ":experiment, 'other', 'h', CAST(:draft AS jsonb), '{}', 0, '{}')",
+        ):
+            values = {**ids, "draft": json.dumps(old)}
+            used = {name: value for name, value in values.items() if f":{name}" in sql}
+            execute(old_schema, sql, **used)
+        command.upgrade(config, "0014")
+        # The ML engineer and the lead read recorded drafts, so an old one must still be valid.
+        assert ProposalDraft.model_validate(stored()).explanation_open
+        command.downgrade(config, "0013")
+        assert stored() == old
 
 
 def test_migration_adds_lineage_and_can_be_undone_after_cross_validation(

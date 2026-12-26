@@ -4,7 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict, SettingsError
 
 from agentic_ml_team.errors import MlteamError
@@ -85,6 +85,10 @@ class Settings(BaseSettings):
     diagnose_max_overlap: float = Field(default=0.5, ge=0, le=1)
     diagnose_max_findings: int = Field(default=5, ge=1)
 
+    # How many proposals the proposer (`proposer`) hands back at a time.
+    propose_min: int = Field(default=2, ge=1)
+    propose_max: int = Field(default=4, ge=1, validate_default=True)
+
     # The ML engineer (`engineer`) tries a candidate's code on about `build_rows` training rows,
     # with AutoGluon limited to `build_time_limit_s` and the whole job to `build_timeout_s`. Code
     # that fails there goes back to the agent, at most `build_repairs` times.
@@ -128,6 +132,7 @@ class Settings(BaseSettings):
     detect_model: str = "claude-sonnet-5-5"
     baseline_model: str = "claude-sonnet-5-5"
     diagnose_model: str = "claude-sonnet-5-5"
+    propose_model: str = "claude-sonnet-5-5"
     critique_model: str = "claude-sonnet-5-5"
     engineer_model: str = "claude-sonnet-5-5"
     # Prices by model name, as JSON. They add to the built-in ones, or replace them.
@@ -147,6 +152,13 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             pairs = [pair.partition("=") for pair in value.split(",") if pair.strip()]
             return {name.strip(): limit.strip() for name, _, limit in pairs}
+        return value
+
+    @field_validator("propose_max")
+    @classmethod
+    def _not_below_the_least(cls, value: int, info: ValidationInfo) -> int:
+        if value < info.data.get("propose_min", 1):
+            raise ValueError("must be at least propose_min")
         return value
 
     @field_validator("model_prices")

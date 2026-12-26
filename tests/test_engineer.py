@@ -286,6 +286,7 @@ class Bench:
                 "hypothesis": "Relatives matter",
                 "change": change,
                 "competing_explanation": "c",
+                "explanation_kind": "other",
                 "disproof": "d",
                 "finding_ids": [],
             }

@@ -48,6 +48,10 @@
 
 **Proposal** — One change to the champion, as data that code can check: a hypothesis, the change, a competing explanation and a way to disprove it. Its approvals, effective configuration and fingerprint are worked out in code. Numbered P1, P2 and so on within a run.
 
+**Proposer** — The agent that turns the diagnosis into two to four proposals (config), each aimed at a finding. It sees aggregates, the compact notebook and every earlier proposal with what came of it, never rows. Repeats are refused by their fingerprint, not by the proposer.
+
+**Competing explanation** — What else could explain a proposal's gain. Its kind is a leak, luck or something else, and only a possible leak counts as still open for the lead's shadow rule: the acceptance rule deals with luck.
+
 **Candidate** — A proposal built into code and a model package by the ML engineer, starting from the champion's code. It is a new experiment, ready to be cross-validated.
 
 **Build** — One try at a candidate's code: it trains on a small sample of the training rows, and its package predicts other rows of the sample. Nothing is scored. Code that fails is repaired, up to a limit (config); after that the experiment is `IMPLEMENTATION_FAILED`. The code, its diff and what went wrong are kept in Postgres.
