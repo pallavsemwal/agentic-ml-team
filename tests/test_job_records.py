@@ -432,6 +432,44 @@ def test_proposals_migration_can_be_undone_and_keeps_the_compact_view(
         command.upgrade(config, "0012")
 
 
+def test_builds_migration_can_be_undone_after_a_build(old_schema: Engine) -> None:
+    ids = {name: uuid4() for name in ("run", "experiment", "job", "attempt")}
+
+    def view() -> str:
+        [row] = query(old_schema, "SELECT pg_get_viewdef('notebook_compact'::regclass) AS sql")
+        return str(row["sql"])
+
+    with pytest.MonkeyPatch.context() as patch:
+        url = old_schema.url.render_as_string(hide_password=False)
+        patch.setenv("MLTEAM_DATABASE_URL", url)
+        config = Config(ROOT / "alembic.ini")
+        command.upgrade(config, "0012")
+        before = view()
+        command.upgrade(config, "0013")
+        for sql in (
+            "INSERT INTO runs (id, run_key, data_hash, brief, budget_usd) "
+            "VALUES (:run, 'k', 'h', 'b', 5)",
+            "INSERT INTO experiments (id, run_id, number, hypothesis, status) "
+            "VALUES (:experiment, :run, 1, 'h', 'implementation_failed')",
+            "INSERT INTO logical_jobs (id, experiment_id, split, fold, seed) "
+            "VALUES (:job, :experiment, 'build', 0, 0)",
+            "INSERT INTO attempts (id, logical_job_id, number, submission_id) "
+            "VALUES (:attempt, :job, 1, 's')",
+            "INSERT INTO builds (attempt_id, files, diff, summary) "
+            "VALUES (:attempt, '{}', 'd', 's')",
+            "INSERT INTO notebook_entries (experiment_id, attempt, kind, step, status, summary) "
+            "VALUES (:experiment, 1, 'result', 'build', 'implementation_failed', 'broken')",
+        ):
+            used = {name: value for name, value in ids.items() if f":{name}" in sql}
+            execute(old_schema, sql, **used)
+        # An experiment that never got to a holdout job shows why it failed.
+        assert query(old_schema, "SELECT reason FROM notebook_compact") == [{"reason": "broken"}]
+        command.downgrade(config, "0012")
+        assert view() == before
+    assert query(old_schema, "SELECT id FROM attempts") == []
+    assert query(old_schema, "SELECT id FROM experiments") == [{"id": ids["experiment"]}]
+
+
 def test_migration_adds_lineage_and_can_be_undone_after_cross_validation(
     old_schema: Engine,
 ) -> None:

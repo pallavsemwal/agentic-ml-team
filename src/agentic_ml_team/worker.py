@@ -80,6 +80,9 @@ class Worker(Protocol):
     interrupted ``submit`` never returns the ID.
     """
 
+    # Whether it keeps a job away from this machine's files and the network.
+    sandboxed: bool
+
     def submit(self, job: Job) -> str:
         """Start the job unless it was already submitted, and return its job ID."""
 
@@ -113,6 +116,8 @@ class DockerWorker:
 
     A job that may reach some hosts gets two more containers; see ``gateway``.
     """
+
+    sandboxed = True
 
     def submit(self, job: Job) -> str:
         container = self._inspect(job.name)

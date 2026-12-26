@@ -41,7 +41,11 @@ T = TypeVar("T")
 
 
 class EvaluationError(MlteamError):
-    """A model package could not be scored."""
+    """A model package could not be scored. ``log`` is all its job wrote, if that is why."""
+
+    def __init__(self, message: object, log: str = "") -> None:
+        super().__init__(message)
+        self.log = log
 
 
 class ScoringJobLost(EvaluationError):
@@ -134,7 +138,7 @@ class Evaluator:
             details = logs.strip()[-2000:]
             if status.lost:
                 raise ScoringJobLost(status.reason)
-            raise EvaluationError(f"the model package {status.reason}\n{details}".strip())
+            raise EvaluationError(f"the model package {status.reason}\n{details}".strip(), logs)
 
 
 def read_predictions(path: Path, rows: int) -> pa.ChunkedArray:

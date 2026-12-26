@@ -25,6 +25,7 @@ from agentic_ml_team.acceptance import (
 from agentic_ml_team.config import load_settings
 from agentic_ml_team.critic import Case, Change, Concern, CriticReply, Leak, Method, Review
 from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
+from agentic_ml_team.proposals import OtherChange, ProposalDraft
 from agentic_ml_team.spec import Column
 from agentic_ml_team.store import Experiment, Outcome, Run
 from fake_claude import DEFAULT_REPLIES, FakeClaude, Reply
@@ -236,6 +237,23 @@ def test_model_is_a_setting(monkeypatch: pytest.MonkeyPatch) -> None:
     assert load_settings().critique_model == MODEL
     monkeypatch.setenv("MLTEAM_CRITIQUE_MODEL", "openai:some-model")
     assert load_settings().critique_model == "openai:some-model"
+
+
+def test_change_comes_from_the_real_proposal() -> None:
+    draft = ProposalDraft.model_validate(
+        {
+            "hypothesis": "Fares are skewed",
+            "change": {"type": "drop_columns", "columns": ["fare"]},
+            "competing_explanation": "OTHER CAUSE",
+            "disproof": "NO GAIN",
+            "finding_ids": ["F1"],
+        }
+    )
+    change = Change.of(draft)
+    assert change.hypothesis == "Fares are skewed"
+    assert json.loads(change.description) == {"type": "drop_columns", "columns": ["fare"]}
+    in_words = draft.model_copy(update={"change": OtherChange(type="other", description="Stack")})
+    assert Change.of(in_words).description == "Stack"
 
 
 # The node, on Postgres.
