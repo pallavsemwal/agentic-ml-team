@@ -304,28 +304,47 @@ def _current_attempt(session: Session, run: Run, fit: Fit) -> Attempt:
 
 
 def _crown(engine: Engine, run: Run) -> None:
-    """Record the run's baseline as its champion 1, unless it already is, and its result."""
+    """Record the run's baseline as its champion 1, unless it already is, and its result.
+
+    Refused unless every fold and seed has a result that counts: another command may have reset
+    some since this one did them.
+    """
     with Session(engine) as session, session.begin():
         lock_run(session, run.id)
-        _note_result(session, run.id)
-        experiment = jobs.current(session, run.id).experiment
+        found = report(session, run.id)
+        assert found is not None, "cross-validation has started"
+        experiment = found.experiment
+        counted = session.scalars(
+            select(Result.id)
+            .join(LogicalJob, LogicalJob.id == Result.logical_job_id)
+            .where(
+                LogicalJob.experiment_id == experiment.id,
+                LogicalJob.split == JobSplit.CV,
+                Result.authoritative,
+            )
+            .order_by(Result.id)
+        ).all()
+        if len(counted) != found.total or not found.noise:
+            raise ScoringError(
+                f"cross-validation is not complete: {len(counted)} of {found.total} fits count, as "
+                "another command reset the others. No champion was recorded. To do them again, "
+                "repeat the mlteam run command"
+            )
+        _note_result(session, found)
         if session.get(Champion, (run.id, 1)) is None:
             session.add(Champion(run_id=run.id, number=1, experiment_id=experiment.id))
-            crowned = "Champion 1 of the run: it is the baseline, so no rule had to judge it"
             notebook.record(
                 session,
                 experiment.id,
                 notebook.EntryKind.DECISION,
                 "cross_validate",
-                crowned,
+                "Champion 1 of the run: it is the baseline, so no rule had to judge it",
+                details={"results": list(counted)},
             )
 
 
-def _note_result(session: Session, run_id: UUID) -> None:
+def _note_result(session: Session, found: "Report") -> None:
     """Put the finished cross-validation in the notebook."""
-    found = report(session, run_id)
-    if found is None or not found.noise:
-        return  # Another command has set folds back since.
     loss, error = found.noise["log_loss"], found.noise["accuracy"]
     se = "" if loss.se is None else f" (standard error {loss.se:.4f})"
     notebook.record(

@@ -21,12 +21,13 @@ from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
-from agentic_ml_team import baseline, cross_validation, graph
+from agentic_ml_team import baseline, cross_validation, graph, jobs
 from agentic_ml_team.cli import app
 from agentic_ml_team.cross_validation import code_commit, loss_table
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.local import LocalPackages, LocalWorker
+from agentic_ml_team.store import Run
 from agentic_ml_team.ui import page, queries
 from agentic_ml_team.worker import Job, JobState, JobStatus
 from fake_claude import FakeClaude, Reply
@@ -391,6 +392,66 @@ def test_other_training_code_does_the_folds_again(db: Engine, data: Path, tmp_pa
     counted = [f for f in query(db, FITS) if f["authoritative"]]
     assert len(counted) == FOLDS * SEEDS
     assert len([f for f in query(db, FITS) if f["authoritative"] is False]) == 2
+
+
+CHAMPIONS = "SELECT number, experiment_id FROM champions"
+
+
+def test_folds_reset_before_the_end_leave_no_champion(
+    db: Engine, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    crown = cross_validation._crown
+
+    def reset_then_crown(engine: Engine, run: Run) -> None:
+        with Session(engine) as session, session.begin():
+            jobs.supersede_folds(session, jobs.current(session, run.id).experiment)
+        crown(engine, run)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cross_validation, "_crown", reset_then_crown)
+        result = run(data)
+
+    assert result.exit_code == 1, result.output
+    assert "0 of 4 fits count" in result.output
+    assert query(db, CHAMPIONS) == []
+    assert query(db, NOTEBOOK) == []
+
+    again = run(data)
+    assert again.exit_code == 0, again.output
+    assert [row["number"] for row in query(db, CHAMPIONS)] == [1]
+
+
+def test_champion_is_removed_when_its_folds_are_reset(
+    db: Engine, data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    crown = cross_validation._crown
+
+    def crown_then_die(engine: Engine, run: Run) -> None:
+        crown(engine, run)
+        raise SystemExit(9)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cross_validation, "_crown", crown_then_die)
+        assert run(data).exit_code == 9
+    before = query(db, CHAMPIONS)
+    assert [row["number"] for row in before] == [1]
+    change_training(data)
+    (tmp_path / "fail-1").touch()
+
+    assert run(data).exit_code == 1
+
+    assert query(db, CHAMPIONS) == []
+    decisions = [e["summary"] for e in query(db, NOTEBOOK) if e["kind"] == "decision"]
+    assert [summary.split(":")[0] for summary in decisions] == [
+        "Champion 1 of the run", "No longer champion 1",
+    ]  # fmt: skip
+
+    (tmp_path / "fail-1").unlink()
+    again = run(data)
+    assert again.exit_code == 0, again.output
+    assert query(db, CHAMPIONS) == before
+    last = query(db, NOTEBOOK)[-1]
+    assert last["summary"].startswith("Champion 1 of the run")
 
 
 def test_bad_probabilities_stop_at_that_fold(db: Engine, data: Path, tmp_path: Path) -> None:
