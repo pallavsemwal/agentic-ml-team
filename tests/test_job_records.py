@@ -472,6 +472,36 @@ def test_builds_migration_can_be_undone_after_a_build(old_schema: Engine) -> Non
     assert query(old_schema, "SELECT id FROM experiments") == [{"id": ids["experiment"]}]
 
 
+def test_final_refit_migration_can_be_undone_after_a_refit(old_schema: Engine) -> None:
+    ids = {name: uuid4() for name in ("run", "experiment", "job", "attempt")}
+    with pytest.MonkeyPatch.context() as patch:
+        url = old_schema.url.render_as_string(hide_password=False)
+        patch.setenv("MLTEAM_DATABASE_URL", url)
+        config = Config(ROOT / "alembic.ini")
+        command.upgrade(config, "0016")
+        for sql in (
+            "INSERT INTO runs (id, run_key, data_hash, brief, budget_usd) "
+            "VALUES (:run, 'k', 'h', 'b', 5)",
+            "INSERT INTO experiments (id, run_id, number, hypothesis, status) "
+            "VALUES (:experiment, :run, 2, 'h', 'accepted')",
+            "INSERT INTO logical_jobs (id, experiment_id, split, fold, seed) "
+            "VALUES (:job, :experiment, 'final', 0, 0)",
+            "INSERT INTO attempts (id, logical_job_id, number, submission_id) "
+            "VALUES (:attempt, :job, 1, 's')",
+            "INSERT INTO results (logical_job_id, attempt_id, package, authoritative) "
+            "VALUES (:job, :attempt, 'p', true)",
+            "INSERT INTO trainings (attempt_id, preset, time_limit_s, dropped_columns, reason) "
+            "VALUES (:attempt, 'medium_quality', 60, '[]', 'r')",
+            "INSERT INTO reservations (attempt_id, run_id, usd) VALUES (:attempt, :run, 0)",
+        ):
+            used = {name: value for name, value in ids.items() if f":{name}" in sql}
+            execute(old_schema, sql, **used)
+        command.downgrade(config, "0015")
+    for table in ("logical_jobs", "attempts", "results", "trainings", "reservations"):
+        assert query(old_schema, f"SELECT 1 FROM {table}") == [], table
+    assert query(old_schema, "SELECT id FROM experiments") == [{"id": ids["experiment"]}]
+
+
 def test_explanation_kind_migration_keeps_old_proposals_open(old_schema: Engine) -> None:
     ids = {name: uuid4() for name in ("run", "experiment", "proposal")}
     old = {

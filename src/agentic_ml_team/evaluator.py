@@ -34,8 +34,14 @@ ROW_ID = "mlteam_row_id"
 PREDICTION = "prediction"
 PROBABILITY = "probability_"
 
+# In place of a fold's artifacts: the model in the package itself, whose folder ``predict`` runs in.
+OWN_MODEL = Path(".")
+
 # How far from 1 a row's probabilities may add up, for models that work in 32-bit numbers.
 _SUM_TOLERANCE = 1e-4
+
+# The class 1 of a target of whole numbers, fractions or booleans, as text.
+_ONE = ("1", "1.0", "True")
 
 T = TypeVar("T")
 
@@ -88,7 +94,8 @@ class Evaluator:
         classes: list[str],
     ) -> np.ndarray:
         """Run the package with one fold's artifacts on the given rows. Returns a row for each of
-        them, in their order, with the probability of each class.
+        them, in their order, with the probability of each class. With ``OWN_MODEL`` it uses the
+        model in the package.
         """
 
         def read(path: Path, count: int) -> np.ndarray:
@@ -97,6 +104,37 @@ class Evaluator:
         shuffled, order = self._predict(package, table, rows, target, artifacts, read)
         in_order: np.ndarray = shuffled[order]
         return in_order
+
+    def score_classes(
+        self,
+        package: str,
+        table: pa.Table,
+        rows: np.ndarray,
+        target: str,
+        metric: str,
+        classes: list[str],
+    ) -> float:
+        """Score the package's own model by the probabilities it gives: the way that
+        cross-validation ran the same code. ``classes`` are the target's, as text.
+        """
+        found = self.probabilities(package, OWN_MODEL, table, rows, target, classes)
+        labels = table.column(target).take(pa.array(rows))
+        rule = METRICS[metric]
+        if rule.binary:  # It ranks rows, so it needs the probability of the class 1.
+            ones = [index for index, name in enumerate(classes) if name in _ONE]
+            if len(ones) != 1:
+                raise EvaluationError(f"{metric} needs a target with a class 1")
+            predictions = pa.chunked_array([found[:, ones[0]]])
+        else:
+            # As text on both sides: these metrics only ask whether two classes are the same.
+            labels = pa.chunked_array([pa.array([str(label) for label in labels.to_pylist()])])
+            predictions = pa.chunked_array(
+                [pa.array([classes[index] for index in found.argmax(axis=1)])]
+            )
+        try:
+            return rule.score(labels, predictions)
+        except MetricError as error:
+            raise EvaluationError(f"the predictions cannot be scored: {error}") from error
 
     def _predict(
         self,
@@ -128,11 +166,12 @@ class Evaluator:
 
     def _run(self, package: str, source: Path, output: Path, artifacts: Path | None) -> None:
         paths = {"--input": "/data/input.parquet", "--output": "/output/predictions.parquet"}
+        mounted = None if artifacts == OWN_MODEL else artifacts
         if artifacts is not None:
-            paths["--artifacts"] = "/package"
+            paths["--artifacts"] = "." if mounted is None else "/package"
         command = ("predict", *(part for option in paths.items() for part in option))
         name = f"mlteam-evaluation-{uuid4()}"
-        job = Job(name, package, command, source, output, self._limits, package=artifacts)
+        job = Job(name, package, command, source, output, self._limits, package=mounted)
         status, logs = run_job(self._worker, job)
         if status.state is JobState.FAILED:
             details = logs.strip()[-2000:]

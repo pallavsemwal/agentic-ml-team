@@ -653,22 +653,38 @@ def evaluate(
 
 
 @app.command()
-def final_test(run: RunName) -> None:
-    """Score a run's model package on the sealed test set: once per dataset, after approval."""
+def final_test(
+    run: RunName,
+    data: Annotated[
+        Path | None,
+        typer.Option(
+            exists=True,
+            dir_okay=False,
+            resolve_path=True,
+            help="The run's data file. Needed once for a champion that came from a proposal, to "
+            "train it on every development row first.",
+        ),
+    ] = None,
+) -> None:
+    """Score a run's champion on the sealed test set: once per dataset, after approval."""
     with _explain_errors():
         # Imported late because the numeric libraries are slow to load.
         from agentic_ml_team.metrics import METRICS
-        from agentic_ml_team.scoring import score_test_set
+        from agentic_ml_team.refit import score_champion
 
         settings = load_settings()
         _announce(settings)
         executor, record = _open_run(run)
-        folder = settings.evaluation_dir.resolve()
-        score = score_test_set(
+        score = score_champion(
             _engine(),
-            folder,
+            executor,
             _evaluator(settings),
+            settings.evaluation_dir.resolve(),
             run=(record := executor.refresh(record.id)),
+            data=data,
+            limits=_limits(settings),
+            say=typer.echo,
+            waiting=_say_waiting,
         )
         executor.try_publish(record)
     direction = METRICS[score.metric].direction

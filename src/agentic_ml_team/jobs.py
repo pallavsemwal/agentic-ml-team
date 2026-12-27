@@ -234,15 +234,25 @@ def build_job(session: Session, run: Run, experiment: Experiment) -> Current:
     """The logical job that tries a candidate's code on a sample, with the attempt to work on, as
     for ``fold_job``.
     """
+    return _only_job(session, run, experiment, JobSplit.BUILD)
+
+
+def refit_job(session: Session, run: Run, experiment: Experiment) -> Current:
+    """The logical job that trains a champion on every development row, with the attempt to work
+    on, as for ``fold_job``.
+    """
+    return _only_job(session, run, experiment, JobSplit.FINAL)
+
+
+def _only_job(session: Session, run: Run, experiment: Experiment, split: JobSplit) -> Current:
+    """For a split of which an experiment has one logical job, recorded when it is first needed."""
     job = session.scalars(
         select(LogicalJob).where(
-            LogicalJob.experiment_id == experiment.id, LogicalJob.split == JobSplit.BUILD
+            LogicalJob.experiment_id == experiment.id, LogicalJob.split == split
         )
     ).one_or_none()
     if job is None:
-        job = LogicalJob(
-            id=uuid4(), experiment_id=experiment.id, split=JobSplit.BUILD.value, fold=0, seed=0
-        )
+        job = LogicalJob(id=uuid4(), experiment_id=experiment.id, split=split.value, fold=0, seed=0)
         session.add(job)
         session.flush()
     return _working_attempt(session, run, experiment, job)
@@ -273,14 +283,14 @@ def _working_attempt(
 
 
 def active_jobs(session: Session, run_id: UUID) -> list[Attempt]:
-    """The attempts at any experiment's folds or builds that have not ended."""
+    """The attempts at any experiment's folds, builds or refit that have not ended."""
     found = session.scalars(
         select(Attempt)
         .join(LogicalJob, LogicalJob.id == Attempt.logical_job_id)
         .join(Experiment, Experiment.id == LogicalJob.experiment_id)
         .where(
             Experiment.run_id == run_id,
-            LogicalJob.split.in_((JobSplit.CV, JobSplit.BUILD)),
+            LogicalJob.split.in_((JobSplit.CV, JobSplit.BUILD, JobSplit.FINAL)),
             Attempt.state.in_(ATTEMPT_ACTIVE),
         )
     )

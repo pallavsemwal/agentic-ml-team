@@ -14,7 +14,7 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, or_, select
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import baseline, jobs, notebook
@@ -113,6 +113,15 @@ class Fit:
     config_hash: str  # Of the settings it trained with.
     output: Path
     train_s: float
+
+
+@dataclass(frozen=True)
+class Refitted:
+    """A champion's finished training on every development row."""
+
+    attempt_id: UUID
+    number: int
+    output: Path
 
 
 @dataclass(frozen=True)
@@ -353,6 +362,48 @@ class Executor:
             log.read_text(encoding="utf-8") if log.exists() else "",
         )
 
+    def refit(
+        self,
+        run_id: UUID,
+        experiment_id: UUID,
+        data: Path,
+        files: dict[str, str],
+        limits: Limits,
+        training: TrainingSettings,
+        poll_s: float = 0.5,
+    ) -> Refitted:
+        """Train a champion on every development row, and wait for it.
+
+        As with ``fit``, a job that fails raises ``FitError`` and its next call makes a new
+        attempt, and if this process is killed, the next call goes on with the same job.
+        """
+        image = self._prepare(files["requirements.txt"], self._build_limits)
+        with Session(self._engine) as session, session.begin():
+            run = lock_run(session, run_id)
+            if run.status != RunStatus.SUCCEEDED:
+                raise FitError(f"the run is {run.status}")
+            check_caps(session, run, self._caps)
+            records = jobs.refit_job(session, run, session.get_one(Experiment, experiment_id))
+            attempt = records.attempt
+            attempt_id, number = attempt.id, attempt.number
+            name = _fit_name(records.job, attempt, records.experiment)
+            if attempt.state == AttemptState.QUEUED:
+                session.add(_training_record(attempt, training))
+                self._start_fit(session, run, records, data, files, limits, image, name)
+        try:
+            while (status := self._follow_fit(run_id, attempt_id, name)) is None:
+                time.sleep(poll_s)
+        except KeyboardInterrupt:
+            self._follow_fit(run_id, attempt_id, name, stop="stopped with Ctrl+C")
+            raise
+        if status.state is not JobState.SUCCEEDED:
+            log = _log_named(self._runs_dir, run_id, name)
+            raise FitError(
+                f"training on all the development rows {status.reason}. Its log: {log}\n"
+                "The test set is still sealed. Repeat the command to try again"
+            )
+        return Refitted(attempt_id, number, self._runs_dir / str(run_id) / "outputs" / name)
+
     def package(self, folder: Path, tag: str) -> str:
         """Build the model package that a job left in ``folder``, and return its ID."""
         return self._build(folder, tag, self._build_limits)
@@ -545,9 +596,9 @@ class Executor:
         if self._tracker is None:
             raise TrackingError("MLflow is off. Set MLTEAM_MLFLOW_URL in .env to use it")
         with Session(self._engine) as session:
-            recorded = session.scalars(
-                select(Score).where(Score.run_id == run.id, Score.package == run.package)
-            )
+            # The test score may be of the champion's own package, and there is only ever one.
+            counts = or_(Score.package == run.package, Score.split == "test")
+            recorded = session.scalars(select(Score).where(Score.run_id == run.id, counts))
             scores = {f"{score.split}_{score.metric}": score.value for score in recorded}
         self._tracker.publish(run, self._output(run), scores)
 
@@ -750,8 +801,8 @@ def _log_named(runs_dir: Path, run_id: UUID, name: str) -> Path:
 
 
 def _fit_label(job: LogicalJob, attempt: Attempt, experiment: Experiment) -> str:
-    if job.split == JobSplit.BUILD:
-        return f"build-x{experiment.number}-a{attempt.number}"
+    if job.split in (JobSplit.BUILD, JobSplit.FINAL):
+        return f"{job.split}-x{experiment.number}-a{attempt.number}"
     # The baseline's names have no number. A proposal's do, as they share the run's folders.
     of = "" if experiment.number == 1 else f"x{experiment.number}-"
     return f"cv-{of}f{job.fold}-s{job.seed}-a{attempt.number}"

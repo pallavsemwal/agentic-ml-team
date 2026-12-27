@@ -54,6 +54,9 @@ begin -> diagnose -> propose -> lead -> build -> score -> decide -> critique -> 
 | **decide** | The acceptance rule accepts, rejects or drops it. Only this makes a champion | `acceptance.py` |
 | **critique** | The critic looks for leakage and other doubts. It is not told the ruling | `critic.py` |
 
+After the rounds, `mlteam final-test` trains the champion's code on every development row and, once
+you approve, scores that model on the sealed test set (`refit.py`, `scoring.py`).
+
 `begin` asks the policy whether there is another round. The steps and where each can lead are in
 `loop.py`. An idea whose code fails counts as untested, and the next round starts.
 
