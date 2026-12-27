@@ -20,6 +20,19 @@ DEFAULT_REPLIES: dict[str, dict[str, Any]] = {
         "summary": "One slice is weak.",
         "failures": [{"finding_id": "F1", "likely_cause": "Too few examples."}],
     },
+    "propose": {
+        "proposals": [
+            {
+                "hypothesis": f"{model} helps",
+                "change": {"type": "other", "description": f"Stack a {model}"},
+                "competing_explanation": "The gain may be luck.",
+                "explanation_kind": "luck",
+                "disproof": "No gain in the weak slice.",
+                "finding_ids": ["F1"],
+            }
+            for model in ("linear model", "nearest-neighbour model")
+        ]
+    },
     "critique": {
         "summary": "Nothing stands out.",
         "leakage": [
@@ -79,6 +92,8 @@ class FakeClaude:
             node = "lead"
         elif "failures" in properties:
             node = "diagnose"
+        elif "proposals" in properties:
+            node = "propose"
         elif "concerns" in properties:
             node = "critique"
         elif "files" in properties:

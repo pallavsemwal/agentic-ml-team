@@ -245,6 +245,7 @@ def test_change_comes_from_the_real_proposal() -> None:
             "hypothesis": "Fares are skewed",
             "change": {"type": "drop_columns", "columns": ["fare"]},
             "competing_explanation": "OTHER CAUSE",
+            "explanation_kind": "other",
             "disproof": "NO GAIN",
             "finding_ids": ["F1"],
         }

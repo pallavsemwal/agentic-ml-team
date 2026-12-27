@@ -230,10 +230,20 @@ class ProposalDraft(Strict):
     change: Change
     # What else could explain a gain, such as a leak.
     competing_explanation: Text
+    explanation_kind: Literal["leak", "luck", "other"]
     # What result would show that the hypothesis is wrong.
     disproof: Text
     # The diagnosis's findings that it aims at, such as F1. May be empty.
     finding_ids: list[str]
+
+    @property
+    def explanation_open(self) -> bool:
+        """Whether the competing explanation still stands, for the lead's shadow rule.
+
+        Only a possible leak does: the acceptance rule deals with luck, and any other explanation
+        leaves a real gain.
+        """
+        return self.explanation_kind == "leak"
 
 
 # What it leads to.
@@ -410,7 +420,8 @@ def _apply_steps(steps: Sequence[AddFeature | FillMissing], config: Config, rule
         inputs = [value(name) for name in step.columns]
         if OPERATIONS[step.operation].commutes:
             inputs = _sorted(inputs)
-        made = [step.operation, inputs, groups(step.group_by), step.bins, step.pattern]
+        pattern = step.pattern or None  # Models write an unused one as null or as empty text.
+        made = [step.operation, inputs, groups(step.group_by), step.bins, pattern]
         for name, existing in config.features.items():
             if existing == made:
                 raise ValueError(f"{step.name} is the same as {name}: leave it out")
