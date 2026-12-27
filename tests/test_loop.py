@@ -11,8 +11,10 @@ from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import numpy as np
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -29,7 +31,7 @@ from agentic_ml_team.packages import BUILD_LIMITS
 from agentic_ml_team.scoring import ScoringError, score_test_set
 from agentic_ml_team.spend import Caps
 from agentic_ml_team.store import LOOP_STEPS, Run
-from agentic_ml_team.ui import page
+from agentic_ml_team.ui import page, queries, rounds
 from agentic_ml_team.worker import Job, JobState, JobStatus, Limits
 from fake_claude import FakeClaude, Reply
 
@@ -364,6 +366,53 @@ def the_page_shows_the_loop(bench: Bench) -> None:
     assert set(steps["Status"]) == {"done"}
     [fits] = [table for table in tables if "Fold" in table.columns]
     assert fits["Experiment"].tolist() == [1] * 4 + [2] * 4
+    the_page_shows_the_views_of_the_loop(bench, test, tables)
+
+
+def the_page_shows_the_views_of_the_loop(
+    bench: Bench, test: AppTest, tables: list[pd.DataFrame]
+) -> None:
+    view = queries.load_run(bench.db, UUID(bench.run_id))
+    assert view is not None
+    [one] = view.rounds
+    assert (one.number, one.outcome) == (1, "accepted")
+    assert [node.name for node in one.nodes] == list(rounds.NODES)
+    assert {node.status for node in one.nodes} == {"done"}
+    assert one.lead is not None and one.shadow is not None
+    assert (one.lead.proposal, one.shadow.proposal) == ("P1", "P1")
+    assert one.node("lead").note == "P1; shadow rule: P1, agrees"
+    asked = {node.name: [call.agent for call in node.calls] for node in one.nodes if node.calls}
+    assert asked == {
+        "diagnose": ["diagnostician"], "propose": ["proposer"], "lead": ["lead"],
+        "build": ["ML engineer"], "critique": ["critic"],
+    }  # fmt: skip
+
+    # What the loop wrote about its criteria can be read back.
+    fixed = rounds.criteria(view.entries)
+    assert (fixed["primary_metric"], rounds.min_gain(fixed)) == ("log_loss", 0.01)
+    [spread] = rounds.spreads(view.loop, queries.fold_scores(view.fits), "log_loss", FOLDS)
+    assert (len(spread.pairs), spread.seeds) == (FOLDS * SEEDS, (0, 1))
+    gain = spread.gain("log_loss")
+    assert gain is not None
+    # Folds of the same size, so their mean is that of the rows, which the ruling went by.
+    assert gain["mean"] == pytest.approx(np.mean([pair.gain for pair in spread.pairs]), abs=1e-6)
+    [diagnosed] = rounds.diagnoses(view.loop)
+    assert diagnosed.causes == {"F1": "Too few examples."}
+
+    # Each view is drawn, and a step opens and closes.
+    [gains] = [table for table in tables if "Gain" in table.columns]
+    assert len(gains) == FOLDS * SEEDS
+    [groups] = [table for table in tables if "Finding" in table.columns]
+    assert "F1" in groups["Finding"].tolist()
+    [champions] = [table for table in tables if "Champion" in table and "Since" in table]
+    assert champions["Proposal"].tolist() == ["P1", "baseline"]
+    assert len(test.get("vega_lite_chart")) == 4
+    for name in rounds.NODES:
+        test.button(key=f"node-1-{name}").click().run()
+        assert not test.exception
+        assert f"Round 1, {name}: done" in [text.value for text in test.text]
+    test.button(key="node-1-critique").click().run()
+    assert "Round 1, critique: done" not in [text.value for text in test.text]
 
 
 def test_useless_change_is_dropped_and_the_other_idea_comes_next(
