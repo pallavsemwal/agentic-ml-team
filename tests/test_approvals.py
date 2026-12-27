@@ -148,7 +148,7 @@ class Campaigner:
             ProposalDraft.model_validate(
                 {
                     "hypothesis": why, "change": change, "competing_explanation": "c",
-                    "disproof": "d", "finding_ids": [],
+                    "explanation_kind": "other", "disproof": "d", "finding_ids": [],
                 }
             )
             for change in changes
