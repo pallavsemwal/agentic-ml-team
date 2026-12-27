@@ -127,6 +127,7 @@ class Settings(BaseSettings):
     # The model for each node, as provider:model (ADR 0010); defaults from ADR 0008.
     detect_model: str = "claude-sonnet-5-5"
     baseline_model: str = "claude-sonnet-5-5"
+    lead_model: str = "claude-sonnet-5-5"
     diagnose_model: str = "claude-sonnet-5-5"
     critique_model: str = "claude-sonnet-5-5"
     engineer_model: str = "claude-sonnet-5-5"

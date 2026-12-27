@@ -59,6 +59,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `diagnostics.py` | Scripts that find where the champion fails. Reports aggregates only; `mlteam diagnose` shows them |
 | `diagnostician.py` | The agent that reads their report and names likely causes |
 | `policy.py` | Which proposals may run, and when the campaign ends |
+| `lead.py` | The agent that picks the next proposal from the policy's allowed list, or stops. A fixed shadow rule picks too, and the notebook shows where they differ |
 | `acceptance.py` | Whether a proposal becomes the champion. The deciding policy is swappable |
 | `critic.py` | The agent that looks for leakage and other reasons not to trust a scored proposal. It flags concerns in the notebook and never decides |
 

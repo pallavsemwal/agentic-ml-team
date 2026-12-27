@@ -245,6 +245,8 @@ Git; never commit credentials.
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DIAGNOSE_*` | What `mlteam diagnose` looks for and reports. See `.env.example` |
+| `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL`, `MLTEAM_DIAGNOSE_MODEL`, `MLTEAM_CRITIQUE_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
+| `MLTEAM_LEAD_MODEL` | The same for the lead, which picks the next proposal. Not used by a command yet |
 | `MLTEAM_BUILD_*` | How the ML engineer tries a candidate's code on a sample, and how often it may repair it. See `.env.example`. Not used by a command yet |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL`, `MLTEAM_DIAGNOSE_MODEL`, `MLTEAM_CRITIQUE_MODEL`, `MLTEAM_ENGINEER_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
 | `OPENAI_API_KEY` | OpenAI. Needed only if an agent uses an `openai:` model |

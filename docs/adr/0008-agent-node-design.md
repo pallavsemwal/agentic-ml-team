@@ -8,6 +8,7 @@ Status: accepted (Dec 18, 2026)
 - The ML engineer changes only Python files. Settings are applied by code, and the environment stays the champion's. It tries its code on a small sample first, and sees errors without values from the data (planning doc 8.2, 9.2; #93).
 - Every node returns a validated schema; two retries, then fail.
 - The critic gets a fresh context with evidence only. It answers a fixed list of leakage questions, adapted from RD-Agent, and flags concerns; it never decides (ADR 0007).
+- The lead picks from the policy's allowed list or stops; code checks the pick again after its reply. A shadow rule picks by the evidence order of planning doc 5.1b, and the lab notebook records both picks and whether they differ (#95).
 - Model per node: Sonnet for lead, engineer, researcher, critic; Haiku for write-ups and logs (prices to be rechecked). The provider is chosen per node too, with Anthropic as the default: see [ADR 0010](0010-llm-providers.md).
 
 Why: predictable, testable behaviour early; LLM freedom only where the task needs code.
