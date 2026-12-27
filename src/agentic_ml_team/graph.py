@@ -1,6 +1,7 @@
 """Graph: the supervisor graph that runs a run's steps in a fixed order, checkpointed to Postgres.
 
-detect -> baseline -> run -> evaluate -> cross_validate. The last step is only for a trained
+detect -> baseline -> run -> evaluate -> cross_validate. What improves the champion after that has a
+graph of its own (``loop``). The last step is only for a trained
 baseline that predicts classes; it records the run's champion 1. A run with a hand-built package
 (``mlteam run --package``) needs no agents, so it starts at run. Each step's result is checkpointed
 before the next starts, so a run that stops, for whatever reason, resumes after its last finished
@@ -120,6 +121,15 @@ def needs_driving(engine: Engine, database_url: str, run: Run) -> bool:
     with _checkpointer(database_url) as saver:
         graph = _build(None, saver)
         return bool(graph.get_state(_config(run)).next)
+
+
+def finished_spec(database_url: str, run: Run) -> ModelSpec:
+    """What the run's steps made of its model spec, for the proposal loop (``loop``)."""
+    with _checkpointer(database_url) as saver:
+        snapshot = _build(None, saver).get_state(_config(run))
+    if not snapshot.values or snapshot.next:
+        raise MlteamError("the run has steps left: repeat the mlteam run command first")
+    return ModelSpec.model_validate(snapshot.values["spec"])
 
 
 def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Run:

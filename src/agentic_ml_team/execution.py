@@ -270,17 +270,19 @@ class Executor:
         training: TrainingSettings,
         config_hash: str,
         poll_s: float = 0.5,
+        experiment_id: UUID | None = None,
     ) -> Fit:
         """Train on one cross-validation fold and seed, and wait for it.
 
         The run itself has succeeded by then and stays so: a fold that fails raises ``FitError``,
         and its next call makes a new attempt. Ctrl+C stops the job. If this process is killed
         instead, the next call goes on with the same job. ``config_hash`` must be that of the
-        experiment, or another command has changed its settings since.
+        experiment, or another command has changed its settings since. Without ``experiment_id``,
+        the experiment is the run's own, the baseline.
         """
-        image = self._prepare(baseline.requirements(), self._build_limits)
+        image = self._prepare(files["requirements.txt"], self._build_limits)
         attempt_id, name = self._submit_fit(
-            run_id, fold, seed, data, files, limits, training, config_hash, image
+            run_id, fold, seed, data, files, limits, training, config_hash, image, experiment_id
         )
         output = self._runs_dir / str(run_id) / "outputs" / name
         what = f"training on fold {fold + 1} with seed {seed}"
@@ -360,16 +362,26 @@ class Executor:
         must hold the run's row lock.
         """
         attempts = jobs.active_folds(session, jobs.current(session, run.id).experiment)
+        return self._stop(session, run, attempts, reason)
+
+    def cancel_folds(self, run_id: UUID) -> int:
+        """Stop the folds and builds of a run that has itself succeeded, a proposal's included, and
+        return how many were in progress.
+        """
+        with Session(self._engine) as session, session.begin():
+            run = lock_run(session, run_id)
+            attempts = jobs.active_jobs(session, run.id)
+            return self._stop(session, run, attempts, "cancelled by the user")
+
+    def _stop(self, session: Session, run: Run, attempts: list[Attempt], reason: str) -> int:
         for attempt in attempts:
             self._advance_fit(session, run, attempt, reason, Outcome.CANCELLED)
             self._worker.remove(_job_ref(attempt))
         return len(attempts)
 
-    def cancel_folds(self, run_id: UUID) -> int:
-        """Stop the cross-validation of a run that has itself succeeded, as ``stop_folds``."""
-        with Session(self._engine) as session, session.begin():
-            run = lock_run(session, run_id)
-            return self.stop_folds(session, run, "cancelled by the user")
+    def price(self, seconds: float) -> Decimal:
+        """What a job that runs this long costs."""
+        return self._cost(seconds)
 
     def _submit_fit(
         self,
@@ -382,24 +394,28 @@ class Executor:
         training: TrainingSettings,
         config_hash: str,
         image: str,
+        experiment_id: UUID | None,
     ) -> tuple[UUID, str]:
         with Session(self._engine) as session, session.begin():
             run = lock_run(session, run_id)
             if run.status != RunStatus.SUCCEEDED:
                 raise FitError(f"the run is {run.status}")
             check_caps(session, run, self._caps)
-            if jobs.current(session, run.id).experiment.config_hash != config_hash:
+            own = jobs.current(session, run.id)
+            experiment = own.experiment
+            if experiment_id is not None:
+                experiment = session.get_one(Experiment, experiment_id)
+            if experiment.config_hash != config_hash:
                 raise FitError("another command changed the training settings meanwhile")
-            records = jobs.fold_job(session, run, fold, seed)
+            records = jobs.fold_job(session, run, fold, seed, experiment)
             if jobs.has_result(session, records.job):
                 raise FitError("another command has scored this fold meanwhile")
-            started = jobs.current(session, run.id).attempt.created_at
-            if records.attempt.created_at < started:
+            if records.attempt.created_at < own.attempt.created_at:
                 # Left active by a killed command before the run was retried: other settings.
                 self._worker.remove(_job_ref(records.attempt))
                 reason = "replaced when the run was retried"
                 jobs.end_attempt(session, records.attempt, AttemptState.FAILED, reason)
-                records = jobs.fold_job(session, run, fold, seed)
+                records = jobs.fold_job(session, run, fold, seed, experiment)
             attempt = records.attempt
             name = _fit_name(records.job, attempt, records.experiment)
             if attempt.state != AttemptState.QUEUED:
@@ -736,7 +752,9 @@ def _log_named(runs_dir: Path, run_id: UUID, name: str) -> Path:
 def _fit_label(job: LogicalJob, attempt: Attempt, experiment: Experiment) -> str:
     if job.split == JobSplit.BUILD:
         return f"build-x{experiment.number}-a{attempt.number}"
-    return f"cv-f{job.fold}-s{job.seed}-a{attempt.number}"
+    # The baseline's names have no number. A proposal's do, as they share the run's folders.
+    of = "" if experiment.number == 1 else f"x{experiment.number}-"
+    return f"cv-{of}f{job.fold}-s{job.seed}-a{attempt.number}"
 
 
 def _fit_name(job: LogicalJob, attempt: Attempt, experiment: Experiment) -> str:

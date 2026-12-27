@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
+from uuid import UUID
 
 import psycopg
 import typer
@@ -43,6 +44,8 @@ from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_r
 from agentic_ml_team.spend import Caps
 from agentic_ml_team.store import (
     ACTIVE,
+    Champion,
+    Experiment,
     Outcome,
     Run,
     RunStatus,
@@ -252,6 +255,70 @@ def run(
 
 
 DataFile = Annotated[Path, typer.Option(exists=True, dir_okay=False, resolve_path=True)]
+RunName = Annotated[str, typer.Argument(metavar="RUN", help="Run key or run ID.")]
+
+
+@app.command()
+def improve(
+    run: RunName,
+    data: DataFile,
+    reviewed: Annotated[
+        bool,
+        typer.Option(
+            "--reviewed",
+            help="You have looked at the experiment whose scoring failed for no known reason, and "
+            "the campaign may go on without it.",
+        ),
+    ] = False,
+) -> None:
+    """Try to improve a run's champion: diagnose, propose, pick, build, score and decide.
+
+    Rounds go on until a limit, the lead or the budget ends them. Needs Docker, as agents write
+    code. Set MLTEAM_MIN_GAIN and MLTEAM_GUARD_HARD_LIMITS first, from what mlteam noise shows. To
+    go on after a stop or a pause, repeat the command.
+    """
+    with _explain_errors():
+        # Imported late because LangGraph and the numeric libraries are slow to load.
+        from agentic_ml_team import loop
+        from agentic_ml_team.worker import docker_problem
+
+        settings = load_settings()
+        engine = connect(settings.database_url.get_secret_value())
+        with Session(engine) as session:
+            record = _find_run(session, run)
+        executor = _executor(settings, engine)
+        if settings.worker_backend == "docker" and (problem := docker_problem()) is not None:
+            raise MlteamError(f"{loop.NO_SANDBOX}. ({problem})")
+        team = loop.Team(
+            engine=engine,
+            executor=executor,
+            evaluator=_evaluator(settings),
+            caps=_caps(settings),
+            llm=_llm_access(settings),
+            evaluation_dir=settings.evaluation_dir.resolve(),
+            limits=_limits(settings),
+            run_id=record.id,
+            data=data,
+            settings=settings,
+            diagnostics=_diagnostics_options(settings),
+            options=_training_options(settings),
+            reviewed=reviewed,
+            say=typer.echo,
+        )
+        url = settings.database_url.get_secret_value()
+        try:
+            stop = loop.drive(team, url, waiting=_say_waiting)
+        except KeyboardInterrupt:
+            typer.echo("Stopped. Finished steps and folds are kept. To go on, repeat this command")
+            raise typer.Exit(130) from None
+        typer.echo(f"{'Paused' if stop.paused else 'The campaign has ended'}: {stop.reason}")
+        _report_campaign(engine, record.id)
+        with Session(engine) as session:
+            record = _find_run(session, run)
+        typer.echo(f"Cost: ${record.cost_usd:.4f}")
+        _report_requests(engine, record)
+    if stop.paused:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -308,9 +375,6 @@ def package(
     typer.echo(f"Built model package {tag} ({built})")
 
 
-RunName = Annotated[str, typer.Argument(metavar="RUN", help="Run key or run ID.")]
-
-
 @app.command()
 def status(run: RunName) -> None:
     """Show a run's status."""
@@ -321,6 +385,7 @@ def status(run: RunName) -> None:
         _report_training(_engine(), record)
         _report_score(_engine(), record)
         _report_folds(_engine(), record)
+        _report_campaign(_engine(), record.id)
         _report_requests(_engine(), record)
 
 
@@ -542,7 +607,7 @@ def cancel(run: RunName) -> None:
         if ended and executor.cancel_folds(record.id):
             typer.echo(
                 "Stopped the fold in progress. The run's own model and its finished folds are "
-                "kept. To go on, repeat the mlteam run command"
+                "kept. To go on, repeat the mlteam run command, or mlteam improve"
             )
             return
         if not ended and record.status == RunStatus.CANCELLED:
@@ -699,8 +764,11 @@ def _llm_access(settings: Settings) -> "llm.LlmAccess":
 
 def _baseline_options(settings: Settings) -> Options | None:
     """What the baseline builder may choose for AutoGluon, or None for a constant baseline."""
-    if settings.baseline == "constant":
-        return None
+    return None if settings.baseline == "constant" else _training_options(settings)
+
+
+def _training_options(settings: Settings) -> Options:
+    """The presets and time limits that agents may choose from."""
     if settings.baseline_time_limit_s + OVERHEAD_S > settings.worker_timeout_s:
         raise ConfigError(
             f"MLTEAM_WORKER_TIMEOUT_S ({settings.worker_timeout_s}) must be at least {OVERHEAD_S} "
@@ -843,6 +911,33 @@ def _report_folds(engine: Engine, record: Run) -> None:
     if found.champion is not None:
         typer.echo(f"  Champion {found.champion} of this run")
     typer.echo(f"  Noise, next to Brier's: mlteam noise {record.run_key}")
+
+
+def _report_campaign(engine: Engine, run_id: UUID) -> None:
+    """Say what became of each proposal that was built, and which experiment is the champion."""
+    with Session(engine) as session:
+        entries = notebook.compact_view(session, run_id)
+        champion = session.execute(
+            select(Champion.number, Experiment.number)
+            .join(Experiment, Experiment.id == Champion.experiment_id)
+            .where(Champion.run_id == run_id)
+            .order_by(Champion.number.desc())
+            .limit(1)
+        ).one_or_none()
+    tried = [entry for entry in entries if entry.proposal_type != "baseline"]
+    if not tried:
+        return
+    typer.echo("Proposals tried:")
+    for entry in tried:
+        typer.echo(
+            f"  Experiment {entry.experiment} ({entry.proposal_type}): {entry.hypothesis}\n"
+            f"    {entry.status} ({notebook.MEANING[entry.status]})"
+        )
+        for line in (entry.key_result, entry.reason):
+            if line is not None:
+                typer.echo(f"    {line}")
+    if champion is not None:
+        typer.echo(f"Champion {champion[0]} of this run is experiment {champion[1]}")
 
 
 def _report_requests(engine: Engine, record: Run) -> bool:

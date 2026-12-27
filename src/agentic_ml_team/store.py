@@ -56,6 +56,9 @@ ACTIVE = (RunStatus.CREATED, RunStatus.RUNNING)
 # The steps of the supervisor graph (``graph``), in order.
 STEPS = ("detect", "baseline", "run", "evaluate", "cross_validate")
 
+# The steps of one round of the proposal loop (``loop``), in order.
+LOOP_STEPS = ("diagnose", "propose", "lead", "build", "score", "decide", "critique")
+
 
 class Outcome(StrEnum):
     """Where an experiment or a logical job stands, and why it ended (planning doc 8.3).
@@ -156,7 +159,9 @@ class Run(Base):
 
 
 class Experiment(Base):
-    """One proposal tested within a run. Today each run tests one: its run key's hypothesis."""
+    """One change tested within a run. Number 1 is its run key's hypothesis, the baseline; the
+    others are proposals (``loop``).
+    """
 
     __tablename__ = "experiments"
     __table_args__ = (

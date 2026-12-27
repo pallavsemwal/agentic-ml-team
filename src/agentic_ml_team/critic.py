@@ -13,8 +13,8 @@ leakage questions are adapted from RD-Agent's check of whether an experiment's e
 trusted (``exp_feedback`` in its data science scenario, MIT licence). There the answer can reject
 the experiment; here it is only a concern.
 
-``run_node`` is not a step of the graph yet: it joins with the loop (plan ticket T2.10). The diff
-is that of the ML engineer's ``Candidate``, and ``Change.of`` makes the change from its proposal.
+``loop`` calls ``run_node`` after the ruling, which it does not pass on. The diff is that of the ML
+engineer's ``Candidate``, and ``Change.of`` makes the change from its proposal.
 """
 
 import json

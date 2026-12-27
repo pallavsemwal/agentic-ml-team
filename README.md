@@ -200,9 +200,43 @@ The command asks no agent and records nothing.
 The findings are aggregates. A group of fewer than `MLTEAM_DIAGNOSE_MIN_ROWS` rows (30; never below
 10) is not reported, nor is a finding that would let one be worked out from the others. With two
 classes, a group needs that many rows of each before its probabilities are judged. The diagnostician
-agent, which joins the graph with the proposal loop, reads only this report. So unlike the other
+agent, part of [the proposal loop](#improving-the-champion), reads only this report. So unlike the other
 agents it does see values from the data: those that at least that many rows share, such as
 `Sex = female`, and the rounded limits of ranges.
+
+### Improving the champion
+
+```sh
+uv run mlteam improve <run> --data data/titanic/train.csv
+```
+
+This runs the proposal loop on a run that has finished. In each round an agent reads where the
+champion fails, another proposes two to four changes, and the lead picks one from those the policy
+allows. The ML engineer builds it and tries it on a sample. It is then scored on the champion's folds
+and seeds, and the acceptance rule decides whether it becomes the champion. Last, the critic looks for
+reasons not to trust the result; it gets the evidence without the ruling, and changes nothing.
+
+Before the first round:
+
+- **Docker** must be on (`MLTEAM_WORKER_BACKEND=docker`), because agents write code. Without it the
+  command stops before it asks or spends anything.
+- **`MLTEAM_MIN_GAIN` and `MLTEAM_GUARD_HARD_LIMITS`** must be set, from what `mlteam noise` shows.
+  These and the other criteria are fixed when the first round starts, and a change is refused later.
+
+Rounds go on until the campaign has used its proposals (`MLTEAM_MAX_PROPOSALS`), makes no progress
+(`MLTEAM_NO_PROGRESS_LIMIT`), reaches a spend cap, or the lead stops it. A run has one campaign, and
+one that has ended stays ended. If the command stops or is killed, repeat it: finished steps and folds
+are kept. It pauses, with exit code 1, when:
+
+| It says | What to do |
+| --- | --- |
+| Waiting for your approval | Answer it (see [Approvals](#approvals)), then repeat the command |
+| A fault of the infrastructure | Fix it, for example start Docker, then repeat the command |
+| Undetermined: scoring failed and the cause is not known | Look at the logs in `mlteam ui`, then repeat the command with `--reviewed` |
+
+`mlteam status` lists what was tried and which experiment is the champion; `mlteam notebook show` has
+the reasons. A champion that came from a proposal cannot be scored on the sealed test set yet, because
+its package for all training rows is not built.
 
 ### Debug page
 
@@ -236,8 +270,8 @@ Git; never commit credentials.
 | `MLTEAM_N_FOLDS`, `MLTEAM_N_SEEDS`, `MLTEAM_GROUP_COLUMN` | Cross-validation, fixed when data is frozen. Defaults: 5 folds, 5 seeds, no group column (plain k-fold) |
 | `MLTEAM_CV_SEEDS` | How many of the frozen seeds a new run cross-validates with, from the first. Default: 2 |
 | `MLTEAM_NOTEBOOK_LIMIT` | The most entries `mlteam notebook search` shows, unless `--limit` says otherwise. Default: 50 |
-| `MLTEAM_MAX_PROPOSALS`, `MLTEAM_NO_PROGRESS_LIMIT`, `MLTEAM_MAX_REFUSALS*` | When a campaign of proposals ends. Defaults: 10 proposals, 5 rounds, 3 refused repeats in a row and 10 in all. Not used by a command yet |
-| `MLTEAM_MIN_GAIN`, `MLTEAM_GUARD_HARD_LIMITS` | The smallest gain worth accepting, and the most each guard metric may get worse (`accuracy=0.01`). No default: no proposal is judged until both are set. Not used by a command yet |
+| `MLTEAM_MAX_PROPOSALS`, `MLTEAM_NO_PROGRESS_LIMIT`, `MLTEAM_MAX_REFUSALS*` | When a campaign of proposals ends. Defaults: 10 proposals, 5 rounds, 3 refused repeats in a row and 10 in all. |
+| `MLTEAM_MIN_GAIN`, `MLTEAM_GUARD_HARD_LIMITS` | The smallest gain worth accepting, and the most each guard metric may get worse (`accuracy=0.01`). No default: no proposal is judged until both are set. |
 | `MLTEAM_ACCEPT_POLICY`, `MLTEAM_PRIMARY_METRIC`, `MLTEAM_SCREEN_SEEDS`, `MLTEAM_FAMILY_ALPHA`, `MLTEAM_GUARD_METRICS`, `MLTEAM_GUARD_T` | The rest of the [acceptance rule](docs/adr/0007-acceptance-and-caps.md). See `.env.example` |
 | `MLTEAM_BASELINE` | `autogluon` (default) or `constant` |
 | `MLTEAM_BASELINE_PRESETS` | The AutoGluon presets the agent may choose, separated by commas: `medium_quality` (default), `good_quality`, `high_quality`, `best_quality` |
@@ -246,11 +280,11 @@ Git; never commit credentials.
 | `MLTEAM_BUDGET_REQUEST_EXPIRY_H` | Hours a run's request for more budget waits for you. Default: 24 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DIAGNOSE_*` | What `mlteam diagnose` looks for and reports. See `.env.example` |
-| `MLTEAM_PROPOSE_MIN`, `MLTEAM_PROPOSE_MAX` | How many proposals the proposer hands back at a time. Defaults: 2 and 4. Not used by a command yet |
-| `MLTEAM_PROPOSE_MODEL` | The model for the proposer, like the agents' models below. Not used by a command yet |
+| `MLTEAM_PROPOSE_MIN`, `MLTEAM_PROPOSE_MAX` | How many proposals the proposer hands back at a time. Defaults: 2 and 4. |
+| `MLTEAM_PROPOSE_MODEL` | The model for the proposer, like the agents' models below. |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL`, `MLTEAM_DIAGNOSE_MODEL`, `MLTEAM_CRITIQUE_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
-| `MLTEAM_LEAD_MODEL` | The same for the lead, which picks the next proposal. Not used by a command yet |
-| `MLTEAM_BUILD_*` | How the ML engineer tries a candidate's code on a sample, and how often it may repair it. See `.env.example`. Not used by a command yet |
+| `MLTEAM_LEAD_MODEL` | The same for the lead, which picks the next proposal. |
+| `MLTEAM_BUILD_*` | How the ML engineer tries a candidate's code on a sample, and how often it may repair it. See `.env.example`. |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL`, `MLTEAM_DIAGNOSE_MODEL`, `MLTEAM_CRITIQUE_MODEL`, `MLTEAM_ENGINEER_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
 | `OPENAI_API_KEY` | OpenAI. Needed only if an agent uses an `openai:` model |
 | `MLTEAM_MODEL_PRICES` | Model prices, as JSON. Claude's are built in; OpenAI models need theirs here |
@@ -347,7 +381,7 @@ your approval (ADR 0007). Only these commands give it; no agent can:
 ```sh
 uv run mlteam status <run>                  # what is asked, why, and the request's number
 uv run mlteam approve <run> --request <n>   # or: uv run mlteam reject <run> --request <n>
-uv run mlteam run ...                       # the same command as before: goes on from the pause
+uv run mlteam run ...                       # or mlteam improve: the same command as before goes on
 ```
 
 `--request` can be left out if only one request waits. An approval covers exactly what was shown: if
@@ -359,7 +393,7 @@ agents read the notebook.
 A run may ask once for more budget, for one proposal it cannot afford. No answer within
 `MLTEAM_BUDGET_REQUEST_EXPIRY_H` (24 hours) counts as a no. An approved amount is added once, to
 that run only, and counts towards the monthly cap. Proposals, and so all requests but the
-baseline's and the test set's, come with the proposal loop, which is not in the graph yet.
+baseline's and the test set's, come from `mlteam improve`. No agent files a budget request yet.
 
 ### Network access
 
@@ -432,6 +466,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/kaggle_data.py` | Downloading Kaggle data and recording its version |
 | `src/agentic_ml_team/uci_data.py` | Downloading Adult Income from UCI |
 | `src/agentic_ml_team/graph.py` | The supervisor graph: steps, checkpoints and resuming |
+| `src/agentic_ml_team/loop.py` | The proposal loop's graph, `mlteam improve` |
 | `src/agentic_ml_team/agents.py` | What each agent asks its model |
 | `src/agentic_ml_team/spec.py` | The model spec and each node's output schema |
 | `src/agentic_ml_team/llm.py` | Calls to an LLM, their cost and retries |

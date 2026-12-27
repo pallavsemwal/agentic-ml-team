@@ -185,6 +185,11 @@ _NOT_THE_AGENTS = frozenset(
 _UNFINISHED = frozenset({Outcome.PENDING, Outcome.RUNNING, Outcome.FINISHED, Outcome.EVALUATED})
 
 
+def has_ended(outcome: Outcome) -> bool:
+    """Whether an experiment with this outcome counts in ``after_experiment``."""
+    return outcome not in _UNFINISHED
+
+
 def after_experiment(
     campaign: Campaign, proposal: Proposal, outcome: Outcome, *, score_seen: bool
 ) -> Campaign:
@@ -193,7 +198,7 @@ def after_experiment(
     ``score_seen`` says that a validation score came back, which uses up a slot even if the
     experiment failed later: that score can shape the lead's next pick (planning doc 8.2).
     """
-    if outcome in _UNFINISHED:
+    if not has_ended(outcome):
         raise ValueError(f"the experiment has not ended: it is {outcome}")
     judged = outcome in (Outcome.ACCEPTED, Outcome.REJECTED)
     if judged and not score_seen:

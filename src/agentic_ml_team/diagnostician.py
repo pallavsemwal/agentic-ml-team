@@ -4,9 +4,9 @@ Script-first: ``diagnostics`` finds the failures, and the agent only explains th
 scripts' report, which holds aggregates only, and each failure it names must be one of theirs, so
 every number in a diagnosis comes from code. If the scripts find nothing, no agent is asked.
 
-``run_node`` is not a step of the graph yet: it joins with the loop. ADR 0008's fallback, code that
-the agent writes for data no script suits, needs the agent sandbox. Until then the report lists the
-columns that no script covered.
+``loop`` calls ``run_node`` once for each champion. ADR 0008's fallback, code that the agent writes
+for data no script suits, needs the agent sandbox. Until then the report lists the columns that no
+script covered.
 """
 
 import json

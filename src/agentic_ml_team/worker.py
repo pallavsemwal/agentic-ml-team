@@ -337,6 +337,15 @@ def docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return result
 
 
+def docker_problem() -> str | None:
+    """Why Docker cannot run anything now, or None if it can."""
+    try:
+        docker("version", "--format", "{{.Server.Version}}")
+    except WorkerError as error:
+        return str(error)
+    return None
+
+
 def _message(output: str) -> str:
     lines = [line for line in output.splitlines() if line.strip() and line.strip() != "[]"]
     return f"Docker: {lines[-1] if lines else 'command failed'}"

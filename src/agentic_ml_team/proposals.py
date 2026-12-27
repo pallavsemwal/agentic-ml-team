@@ -579,14 +579,33 @@ def recorded(session: Session, run_id: UUID, *, round: int, turn: int) -> list[P
         )
         .order_by(ProposalRecord.number)
     )
-    found = []
-    for row in rows:
-        repeated = None
-        if row.repeats_id is not None:
-            repeated = _name(session.get_one(ProposalRecord, row.repeats_id))
-        gated = frozenset(GatedAction(action) for action in row.gated_actions)
-        found.append(Proposal(_name(row), row.fingerprint, row.cost_usd, gated, repeated))
-    return found
+    return [as_proposal(session, row) for row in rows]
+
+
+def still_open(session: Session, run_id: UUID) -> list[Proposal]:
+    """The proposals to the current champion that were let through and never picked. Proposing one
+    of them again would be a repeat, so the lead must keep getting them.
+    """
+    champion = load_parent(session, session.get_one(Run, run_id)).experiment_id
+    rows = session.scalars(
+        select(ProposalRecord)
+        .where(
+            ProposalRecord.run_id == run_id,
+            ProposalRecord.parent_id == champion,
+            ProposalRecord.repeats_id.is_(None),
+            ProposalRecord.experiment_id.is_(None),
+        )
+        .order_by(ProposalRecord.number)
+    )
+    return [as_proposal(session, row) for row in rows]
+
+
+def as_proposal(session: Session, row: ProposalRecord) -> Proposal:
+    repeated = None
+    if row.repeats_id is not None:
+        repeated = _name(session.get_one(ProposalRecord, row.repeats_id))
+    gated = frozenset(GatedAction(action) for action in row.gated_actions)
+    return Proposal(_name(row), row.fingerprint, row.cost_usd, gated, repeated)
 
 
 def find(session: Session, run_id: UUID, name: str) -> ProposalRecord:

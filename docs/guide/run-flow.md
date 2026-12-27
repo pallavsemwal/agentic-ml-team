@@ -15,6 +15,8 @@ mlteam run
       |
    cross_validate Docker: train and score once per fold and seed; record champion 1
       |
+mlteam improve    (optional) rounds of proposals that try to beat the champion
+      |
 mlteam final-test (optional, needs your approval, once per data version)
 ```
 
@@ -36,6 +38,25 @@ The last step of a run trains and scores on the folds.
 
 The agents never see values from the data. With `--package`, the run skips detect and baseline.
 
+## The rounds of `mlteam improve`
+
+```text
+begin -> diagnose -> propose -> lead -> build -> score -> decide -> critique -> begin ...
+```
+
+| Step | What happens | Code |
+| --- | --- | --- |
+| **diagnose** | Scripts find where the champion fails, and an agent names likely causes. Once per champion | `diagnostics.py`, `diagnostician.py` |
+| **propose** | Two to four typed changes. Exact repeats are refused | `proposer.py`, `proposals.py` |
+| **lead** | Asks you for the approvals that are missing, then picks from what the policy allows, or stops. The notebook also has the shadow rule's pick | `lead.py`, `policy.py`, `approvals.py` |
+| **build** | The engineer writes the code and tries it on a sample, with up to `MLTEAM_BUILD_REPAIRS` repairs | `engineer.py` |
+| **score** | The champion's folds with the first seed; the other seeds only if that gained | `cross_validation.py` |
+| **decide** | The acceptance rule accepts, rejects or drops it. Only this makes a champion | `acceptance.py` |
+| **critique** | The critic looks for leakage and other doubts. It is not told the ruling | `critic.py` |
+
+`begin` asks the policy whether there is another round. The steps and where each can lead are in
+`loop.py`. An idea whose code fails counts as untested, and the next round starts.
+
 ## What is passed between steps
 
 One object, the **model spec** (`ModelSpec` in `spec.py`). Each step fills in its part. After each
@@ -52,6 +73,7 @@ step LangGraph saves it to Postgres; this is called a checkpoint.
 | Claude or OpenAI cannot be reached, or refuses the key | The command stops with an error. Fix it and repeat the command |
 | A spend cap is reached | The run stops |
 | The baseline drops columns | The run waits. Answer with `mlteam approve` or `mlteam reject`, then repeat the command |
+| `mlteam improve` pauses | It says why: an approval, a fault to fix, or a failure to look at first (`--reviewed`) |
 | A cross-validation fold fails | The command stops with an error. Repeat it: finished folds are kept |
 | The job or the scoring fails | The run is marked failed, with a reason. Fix the cause and add `--retry` |
 
