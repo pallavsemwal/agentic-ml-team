@@ -6,6 +6,9 @@ baseline that predicts classes; it records the run's champion 1. A run with a ha
 before the next starts, so a run that stops, for whatever reason, resumes after its last finished
 step. The run's job is submitted once: the executor knows whether it already was.
 
+A baseline that leaves out columns needs the user's approval before it trains (``approvals``). Until
+there is an answer, the graph stops between baseline and run, and each ``drive`` looks again.
+
 Only one command drives a run at a time; others wait, and take over if it stops.
 """
 
@@ -28,7 +31,15 @@ from psycopg.rows import dict_row
 from sqlalchemy import Engine, make_url, text
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import agents, baseline, cross_validation, jobs, notebook, records
+from agentic_ml_team import (
+    agents,
+    approvals,
+    baseline,
+    cross_validation,
+    jobs,
+    notebook,
+    records,
+)
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
 from agentic_ml_team.execution import Executor, FitError
@@ -52,6 +63,7 @@ from agentic_ml_team.worker import Limits
 
 _SCHEMA = "mlteam_graph"
 _SETUP_LOCK = 7_461_302_118
+AUTOGLUON_STEP = "AutoGluon's own feature preparation"
 
 
 class State(TypedDict):
@@ -111,7 +123,7 @@ def needs_driving(engine: Engine, database_url: str, run: Run) -> bool:
 
 
 def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Run:
-    """Run the run's remaining steps, then return it as it ended."""
+    """Run the run's remaining steps, then return it as it ended, or as it waits for the user."""
     team.models.check(team.llm, keys=team.hand_built is None)
     with _run_lock(team.engine, team.run_id, waiting), _checkpointer(database_url) as saver:
         run = team.executor.refresh(team.run_id)
@@ -125,7 +137,7 @@ def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Run:
         start = None if snapshot.values else {"spec": _first_spec(team, run).model_dump()}
         try:
             graph.invoke(start, config, durability="sync")
-        except RunEnded:
+        except (RunEnded, approvals.Paused):
             pass
         except InvalidOutput as error:
             # The agent gave no usable reply.
@@ -145,7 +157,9 @@ def _build(team: Team | None, saver: PostgresSaver) -> Any:
     for name in STEPS:
         builder.add_node(name, _recorded(team, name, steps[name]))
     builder.add_conditional_edges(START, _first_step, ["detect", "run"])
-    for previous, name in pairwise(STEPS[:-1]):
+    # Not one of STEPS: it does no work, so waiting there is not a step that failed.
+    builder.add_node("approval", lambda state: _approval(_need(team), state))
+    for previous, name in pairwise(("detect", "baseline", "approval", "run", "evaluate")):
         builder.add_edge(previous, name)
     builder.add_conditional_edges("evaluate", _after_scoring, ["cross_validate", END])
     builder.add_edge("cross_validate", END)
@@ -261,13 +275,32 @@ def _autogluon(team: Team, spec: ModelSpec, options: baseline.Options) -> State:
     spec.model.strategy, spec.model.training = "autogluon", settings
     spec.preprocessing.steps = [
         *(f"drop {column.name}: {column.reason}" for column in settings.drop_columns),
-        "AutoGluon's own feature preparation",
+        AUTOGLUON_STEP,
     ]
     spec.preprocessing.fitted_on = "training rows"
     claim = f"AutoGluon {settings.preset} for {settings.time_limit_s} s: {settings.reason}"
     spec.evidence.sources.append(Source(claim=claim, source="baseline builder"))
     dropped = [f"- drop {column.name}: {column.reason}" for column in settings.drop_columns]
     _note(team, notebook.EntryKind.DECISION, "baseline", "\n".join([claim, *dropped]))
+    return {"spec": spec.model_dump()}
+
+
+def _approval(team: Team, state: State) -> State:
+    """Wait for the user if the baseline leaves out columns. After a no, it trains with them all."""
+    spec = ModelSpec.model_validate(state["spec"])
+    settings = spec.model.training
+    if settings is None or not settings.drop_columns:
+        return state
+    _check_active(team)
+    with Session(team.engine) as session, session.begin():
+        verdict = approvals.baseline_drops(session, team.run_id, settings).verdict
+    if verdict is None:
+        raise approvals.Paused("the baseline waits for the user's approval")
+    if verdict != approvals.Verdict.APPROVED:
+        settings.drop_columns = []
+        spec.preprocessing.steps = [AUTOGLUON_STEP]
+        source = Source(claim="keep every column", source="the user, who rejected dropping any")
+        spec.evidence.sources.append(source)
     return {"spec": spec.model_dump()}
 
 

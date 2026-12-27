@@ -8,7 +8,7 @@ mlteam run
    detect         LLM: what do the columns suggest?
       |
    baseline       LLM: which AutoGluon settings suit this?
-      |
+      |           (if it drops columns, the run waits for your approval)
    run            Docker: train AutoGluon and save a model package
       |
    evaluate       Docker: score the package on validation rows
@@ -51,6 +51,7 @@ step LangGraph saves it to Postgres; this is called a checkpoint.
 | An agent's reply does not fit its schema | It is asked again, up to 3 tries in all. Then the run fails |
 | Claude or OpenAI cannot be reached, or refuses the key | The command stops with an error. Fix it and repeat the command |
 | A spend cap is reached | The run stops |
+| The baseline drops columns | The run waits. Answer with `mlteam approve` or `mlteam reject`, then repeat the command |
 | A cross-validation fold fails | The command stops with an error. Repeat it: finished folds are kept |
 | The job or the scoring fails | The run is marked failed, with a reason. Fix the cause and add `--retry` |
 

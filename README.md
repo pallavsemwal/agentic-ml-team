@@ -95,7 +95,7 @@ Then the supervisor graph runs its steps in a fixed order:
 
 1. **detect**: the data detective reports on the columns.
 2. **baseline**: the baseline builder chooses AutoGluon's settings: a preset, a time limit and
-   columns to drop, with reasons.
+   columns to drop, with reasons. If it drops any, the run waits for [your approval](#approvals).
 3. **run**: a Docker container, with no network and the training rows read-only, trains AutoGluon
    with them and leaves a model package.
 4. **evaluate**: the evaluator scores the package on the validation split.
@@ -243,6 +243,7 @@ Git; never commit credentials.
 | `MLTEAM_BASELINE_PRESETS` | The AutoGluon presets the agent may choose, separated by commas: `medium_quality` (default), `good_quality`, `high_quality`, `best_quality` |
 | `MLTEAM_BASELINE_TIME_LIMIT_S` | The longest AutoGluon may train, in seconds. Default: 120 |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
+| `MLTEAM_BUDGET_REQUEST_EXPIRY_H` | Hours a run's request for more budget waits for you. Default: 24 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DIAGNOSE_*` | What `mlteam diagnose` looks for and reports. See `.env.example` |
 | `MLTEAM_PROPOSE_MIN`, `MLTEAM_PROPOSE_MAX` | How many proposals the proposer hands back at a time. Defaults: 2 and 4. Not used by a command yet |
@@ -336,8 +337,29 @@ uv run mlteam approve <run>     # or: uv run mlteam reject <run>
 uv run mlteam final-test <run>  # scores the test set, for the first and last time
 ```
 
-`mlteam status` shows a waiting request. Postgres records who decided, what and when. If the
-package fails before giving a score, the approval still stands and the test set stays sealed.
+If the package fails before giving a score, the approval still stands and the test set stays sealed.
+
+### Approvals
+
+Dropping a column, changing the split, a full GPU run, opening the test set and more budget need
+your approval (ADR 0007). Only these commands give it; no agent can:
+
+```sh
+uv run mlteam status <run>                  # what is asked, why, and the request's number
+uv run mlteam approve <run> --request <n>   # or: uv run mlteam reject <run> --request <n>
+uv run mlteam run ...                       # the same command as before: goes on from the pause
+```
+
+`--request` can be left out if only one request waits. An approval covers exactly what was shown: if
+the change, the code or settings it starts from, or its cost is different later, you are asked
+again. After a rejection the run goes on without the change; a baseline then keeps every column.
+Postgres records who decided, what and when, and the lab notebook shows it, except for the test set:
+agents read the notebook.
+
+A run may ask once for more budget, for one proposal it cannot afford. No answer within
+`MLTEAM_BUDGET_REQUEST_EXPIRY_H` (24 hours) counts as a no. An approved amount is added once, to
+that run only, and counts towards the monthly cap. Proposals, and so all requests but the
+baseline's and the test set's, come with the proposal loop, which is not in the graph yet.
 
 ### Network access
 

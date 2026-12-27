@@ -121,6 +121,8 @@ class Settings(BaseSettings):
     # Spend caps, from ADR 0007. A run's budget can lower the run cap but not raise it.
     run_cap_usd: Decimal = Field(default=Decimal(10), gt=0)
     month_cap_usd: Decimal = Field(default=Decimal(150), gt=0)
+    # How long a run's one request for more budget waits. No answer by then counts as a no.
+    budget_request_expiry_h: float = Field(default=24, gt=0, allow_inf_nan=False)
 
     # What an hour of compute costs on each worker backend.
     docker_usd_per_hour: Decimal = Field(default=Decimal(0), ge=0)

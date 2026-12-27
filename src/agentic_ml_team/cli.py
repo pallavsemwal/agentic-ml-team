@@ -17,7 +17,14 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import __version__, notebook
-from agentic_ml_team.approvals import Verdict, decide, describe, waiting_request
+from agentic_ml_team.approvals import (
+    Verdict,
+    decide,
+    describe,
+    how_to_answer,
+    waiting_requests,
+    withdraw_waiting,
+)
 from agentic_ml_team.baseline import OVERHEAD_S, Options
 from agentic_ml_team.config import ConfigError, Settings, load_settings
 from agentic_ml_team.errors import NO_POSTGRES, OLD_SCHEMA, MlteamError
@@ -238,6 +245,8 @@ def run(
         _report_training(engine, record)
         _report_score(engine, record)
         _report_folds(engine, record)
+        if _report_requests(engine, record) and record.status in ACTIVE:
+            typer.echo("The run is paused. After your answer, repeat the mlteam run command")
     if record.status != RunStatus.SUCCEEDED:
         raise typer.Exit(1)
 
@@ -308,16 +317,11 @@ def status(run: RunName) -> None:
     with _explain_errors():
         executor, record = _open_run(run)
         record = executor.refresh(record.id)
-        request = waiting_request(_engine(), record.id)
         _report(record)
         _report_training(_engine(), record)
         _report_score(_engine(), record)
         _report_folds(_engine(), record)
-    if request is not None:
-        typer.echo(f"Waiting for your approval to {describe(request)}")
-        typer.echo(f"  Requested:  {request.requested_at:%Y-%m-%d %H:%M %Z}")
-        typer.echo(f"  To approve: mlteam approve {record.run_key}")
-        typer.echo(f"  To reject:  mlteam reject {record.run_key}")
+        _report_requests(_engine(), record)
 
 
 @app.command()
@@ -541,6 +545,8 @@ def cancel(run: RunName) -> None:
                 "kept. To go on, repeat the mlteam run command"
             )
             return
+        if not ended and record.status == RunStatus.CANCELLED:
+            withdraw_waiting(_engine(), record.id, "the run was cancelled")
     _report(record)
     if ended or record.status != RunStatus.CANCELLED:
         raise _fail("the run had already ended")
@@ -604,22 +610,30 @@ def final_test(run: RunName) -> None:
     typer.echo(f"{score.metric} on {score.split}: {score.value:.6g} ({direction} is better)")
 
 
-@app.command()
-def approve(run: RunName) -> None:
-    """Approve what a run is waiting for."""
-    _decide(run, Verdict.APPROVED)
+RequestId = Annotated[
+    int | None,
+    typer.Option(
+        "--request", help="Which request, from mlteam status. Needed only if several wait."
+    ),
+]
 
 
 @app.command()
-def reject(run: RunName) -> None:
-    """Reject what a run is waiting for."""
-    _decide(run, Verdict.REJECTED)
+def approve(run: RunName, request: RequestId = None) -> None:
+    """Approve what a run is waiting for. mlteam status shows it. Agents cannot do this."""
+    _decide(run, Verdict.APPROVED, request)
 
 
-def _decide(run: str, verdict: Verdict) -> None:
+@app.command()
+def reject(run: RunName, request: RequestId = None) -> None:
+    """Reject what a run is waiting for. It goes on without it where it can."""
+    _decide(run, Verdict.REJECTED, request)
+
+
+def _decide(run: str, verdict: Verdict, request: int | None = None) -> None:
     with _explain_errors():
         _, record = _open_run(run)
-        decision = decide(_engine(), record.id, verdict, getpass.getuser())
+        decision = decide(_engine(), record.id, verdict, getpass.getuser(), request)
     typer.echo(f"{verdict.capitalize()} by {decision.decided_by}: {describe(decision)}")
 
 
@@ -829,6 +843,22 @@ def _report_folds(engine: Engine, record: Run) -> None:
     if found.champion is not None:
         typer.echo(f"  Champion {found.champion} of this run")
     typer.echo(f"  Noise, next to Brier's: mlteam noise {record.run_key}")
+
+
+def _report_requests(engine: Engine, record: Run) -> bool:
+    """Say what waits for the user, and why. Returns whether anything does."""
+    requests = waiting_requests(engine, record.id)
+    for request in requests:
+        typer.echo(f"Waiting for your approval to {describe(request)}")
+        if request.why is not None:
+            typer.echo(f"  Why: {request.why}")
+        typer.echo(f"  Requested:  {request.requested_at.astimezone():%Y-%m-%d %H:%M %Z}")
+        if request.expires_at is not None:
+            expires = request.expires_at.astimezone()
+            typer.echo(f"  Expires:    {expires:%Y-%m-%d %H:%M %Z}, which counts as a no")
+        for line in how_to_answer(record.run_key, request).splitlines():
+            typer.echo(f"  {line}")
+    return bool(requests)
 
 
 def _with_se(mean: float, se: float | None) -> str:
