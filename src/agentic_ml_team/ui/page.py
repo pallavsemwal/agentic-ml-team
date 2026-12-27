@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from decimal import Decimal
 from functools import wraps
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import psycopg
@@ -18,28 +18,48 @@ from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from agentic_ml_team import approvals
+from agentic_ml_team.acceptance import StatisticalRule
 from agentic_ml_team.cli import _backend
 from agentic_ml_team.config import Settings, load_settings
 from agentic_ml_team.errors import NO_POSTGRES, OLD_SCHEMA, MlteamError
-from agentic_ml_team.execution import read_logs
+from agentic_ml_team.execution import read_job_logs, read_logs
 from agentic_ml_team.metrics import ROW_LOSSES
 from agentic_ml_team.noise import Noise
-from agentic_ml_team.records import now
-from agentic_ml_team.store import Decision, LlmCall, Training, connect
-from agentic_ml_team.ui import charts, queries, rounds
+from agentic_ml_team.records import clean, now
+from agentic_ml_team.store import Decision, LlmCall, NotebookEntry, Training, connect
+from agentic_ml_team.ui import charts, explain, live, queries, rounds
 
 REFRESH_S = 3
 MAX_LOG_CHARS = 100_000
+LIVE_LOG_CHARS = 8_000
 
-STATUS_ICONS = {
-    "done": ":material/check_circle:",
-    "failed": ":material/error:",
-    "interrupted": ":material/error:",
-    "blocked": ":material/block:",
-    "running": ":material/pending:",
-    "waiting for you": ":material/front_hand:",
+Colour = Literal["green", "red", "blue", "orange", "gray"]
+
+# One icon and one colour for each state, everywhere: green came out well, red broke, blue is going
+# on, orange needs the user. Grey is all else, a rejected idea too, since a rejection is a normal
+# result. The word is always beside them, so that colour is never the only sign.
+LOOKS: dict[str, tuple[str, Colour]] = {
+    "done": (":material/check_circle:", "green"),
+    "accepted": (":material/check_circle:", "green"),
+    "succeeded": (":material/check_circle:", "green"),
+    "worked": (":material/check_circle:", "green"),
+    "clear": (":material/check_circle:", "green"),
+    "rejected": (":material/do_not_disturb_on:", "gray"),
+    "failed": (":material/error:", "red"),
+    "did not work": (":material/error:", "red"),
+    "implementation failed": (":material/error:", "red"),
+    "infrastructure failed": (":material/error:", "red"),
+    "evaluation failed": (":material/error:", "red"),
+    "invalid package": (":material/error:", "red"),
+    "undetermined": (":material/help:", "orange"),
+    "interrupted": (":material/error:", "red"),
+    "running": (":material/pending:", "blue"),
+    "blocked": (":material/block:", "orange"),
+    "waiting for you": (":material/front_hand:", "orange"),
+    "concern": (":material/flag:", "orange"),
+    "cannot tell": (":material/help:", "gray"),
 }
-NOT_STARTED_ICON = ":material/radio_button_unchecked:"
+OTHER_LOOK: tuple[str, Colour] = (":material/radio_button_unchecked:", "gray")
 
 
 def main() -> None:
@@ -133,23 +153,32 @@ def run_page() -> None:
     attempt = next(a for a in view.attempts if a.record.number == number)
     driven = view.row.driven and number == view.row.run.attempt
 
-    steps, timeline, scores, groups, champions, folds, agents, entries, problems = st.tabs(
+    # Always there, even if empty: the tabs would start again at the first one if they moved.
+    with st.container(key="live"):
+        if view.current is not None:
+            live_panel(settings, view, view.current)
+
+    # What the loop did comes first, then what the run began with. The key keeps the open tab open
+    # when the number of problems changes.
+    timeline, scores, champions, groups, agents, steps, folds, entries, problems = st.tabs(
         [
-            "Steps",
             "Rounds",
             "Scores",
-            "Error groups",
             "Champions",
-            "Cross-validation",
+            "Error groups",
             "Agents",
+            "Steps",
+            "Cross-validation",
             "Notebook",
             f"Problems ({len(view.problems)})",
-        ]
+        ],
+        default=None if view.rounds else "Steps",
+        key="tabs",
     )
     with steps:
         steps_tab(attempt)
     with timeline:
-        rounds_tab(view)
+        rounds_tab(database(settings), view)
     with scores:
         scores_tab(database(settings), view)
     with groups:
@@ -168,17 +197,28 @@ def run_page() -> None:
 
 def header(view: queries.RunView) -> None:
     run, score = view.row.run, view.row.score
-    st.title(view.row.dataset)
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.title(view.row.dataset, anchor=False, width="content")
+        if view.row.driven:
+            badge("improving the champion" if view.rounds else view.row.status, "running")
+        else:
+            badge(view.row.status, str(run.status))
+    st.text(run.brief)
+    outcomes = [str(one.outcome) for one in view.rounds if one.outcome is not None]
     facts = {
-        "Status": view.row.status,
-        "Outcome": str(view.outcome),
-        "Validation": "none yet" if score is None else score_text(score.metric, score.value),
-        "Cost": dollars(run.cost_usd),
-        "Started": clock(run.created_at),
-        "Attempt": str(run.attempt),
+        "Baseline on validation": (
+            "none yet" if score is None else score_text(score.metric, score.value)
+        ),
+        "Champion": str(view.loop.champions[-1].number) if view.loop.champions else "none yet",
+        "Changes accepted": f"{outcomes.count('accepted')} of {len(outcomes)}",
+        "Cost": f"${run.cost_usd:.2f}",
     }
-    st.text("   |   ".join(f"{name}: {value}" for name, value in facts.items()))
-    st.text(f"Brief: {run.brief}\nRun key: {run.run_key}\nRun ID: {run.id}")
+    for column, (name, value) in zip(st.columns(len(facts)), facts.items(), strict=True):
+        column.metric(name, value, border=True)
+    st.text(
+        f"Started {clock(run.created_at)}   |   attempt {run.attempt}, {words(str(view.outcome))}"
+        f"   |   run key {run.run_key}   |   run ID {run.id}"
+    )
     for request in view.waiting:
         st.warning("The run asks for your approval. Answer in a terminal.")
         why = "" if request.why is None else f"Why: {request.why}\n"
@@ -187,6 +227,39 @@ def header(view: queries.RunView) -> None:
     if run.status_reason:
         st.error("The run ended with a problem. The Problems tab has the details and the logs.")
         block(run.status_reason)
+
+
+def live_panel(settings: Settings, view: queries.RunView, current: live.Live) -> None:
+    """The step that runs, what it waits for, and the job's log as it grows."""
+    with st.container(border=True):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            title = "Now" if current.step is None else current.step
+            if current.round is not None:
+                title = f"Round {current.round}: {title}"
+            st.subheader(title, anchor=False, width="content")
+            badge("running")
+            if current.seconds is not None:
+                st.text(f"for {seconds(current.seconds)}", width="content")
+        st.text(current.doing)
+        left, right = st.columns(2)
+        with left:
+            st.text("Activity")
+            with st.container(height=230, autoscroll=True, border=False):
+                block("\n".join(f"{event.at.astimezone():%H:%M:%S}  {event.text}"
+                                for event in view.activity) or "Nothing yet.")  # fmt: skip
+        with right:
+            job = view.jobs[-1] if view.jobs else None
+            st.text("Job log" if job is None else f"Job log: {job.label}")
+            with st.container(height=230, autoscroll=True, border=False):
+                block("No job runs now." if job is None else live_log(settings, view, job))
+
+
+def live_log(settings: Settings, view: queries.RunView, running: live.RunningJob) -> str:
+    logs = read_job_logs(
+        _backend(settings).worker, settings.runs_dir.resolve(), view.row.run.id,
+        running.job, running.attempt, running.experiment,
+    )  # fmt: skip
+    return clean(logs)[-LIVE_LOG_CHARS:] or "The job has written nothing yet."
 
 
 def steps_tab(attempt: queries.AttemptView) -> None:
@@ -229,48 +302,72 @@ def steps_tab(attempt: queries.AttemptView) -> None:
 NO_ROUNDS = "No round has run. `mlteam improve` starts them, on a run that succeeded."
 
 
-def rounds_tab(view: queries.RunView) -> None:
+def rounds_tab(engine: Engine, view: queries.RunView) -> None:
     if not view.rounds:
         st.info(NO_ROUNDS)
         return
     ended = [found.entry.summary for found in view.entries if found.entry.step == "end"]
     if ended:
         block(ended[0])
+    fixed = rounds.criteria(view.entries)
+    metric = fixed.get("primary_metric", "log_loss")
+    ruled = explain.campaign(view.rounds, metric)
+    if len(ruled) > 1:  # One gain has nothing to be compared with.
+        st.subheader("What each change gained", anchor=False)
+        draw_chart(charts.campaign, ruled, rounds.min_gain(fixed), metric)
+        st.caption(
+            "Each change against the champion of its time. Error bars are one standard error to "
+            "each side. The Scores tab has the numbers."
+        )
     st.caption(
-        "Newest round first. Select a step to see its output. The gates are part of the lead's "
+        "Newest round first. Select a step to see what it did. The gates are part of the lead's "
         "step, so their time is what your answer took."
     )
+    rule = explain.rule(view.entries)
     for one in view.rounds:
-        round_view(one, driven=view.row.driven)
+        round_view(engine, one, rule, metric, driven=view.row.driven)
 
 
-def round_view(one: rounds.RoundView, *, driven: bool) -> None:
+def round_view(
+    engine: Engine,
+    one: rounds.RoundView,
+    rule: StatisticalRule | None,
+    metric: str,
+    *,
+    driven: bool,
+) -> None:
     title = f"Round {one.number}"
     if one.proposal is not None:
         title += f": {rounds.proposal_name(one.proposal)}"
-        title += "" if one.outcome is None else f", {words(one.outcome)}"
+    ruling = one.node("decide").entries
+    explained = explain.decision(ruling[-1], rule, metric) if ruling else None
     with st.container(border=True):
-        st.subheader(title, anchor=False)
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.subheader(title, anchor=False, width="content")
+            if one.outcome is not None:
+                badge(words(one.outcome))
         if one.proposal is not None:
             st.text(one.proposal.hypothesis)
+        if explained is not None:
+            st.text(explained.headline)
         for column, node in zip(st.columns(len(one.nodes)), one.nodes, strict=True):
-            with column:
+            with column, st.container(gap="xsmall"):
                 st.button(
                     node.name,
                     key=f"node-{one.number}-{node.name}",
-                    icon=STATUS_ICONS.get(node.status, NOT_STARTED_ICON),
                     type="primary" if opened(one.number) == node.name else "secondary",
                     width="stretch",
                     on_click=open_node,
                     args=(one.number, node.name),
                 )
                 time = "" if node.seconds is None else seconds(node.seconds)
-                cost = "" if node.cost is None else dollars(node.cost)
-                facts = [node.status, " | ".join(filter(None, (time, cost))), node.note]
+                cost = "" if node.cost is None else f"${node.cost:.4f}"
+                badge(node.status)
+                facts = [" | ".join(filter(None, (time, cost))), node.note]
                 st.text("\n".join(filter(None, facts)))
         name = opened(one.number)
         if name is not None:
-            node_output(one, one.node(name), driven=driven)
+            node_output(engine, one, one.node(name), explained, driven=driven)
 
 
 def opened(number: int) -> str | None:
@@ -286,7 +383,14 @@ def open_node(number: int, name: str) -> None:
     st.session_state["nodes"] = nodes
 
 
-def node_output(one: rounds.RoundView, node: rounds.NodeView, *, driven: bool) -> None:
+def node_output(
+    engine: Engine,
+    one: rounds.RoundView,
+    node: rounds.NodeView,
+    explained: explain.Explained | None,
+    *,
+    driven: bool,
+) -> None:
     st.divider()
     again = f", run {node.times} times" if node.times > 1 else ""
     st.text(f"Round {one.number}, {node.name}: {node.status}{again}")
@@ -301,8 +405,12 @@ def node_output(one: rounds.RoundView, node: rounds.NodeView, *, driven: bool) -
         case "gates":
             gates_output(one, node)
         case "build":
-            for tried in node.tries:
-                try_output(tried)
+            for before, tried in zip([None, *node.tries], node.tries, strict=False):
+                try_output(engine, tried, before)
+        case "decide" if explained is not None:
+            decision_output(explained)
+        case "critique" if node.entries:
+            review_output(node.entries[-1])
     if node.entries:
         st.write("In the notebook:")
     for entry in node.entries:
@@ -313,6 +421,8 @@ def node_output(one: rounds.RoundView, node: rounds.NodeView, *, driven: bool) -
         if entry.details:
             with st.expander("Details", key=f"details-{one.number}-{node.name}-{entry.id}"):
                 block(json.dumps(entry.details, indent=2, ensure_ascii=False))
+    if node.calls:
+        st.write("What the agent saw and said:")
     for call in node.calls:
         call_view(call, driven=driven, place=f"round-{one.number}")
     left = (node.errors, node.entries, node.calls, node.tries, node.proposals)
@@ -382,16 +492,85 @@ def answer(request: Decision) -> str:
     return request.verdict or "none yet"
 
 
-def try_output(tried: rounds.Tried) -> None:
+def try_output(engine: Engine, tried: rounds.Tried, before: rounds.Tried | None) -> None:
+    """One try at the code. After a failure, what the next try changed is the fix."""
     build = tried.build
     ended = "did not work" if build.problem else "worked" if build.package else "no result yet"
-    st.text(f"Try {tried.number} on the sample: {ended}")
-    block(build.summary)
-    if build.problem:
-        st.write("Problem:")
-        block(build.problem)
-    with st.expander("Changes to the champion's code", key=f"diff-{build.attempt_id}"):
-        st.code(build.diff or "None.", language="diff")
+    with st.container(border=True):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.text(f"Try {tried.number} on the sample", width="content")
+            badge(ended)
+        block(build.summary)
+        if before is not None:
+            st.write("The fix:" if before.build.problem else "What changed since the last try:")
+            diff_block(_code_change(engine, before.build.attempt_id, build.attempt_id))
+        if build.problem:
+            st.write("Problem:")
+            block(build.problem)
+        label = "The whole change to the champion's code"
+        with st.expander(label, expanded=before is None, key=f"diff-{build.attempt_id}"):
+            diff_block(build.diff)
+
+
+def diff_block(diff: str) -> None:
+    if diff:
+        st.code(diff, language="diff")
+    else:
+        st.write("Nothing: the code is the same.")
+
+
+@st.cache_data(max_entries=200, show_spinner=False)
+def _code_change(_engine: Engine, before: UUID, after: UUID) -> str:
+    """Kept between refreshes: the files of a try never change."""
+    return queries.code_change(_engine, before, after)
+
+
+def decision_output(explained: explain.Explained) -> None:
+    st.text(explained.headline)
+    if explained.checks:
+        st.dataframe(
+            [
+                {
+                    "Check": check.name,
+                    "Result": "✓ passed" if check.passed else "✗ failed",
+                    "Measured": check.measured,
+                    "Needed": check.needed,
+                }
+                for check in explained.checks
+            ],
+            hide_index=True,
+        )
+        st.caption(
+            "Every check must pass. t is the gain divided by its standard error, so it says how "
+            "clear the gain is of the noise."
+        )
+
+
+def review_output(entry: NotebookEntry) -> None:
+    found = explain.review(entry)
+    if found is None:
+        return
+    st.caption(
+        "The critic saw the proposal, the code change, how it was scored, the thresholds and the "
+        "scores. It was not told the ruling, and cannot change it."
+    )
+    for title, question, answer, reason in explain.answers(found):
+        with st.container(gap="xsmall"):
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.text(title, width="content")
+                badge(answer)
+            st.text(reason)
+            st.caption(f"The question: {question}")
+    if not found.concerns:
+        st.write("It raised no other concern." if found.leakage else "It raised no concern.")
+    for concern in found.concerns:
+        with st.container(border=True):
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.text(f"Concern: {words(concern.kind)}", width="content")
+                badge(concern.severity, "concern")
+            block(concern.what)
+            st.write("It quoted:")
+            block(concern.quote)
 
 
 def scores_tab(engine: Engine, view: queries.RunView) -> None:
@@ -651,6 +830,12 @@ def folds_tab(view: queries.RunView) -> None:
     )
 
 
+def badge(text: str, look: str | None = None) -> None:
+    """A state with its icon and colour. Only for words of our own: a badge is Markdown."""
+    icon, colour = LOOKS.get(look or text, OTHER_LOOK)
+    st.badge(text, icon=icon, color=colour)
+
+
 def words(name: str) -> str:
     return name.replace("_", " ")
 
@@ -707,13 +892,22 @@ def call_view(call: LlmCall, *, driven: bool, place: str = "agents") -> None:
         if call.problem or call.error:
             st.write("Problem:")
             block(call.error or call.problem or "")
-        st.write("Reply:")
-        if call.reply is None:
-            st.write("None yet." if status.startswith("waiting") else "None.")
-        else:
-            block(pretty(call.reply))
-        with st.expander("What it was given", key=f"prompt-{place}-{call.id}"):
+        reply, prompt, reasoning, schema = st.tabs(
+            ["Reply", "Prompt", "Reasoning", "Reply schema"], key=f"call-{place}-{call.id}"
+        )
+        with reply:
+            if call.reply is None:
+                st.write("None yet." if status.startswith("waiting") else "None.")
+            else:
+                block(pretty(call.reply))
+        with prompt:
             block(call.prompt)
+        with reasoning:
+            if call.reasoning is None:
+                st.write("The provider returned none. Agents are not asked for it.")
+            else:
+                block(call.reasoning)
+        with schema:
             st.write("The reply had to fit this schema:")
             block(json.dumps(call.reply_schema, indent=2))
 

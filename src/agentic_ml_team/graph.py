@@ -431,7 +431,7 @@ def _llm(team: Team) -> Llm:
         team.engine,
         team.llm,
         lambda: _check_active(team),
-        lambda call: records.save_call(team.engine, call),
+        lambda call: records.save_call(team.engine, call, team.llm.secrets),
     )
 
 

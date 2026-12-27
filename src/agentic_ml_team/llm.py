@@ -39,6 +39,12 @@ class LlmAccess:
     openai_key: SecretStr | None = None
     prices: Mapping[str, Price] = field(default_factory=dict)
 
+    @property
+    def secrets(self) -> tuple[str, ...]:
+        """The keys, to keep them out of the records."""
+        keys = (self.anthropic_key, self.openai_key)
+        return tuple(key.get_secret_value() for key in keys if key is not None)
+
     def check(self, model: str, *, key: bool = True) -> None:
         """Refuse a model that has no price or, with ``key``, no key."""
         name, _ = find_price(model, self.prices)
@@ -51,6 +57,32 @@ class LlmAccess:
         if name.provider == Provider.OPENAI:
             return OpenAi(name.model, self.openai_key, schema), price
         return Claude(name.model, self.anthropic_key, schema), price
+
+
+def reasoning(content: object) -> str | None:
+    """What a reply has of the model's reasoning, for the records. The providers name it
+    differently, and most replies have none.
+    """
+    parts: list[str] = []
+    for block in content if isinstance(content, list) else ():
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "redacted_thinking":
+            parts.append("[The provider withheld a part.]")
+            continue
+        summary = block.get("summary")  # OpenAI: a list of texts.
+        for found in (
+            block.get("thinking"),
+            block.get("reasoning"),
+            *(
+                p.get("text")
+                for p in (summary if isinstance(summary, list) else ())
+                if isinstance(p, dict)
+            ),
+        ):
+            if isinstance(found, str) and found.strip():
+                parts.append(found)
+    return "\n\n".join(parts) or None
 
 
 class Llm:
@@ -101,6 +133,7 @@ class Llm:
                 reply = chat.send(request)
                 # Without text, a reply may still say something, such as why it is a refusal.
                 call.reply = str(reply.text) or json.dumps(reply.content)
+                call.reasoning = reasoning(reply.content)
                 if usage := reply.usage_metadata:
                     call.input_tokens = usage["input_tokens"]
                     call.output_tokens = usage["output_tokens"]

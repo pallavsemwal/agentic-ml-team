@@ -244,18 +244,32 @@ uv run mlteam ui                # http://127.0.0.1:8501; --port picks another
 ```
 
 It lists every run, newest first. Select one to see its steps and their timing, the training
-settings and why they were chosen, how far cross-validation is and its noise, each agent call (what it was given, what it replied, the model
-and the cost), and every problem: failed attempts, refused replies, errors and job logs. It
-refreshes every 3 seconds. Four tabs show [the proposal loop](#improving-the-champion):
+settings and why they were chosen, how far cross-validation is and its noise, each agent call, and
+every problem: failed attempts, refused replies, errors and job logs. It refreshes every 3 seconds.
 
-- **Rounds**: each round's steps in order, with status, time and cost. Select a step to see its
-  output. The lead's pick has the shadow rule's beside it, and a build has its repairs.
+While a command runs the run, a panel at the top shows the current step, for how long it has run, what
+it waits for, the latest events, and the job's log as it grows.
+
+Each agent call has its prompt, its reply, any reasoning that the provider returned, the model, the
+tokens and the cost. These are copies: keys and other secrets are taken out, and a text of more than
+100,000 characters loses its middle. mlteam does not ask a model for its reasoning, so there is often
+none.
+
+Four tabs show [the proposal loop](#improving-the-champion):
+
+- **Rounds**: what each change gained, and each round's steps in order, with status, time and cost.
+  Select a step to see what it did:
+  - `build` has each try at the code: its error, the fix that followed, and the whole change.
+  - `decide` says why the change was accepted or not, with each check of the acceptance rule.
+  - `critique` has the critic's answers to the five leakage questions, and its concerns.
+  - `lead` has the shadow rule's pick beside the lead's.
 - **Scores**: a candidate and its champion on each fold and seed, their means with error bars, and the
   gain against `MLTEAM_MIN_GAIN`, with the decision.
 - **Error groups**: where a champion fails, each group's error rate against that of all rows.
 - **Champions**: the run's champions over time, with their scores.
 
-Runs from before migration `0009` have no steps or agent calls recorded.
+Runs from before migration `0009` have no steps or agent calls recorded. After an update, run
+`uv run alembic upgrade head`: the page needs migration `0017`.
 
 The page is for development. It listens on localhost only and reads Postgres through a connection
 that cannot write; approving, cancelling and testing stay in the CLI. It shows errors in full, so

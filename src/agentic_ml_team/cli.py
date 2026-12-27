@@ -744,6 +744,9 @@ def ui(
         "server.showEmailPrompt": "false",
         "browser.gatherUsageStats": "false",  # Streamlit would report usage to its makers
         "client.toolbarMode": "minimal",
+        # Streamlit's own is red, which on this page means that something failed.
+        "theme.light.primaryColor": "#4b5bd6",
+        "theme.dark.primaryColor": "#5a6ae0",
     }
     flags = [f"--{name}={value}" for name, value in options.items()]
     typer.echo(f"Debug page: http://127.0.0.1:{port} (Ctrl+C stops it)")

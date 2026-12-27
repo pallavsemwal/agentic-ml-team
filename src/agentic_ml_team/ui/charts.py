@@ -13,9 +13,9 @@ from typing import Any
 import altair as alt
 
 from agentic_ml_team.diagnostics import SliceFinding
-from agentic_ml_team.ui.rounds import Pair
-
-METRIC_NAMES = {"log_loss": "Log loss", "brier": "Brier score", "accuracy": "Error rate"}
+from agentic_ml_team.store import Outcome
+from agentic_ml_team.ui.explain import Ruled
+from agentic_ml_team.ui.rounds import METRIC_NAMES, Pair
 
 Spec = dict[str, Any]  # A chart as Vega-Lite's JSON.
 Layers = alt.LayerChart | alt.FacetChart  # What ``alt.layer`` may return.
@@ -30,11 +30,12 @@ class Theme:
     champion: str
     candidate: str
     surface: str
-    muted: str  # Text, reference lines and the line between two dots.
+    muted: str  # Text, reference lines, the line between two dots, and rejected changes.
+    accepted: str
 
 
-LIGHT = Theme("#257de0", "#f47230", "#ffffff", "#666666")
-DARK = Theme("#338ced", "#e76624", "#171614", "#9c9c9c")
+LIGHT = Theme("#257de0", "#f47230", "#ffffff", "#666666", "#158237")
+DARK = Theme("#338ced", "#e76624", "#171614", "#9c9c9c", "#3dd56d")
 
 
 @dataclass(frozen=True)
@@ -152,6 +153,43 @@ def gains(
     ]
     layers.append(points.encode(x=x, y=y, tooltip=tooltip))
     return _spec(alt.layer(*layers).properties(height=_height(len(order))))
+
+
+def campaign(ruled: Sequence[Ruled], min_gain: float | None, metric: str, theme: Theme) -> Spec:
+    """What each round's change gained. The outcome is in the shape and in words, not only in the
+    colour.
+    """
+    name = METRIC_NAMES.get(metric, metric)
+    rows: list[dict[str, Any]] = [
+        Bar(one.mean, one.se).row(f"{one.label}: {one.outcome}", str(one.outcome)) for one in ruled
+    ]
+    y = _rows([row["label"] for row in rows])
+    x = alt.X(
+        "value:Q",
+        title=f"Gain in {name.lower()} (above 0: better than the champion then)",
+        axis=alt.Axis(tickCount=8),
+    )
+    outcomes = [str(Outcome.ACCEPTED), str(Outcome.REJECTED)]
+    colours = alt.Scale(domain=outcomes, range=[theme.accepted, theme.muted])
+    shapes = alt.Scale(domain=outcomes, range=["circle", "diamond"])
+    colour = alt.Color("who:N", scale=colours, legend=None)
+    zero = _chart([{"at": 0}]).mark_rule(color=theme.muted).encode(x="at:Q")
+    layers: list[Any] = [zero]
+    if min_gain is not None:
+        layers.append(_reference(min_gain, f"min_gain {min_gain:g}", theme))
+    whiskers = _chart(rows).mark_rule(strokeWidth=2)
+    layers.append(whiskers.encode(x="low:Q", x2="high:Q", y=y, color=colour))
+    points = _chart(rows).mark_point(
+        size=2 * _DOT, opacity=1, filled=True, stroke=theme.surface, strokeWidth=2
+    )
+    tooltip = [
+        alt.Tooltip("label:N", title="Change"),
+        _value("value", "Gain"),
+        _value("se", "Standard error"),
+    ]
+    shape = alt.Shape("who:N", scale=shapes, legend=None)
+    layers.append(points.encode(x=x, y=y, color=colour, shape=shape, tooltip=tooltip))
+    return _spec(alt.layer(*layers).properties(height=_height(len(rows))))
 
 
 def error_groups(findings: Sequence[SliceFinding], overall: float, theme: Theme) -> Spec:
