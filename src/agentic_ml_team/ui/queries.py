@@ -1,28 +1,33 @@
 """What the debug page shows, read from Postgres."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import Engine, ScalarSelect, func, select, text, true
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from agentic_ml_team import approvals, notebook
-from agentic_ml_team.cross_validation import Report, report
+from agentic_ml_team.cross_validation import Report, loss_table, report
+from agentic_ml_team.noise import Noise, measure
+from agentic_ml_team.records import now
 from agentic_ml_team.store import (
     ACTIVE,
     LOOP_STEPS,
     STEPS,
     Attempt,
     AttemptState,
+    Build,
+    Champion,
     Decision,
     Experiment,
     JobSplit,
     LlmCall,
     LogicalJob,
     Outcome,
+    ProposalRecord,
     Result,
     RowLoss,
     Run,
@@ -30,6 +35,7 @@ from agentic_ml_team.store import (
     Step,
     Training,
 )
+from agentic_ml_team.ui import rounds
 
 # The runs whose lock (``graph.drive``) some command holds. Reading pg_locks takes no lock, so
 # the page never makes a command wait.
@@ -96,6 +102,15 @@ class FitRow:
     train_s: float | None
     log_loss: float | None  # The fold's mean. None until it is scored.
     accuracy: float | None
+    brier: float | None
+    result_id: int | None  # None if it has no result that counts.
+
+    @property
+    def losses(self) -> Mapping[str, float]:
+        """Lower is better, so for accuracy it is the share of wrong predictions."""
+        wrong = None if self.accuracy is None else 1 - self.accuracy
+        found = {"log_loss": self.log_loss, "brier": self.brier, "accuracy": wrong}
+        return {metric: loss for metric, loss in found.items() if loss is not None}
 
 
 @dataclass(frozen=True)
@@ -108,6 +123,8 @@ class RunView:
     folds: Report | None  # None if cross-validation has not started.
     entries: list[notebook.Found]  # Newest first.
     waiting: Sequence[Decision]  # What the user is asked, oldest first.
+    loop: rounds.Records
+    rounds: list[rounds.RoundView]  # Newest first.
 
 
 def list_runs(engine: Engine) -> list[RunRow]:
@@ -163,7 +180,75 @@ def load_run(engine: Engine, run_id: UUID) -> RunView | None:
         problems.sort(key=lambda problem: problem.at)
         entries = notebook.search(session, run_id=run_id, limit=None)
         folds, waiting = report(session, run_id), approvals.waiting_requests(engine, run_id)
-        return RunView(row, outcome, views, problems, fits, folds, entries, waiting)
+        loop = _loop(session, run_id, steps, calls, entries, waiting)
+        timeline = rounds.rounds(loop, driven=row.driven, now=now())
+        return RunView(row, outcome, views, problems, fits, folds, entries, waiting, loop, timeline)
+
+
+def _loop(
+    session: Session,
+    run_id: UUID,
+    steps: Sequence[Step],
+    calls: Sequence[LlmCall],
+    entries: Sequence[notebook.Found],
+    waiting: Sequence[Decision],
+) -> rounds.Records:
+    experiments = session.scalars(select(Experiment).where(Experiment.run_id == run_id))
+    builds = session.execute(
+        select(LogicalJob.experiment_id, Attempt.number, Build)
+        .join(Attempt, Attempt.id == Build.attempt_id)
+        .join(LogicalJob, LogicalJob.id == Attempt.logical_job_id)
+        .join(Experiment, Experiment.id == LogicalJob.experiment_id)
+        .where(Experiment.run_id == run_id)
+        .order_by(Build.created_at)
+        .options(defer(Build.files))
+    )
+    compute = session.execute(
+        select(LogicalJob.experiment_id, LogicalJob.split, func.sum(Attempt.cost_usd))
+        .join(Attempt, Attempt.logical_job_id == LogicalJob.id)
+        .join(Experiment, Experiment.id == LogicalJob.experiment_id)
+        .where(Experiment.run_id == run_id, LogicalJob.split.in_((JobSplit.BUILD, JobSplit.CV)))
+        .group_by(LogicalJob.experiment_id, LogicalJob.split)
+    )
+    return rounds.Records(
+        steps=[step for step in steps if step.name in LOOP_STEPS],
+        calls=calls,
+        entries=entries,
+        proposals=session.scalars(
+            select(ProposalRecord)
+            .where(ProposalRecord.run_id == run_id)
+            .order_by(ProposalRecord.number)
+        ).all(),
+        experiments={experiment.id: experiment for experiment in experiments},
+        builds=[rounds.Tried(*build) for build in builds],
+        champions=session.scalars(
+            select(Champion).where(Champion.run_id == run_id).order_by(Champion.number)
+        ).all(),
+        requests=session.scalars(
+            select(Decision).where(Decision.run_id == run_id).order_by(Decision.id)
+        ).all(),
+        waiting={request.id for request in waiting},
+        compute={
+            (experiment_id, "build" if split == JobSplit.BUILD else "score"): usd
+            for experiment_id, split, usd in compute
+        },
+    )
+
+
+def fold_scores(fits: Sequence[FitRow]) -> list[rounds.FoldScore]:
+    """The results that count. A retry may have replaced others."""
+    return [
+        rounds.FoldScore(fit.experiment, fit.job.fold, fit.job.seed, fit.losses)
+        for fit in fits
+        if fit.result_id is not None
+    ]
+
+
+def measured(engine: Engine, experiment_id: UUID, metric: str, seeds: Sequence[int]) -> Noise:
+    """An experiment's mean loss and its noise over these seeds, each with every fold done."""
+    with Session(engine) as session:
+        _, losses = loss_table(session, experiment_id, metric, seeds)
+    return measure(losses)
 
 
 def _fits(session: Session, run_id: UUID) -> list[FitRow]:
@@ -186,6 +271,9 @@ def _fits(session: Session, run_id: UUID) -> list[FitRow]:
             Training.train_s,
             mean("log_loss"),
             mean("accuracy"),
+            mean("brier"),
+            Result.id,
+            Result.authoritative,
         )
         .join(Attempt, Attempt.logical_job_id == LogicalJob.id)
         .join(Experiment, Experiment.id == LogicalJob.experiment_id)
@@ -195,8 +283,17 @@ def _fits(session: Session, run_id: UUID) -> list[FitRow]:
         .order_by(Attempt.created_at)
     )
     return [
-        FitRow(number, job, attempt, train_s, loss, None if error is None else 1 - error)
-        for number, job, attempt, train_s, loss, error in found
+        FitRow(
+            number,
+            job,
+            attempt,
+            train_s,
+            loss,
+            None if error is None else 1 - error,
+            brier,
+            result_id if counts else None,
+        )
+        for number, job, attempt, train_s, loss, error, brier, result_id, counts in found
     ]
 
 

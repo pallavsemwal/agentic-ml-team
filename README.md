@@ -247,7 +247,16 @@ uv run mlteam ui                # http://127.0.0.1:8501; --port picks another
 It lists every run, newest first. Select one to see its steps and their timing, the training
 settings and why they were chosen, how far cross-validation is and its noise, each agent call (what it was given, what it replied, the model
 and the cost), and every problem: failed attempts, refused replies, errors and job logs. It
-refreshes every 3 seconds. Runs from before migration `0009` have no steps or agent calls recorded.
+refreshes every 3 seconds. Four tabs show [the proposal loop](#improving-the-champion):
+
+- **Rounds**: each round's steps in order, with status, time and cost. Select a step to see its
+  output. The lead's pick has the shadow rule's beside it, and a build has its repairs.
+- **Scores**: a candidate and its champion on each fold and seed, their means with error bars, and the
+  gain against `MLTEAM_MIN_GAIN`, with the decision.
+- **Error groups**: where a champion fails, each group's error rate against that of all rows.
+- **Champions**: the run's champions over time, with their scores.
+
+Runs from before migration `0009` have no steps or agent calls recorded.
 
 The page is for development. It listens on localhost only and reads Postgres through a connection
 that cannot write; approving, cancelling and testing stay in the CLI. It shows errors in full, so
