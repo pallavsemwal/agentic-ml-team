@@ -246,6 +246,7 @@ def mlteam(*args: str) -> Result:
 
 @pytest.fixture
 def bench(
+    request: pytest.FixtureRequest,
     db: Engine,
     claude: FakeClaude,
     freeze: Callable[[Path, str], None],
@@ -262,9 +263,10 @@ def bench(
     backend = cli._Backend(stub, packages.build, packages.resolve, packages.prepare)
     monkeypatch.setattr(cli, "_backend", lambda settings: backend)
     monkeypatch.setattr(worker, "docker_problem", lambda: None)
+    folds, mixed = getattr(request, "param", (FOLDS, 0.5))
     nodes = ("DETECT", "BASELINE", "DIAGNOSE", "PROPOSE", "LEAD", "ENGINEER", "CRITIQUE")
     settings = {f"{node}_MODEL": "claude-sonnet-5-5" for node in nodes} | {
-        "BASELINE": "autogluon", "N_FOLDS": str(FOLDS), "N_SEEDS": str(SEEDS),
+        "BASELINE": "autogluon", "N_FOLDS": str(folds), "N_SEEDS": str(SEEDS),
         "CV_SEEDS": str(SEEDS), "GROUP_COLUMN": "", "MLFLOW_URL": "", "BASELINE_PRESETS": "",
         "BASELINE_TIME_LIMIT_S": "60", "MIN_GAIN": "0.01", "GUARD_METRICS": "accuracy",
         "GUARD_HARD_LIMITS": "accuracy=0.05", "MAX_PROPOSALS": "1", "NO_PROGRESS_LIMIT": "1",
@@ -273,10 +275,11 @@ def bench(
     for name, value in settings.items():
         monkeypatch.setenv(f"MLTEAM_{name}", value)
 
-    # The target follows x + z, so a model of x alone fails where z differs from it.
+    # The target follows x + z, so a model of x alone fails where z differs from it. Above 0.5,
+    # ``mixed`` makes z count for more than x there, so that knowing it also gets more rows right.
     rng = np.random.default_rng(0)
     x, z = rng.integers(0, 2, ROWS), rng.integers(0, 2, ROWS)
-    y = (rng.random(ROWS) < np.array([0.1, 0.5, 0.9])[x + z]).astype(int)
+    y = (rng.random(ROWS) < np.array([[0.1, mixed], [1 - mixed, 0.9]])[x, z]).astype(int)
     data = tmp_path / "titanic.parquet"
     pq.write_table(pa.table({"x": x, "z": z, "survived": y}), data)
     freeze(data, "survived")
@@ -771,3 +774,99 @@ def test_counters_come_from_postgres(bench: Bench) -> None:
     assert (after.evaluated, after.rounds_without_progress) == (1, 1)
     # An idea of free text has no fingerprint, so nothing can be told to repeat it.
     assert after.judged == frozenset()
+
+
+# The gate of phase 2 (#105): from the baseline to the sealed test set, by way of a repair, a
+# rejection, a pause, a stop and a second champion's round.
+
+
+@pytest.mark.parametrize("bench", [(5, 0.65)], indirect=True, ids=["5 folds"])
+def test_gate_campaign_from_the_baseline_to_the_sealed_test_set(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folds = 5
+    monkeypatch.setenv("MLTEAM_MAX_PROPOSALS", "3")
+    monkeypatch.setenv("MLTEAM_NO_PROGRESS_LIMIT", "5")
+    ideas = [proposed(other(f"{turn}a"), other(f"{turn}b")) for turn in range(1, 5)]
+    for reply in ideas:
+        reply.input_tokens = 1000
+    bench.claude.script("propose", *ideas)
+    bench.claude.script("lead", *(picks(name) for name in ("P1", "P3", "P5", "P7")))
+    broken = code('raise ValueError("no such column")')
+    bench.claude.script("engineer", broken, WORSE, BETTER, BETTER, WORSE)
+
+    # Round 1: code that needs a repair, and then does not help. Round 2: the sandbox vanishes, so
+    # the campaign pauses.
+    bench.stub.fault = lambda job: GONE if job.output.name.startswith("build-x3") else None
+    paused = bench.improve()
+    assert paused.exit_code == 1, paused.output
+    assert "Paused:" in paused.output and "a fault of the infrastructure" in paused.output
+    assert bench.outcomes() == ["rejected", "infrastructure_failed"]
+    tries = [note["details"].get("try") for note in bench.notes("build") if note["details"]]
+    assert tries.count(1) == 1 and tries.count(2) == 1
+    assert "after 1 repair" in " ".join(note["summary"] for note in bench.notes("build"))
+    assert bench.champions() == 1
+
+    # Round 3: a better idea. The command is stopped in the middle of the second seed.
+    status = StubWorker.status
+
+    def stopped(self: StubWorker, job_id: str) -> JobStatus:
+        if self.trained[-1].startswith("cv-x4-f2-s1"):
+            raise KeyboardInterrupt
+        return status(self, job_id)
+
+    bench.stub.fault = lambda job: None
+    with monkeypatch.context() as patch:
+        patch.setattr(StubWorker, "status", stopped)
+        assert bench.improve().exit_code == 130
+    assert bench.champions() == 1
+    asked = bench.claude.nodes()
+
+    # It goes on with that fold, and round 4 builds on the new champion.
+    ended = bench.improve()
+    assert ended.exit_code == 0, ended.output
+    assert "The campaign has ended: evaluated all 3 proposals" in ended.output
+    assert bench.claude.nodes()[len(asked) :] == [
+        "critique", "diagnose", "propose", "lead", "engineer", "critique",
+    ]  # fmt: skip
+    assert bench.outcomes() == ["rejected", "infrastructure_failed", "accepted", "rejected"]
+    rows = bench.query("SELECT * FROM experiments ORDER BY number")
+    baseline, champion = rows[0]["id"], rows[3]["id"]
+    assert [row["parent_id"] for row in rows[1:]] == [baseline, baseline, baseline, champion]
+    assert bench.champions() == 2
+    assert [note["experiment_id"] for note in bench.notes("diagnose")] == [baseline, champion]
+
+    # No fit that counts was done twice: one seed for what did not gain, both for what did.
+    counted = bench.query(
+        "SELECT e.number, j.seed, count(*) AS fits FROM results r "
+        "JOIN logical_jobs j ON j.id = r.logical_job_id "
+        "JOIN experiments e ON e.id = j.experiment_id "
+        "WHERE j.split = 'cv' AND r.authoritative GROUP BY 1, 2 ORDER BY 1, 2"
+    )
+    assert [(row["number"], row["seed"], row["fits"]) for row in counted] == [
+        (1, 0, folds), (1, 1, folds), (2, 0, folds), (4, 0, folds), (4, 1, folds), (5, 0, folds),
+    ]  # fmt: skip
+    again = [name for name in bench.stub.trained if name.startswith("cv-x4-f2-s1")]
+    assert len([name for name in bench.stub.trained if name.startswith("cv-x4")]) == (
+        2 * folds + len(again) - 1
+    )
+    steps = [row["name"] for row in bench.query("SELECT name FROM steps ORDER BY started_at")]
+    assert steps.count("decide") == 3 and steps.count("build") == 4
+    # Every call was charged, once.
+    [cost] = bench.query(
+        "SELECT r.cost_usd, sum(c.cost_usd) AS calls FROM runs r "
+        "JOIN llm_calls c ON c.run_id = r.id GROUP BY r.id"
+    )
+    assert cost["cost_usd"] == cost["calls"] > 0
+
+    # The champion is trained on every development row, and scored once the user says so.
+    assert "needs your approval to open the sealed test set" in bench.final_test().output
+    assert bench.query("SELECT 1 FROM scores WHERE split = 'test'") == []
+    assert mlteam("approve", bench.key).exit_code == 0
+    scored = bench.final_test()
+    assert scored.exit_code == 0, scored.output
+    [score] = bench.query("SELECT value FROM scores WHERE split = 'test'")
+    assert score["value"] == bench.right_on_the_test_set()
+    [refit] = [name for name in bench.stub.trained if name.startswith("final")]
+    assert bench.stub.fits[refit] == (ROWS - ROWS // 5, 0)
+    assert "already scored" in bench.final_test().output
