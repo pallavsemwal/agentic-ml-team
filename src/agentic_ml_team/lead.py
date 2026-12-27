@@ -73,7 +73,7 @@ class Candidate:
 
     proposal: Proposal
     draft: ProposalDraft
-    # Its competing explanation has not been ruled out.
+    # Its competing explanation still stands: see ProposalDraft.explanation_open.
     explanation_open: bool = True
 
 
@@ -173,8 +173,8 @@ def run_node(
     """Choose what happens next, and put the choice in the lab notebook.
 
     ``campaign`` reads the counters afresh: before the lead is asked, and again after, as its own
-    call costs money. ``ruled_out`` has the proposals whose competing explanation is settled. Every
-    proposal has one, and nothing on record settles it, so without this each counts as open.
+    call costs money. ``ruled_out`` has the proposals whose competing explanation is settled. Only
+    a possible leak counts as open, and nothing on record settles one, so without this each does.
 
     Raises PickRefused, having recorded nothing, if the pick may no longer run after the reply. A
     step that is resumed gets the choice it recorded, if it may still pick from the same list.
@@ -193,9 +193,11 @@ def run_node(
 
     reply = llm.ask(run_id, "lead", model, prompt(facts, history), LeadReply, check_reply(reviewed))
     failures = {failure.evidence.id for failure in diagnosis.failures} if diagnosis else set()
-    shadow = shadow_pick(
-        [Candidate(p, drafts[p.id], p.id not in ruled_out) for p in reviewed.allowed], failures
-    )
+    candidates = [
+        Candidate(p, drafts[p.id], drafts[p.id].explanation_open and p.id not in ruled_out)
+        for p in reviewed.allowed
+    ]
+    shadow = shadow_pick(candidates, failures)
     assert shadow is not None  # Something is allowed.
     choice = _choice(reply, shadow, proposed, campaign(), limits)
     with Session(engine) as session, session.begin():

@@ -48,6 +48,7 @@ def draft(hypothesis: str, change: dict[str, Any], *findings: str) -> ProposalDr
         "hypothesis": hypothesis,
         "change": change,
         "competing_explanation": f"{hypothesis}: or it is luck",
+        "explanation_kind": "luck",
         "disproof": "No gain",
         "finding_ids": list(findings),
     }
@@ -242,12 +243,22 @@ def run_id(db: Engine) -> UUID:
 
 
 @pytest.fixture
-def proposed(db: Engine, run_id: UUID) -> list[Proposal]:
+def kinds() -> tuple[str, str, str]:
+    """The kind of explanation that competes with each of P1 to P3. A test may give others."""
+    return "luck", "luck", "luck"
+
+
+@pytest.fixture
+def proposed(db: Engine, run_id: UUID, kinds: tuple[str, str, str]) -> list[Proposal]:
     """P1 aims at the diagnosed failure, P2 is cheaper, and P3 needs an approval."""
     prices = iter([Decimal("0.5"), Decimal("0.1"), Decimal("0.2")])
+    drafts = [
+        ProposalDraft.model_validate(one.model_dump() | {"explanation_kind": kind})
+        for one, kind in zip((AGE, STACK, DROP), kinds, strict=True)
+    ]
     with Session(db) as session, session.begin():
         return proposals.record(
-            session, run_id, [AGE, STACK, DROP], round=1, turn=1, rules=RULES,
+            session, run_id, drafts, round=1, turn=1, rules=RULES,
             price=lambda _: next(prices),
         )  # fmt: skip
 
@@ -437,6 +448,27 @@ def test_a_resumed_step_gets_the_choice_it_recorded(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize(
+    ("kinds", "pick", "reason"),
+    [
+        (("luck", "leak", "luck"), "P1", "no competing explanation is open"),
+        (("other", "leak", "luck"), "P1", "no competing explanation is open"),
+        (("leak", "luck", "luck"), "P2", "no competing explanation is open"),
+        (("leak", "leak", "luck"), "P2", "it is the cheapest"),
+    ],
+)
+def test_only_a_possible_leak_counts_as_open(
+    ask: Ask, claude: FakeClaude, pick: str, reason: str
+) -> None:
+    # P2 is the cheaper one, so P1 is picked only if P2's explanation alone is open.
+    claude.script("lead", Reply(reply("P1")))
+    shadow = ask(diagnosis=None).shadow
+    assert shadow is not None
+    assert (shadow.proposal_id, shadow.reason) == (pick, reason)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("kinds", [("leak", "leak", "leak")])
 def test_an_explanation_ruled_out_moves_a_proposal_up(ask: Ask, claude: FakeClaude) -> None:
     claude.script("lead", Reply(reply("P1")), Reply(reply("P1")))
     unaimed = {"diagnosis": None}
