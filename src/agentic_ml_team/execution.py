@@ -792,6 +792,19 @@ def read_logs(worker: Worker, runs_dir: Path, run_id: UUID, attempt: Attempt) ->
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
+def read_job_logs(
+    worker: Worker, runs_dir: Path, run_id: UUID, job: LogicalJob, attempt: Attempt,
+    experiment: Experiment,
+) -> str:  # fmt: skip
+    """The same for any of the run's jobs, such as a fold or a candidate's code on a sample."""
+    if job.split == JobSplit.HOLDOUT:
+        return read_logs(worker, runs_dir, run_id, attempt)
+    if attempt.state in ATTEMPT_ACTIVE and (output := worker.logs(_job_ref(attempt))) is not None:
+        return output
+    path = _log_named(runs_dir, run_id, _fit_name(job, attempt, experiment))
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
 def _log_file(runs_dir: Path, run_id: UUID, number: int) -> Path:
     return _log_named(runs_dir, run_id, f"attempt-{number}")
 

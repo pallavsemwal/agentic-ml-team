@@ -2,8 +2,9 @@
 
 Nothing here reads the database: ``queries`` does, and ``charts`` and ``page`` draw the result.
 
-A step's row does not name its round. ``split_rounds`` works that out from the order of the steps
-and the rounds that the proposals were recorded in. All else is found by what it is about, such as
+Older rows of steps do not name their round, nor those of calls their step. ``split_rounds`` works
+the first out from the order of the steps and the rounds that the proposals were recorded in, and
+``_during`` the second from the times. All else is found by what it is about, such as
 the experiment, and not by when it was written: the clocks of Postgres and the command may differ.
 """
 
@@ -33,6 +34,8 @@ from agentic_ml_team.store import (
     ProposalRecord,
     Step,
 )
+
+METRIC_NAMES = {"log_loss": "Log loss", "brier": "Brier score", "accuracy": "Error rate"}
 
 # The steps of a round, and the policy's gates, which are part of the lead's step.
 NODES = ("diagnose", "propose", "lead", "gates", "build", "score", "decide", "critique")
@@ -133,6 +136,8 @@ def split_rounds(
         last = groups[-1][-1] if groups else None
         if last is None:
             begins = True
+        elif step.round is not None and last.round is not None:
+            begins = step.round != last.round
         elif step.name == "diagnose":
             begins = last.name != "diagnose" or _finished(last)
         else:
@@ -147,7 +152,8 @@ def split_rounds(
     for group in groups:
         proposed = [step for step in group if step.name == "propose" and _finished(step)]
         known = [turn[0] for _, turn in zip(proposed, turns, strict=False)]
-        number = known[0] if known else number + 1
+        recorded = [step.round for step in group if step.round is not None]
+        number = next(iter(recorded or known), number + 1)
         rounds.setdefault(number, []).extend(group)
     return rounds
 
@@ -284,6 +290,8 @@ def _seconds(steps: Sequence[Step], now: datetime | None) -> float | None:
 
 def _during(call: LlmCall, step: Step, steps: Sequence[Step]) -> bool:
     """Whether the step made the call. One clock wrote both: that of the command."""
+    if call.step_id is not None:
+        return call.step_id == step.id
     if call.started_at < step.started_at:
         return False
     if step.ended_at is not None:

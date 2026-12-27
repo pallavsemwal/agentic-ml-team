@@ -187,7 +187,7 @@ class Team:
             self.engine,
             self.llm,
             lambda: self.executor.check_caps(self.run_id),
-            lambda call: records.save_call(self.engine, call),
+            lambda call: records.save_call(self.engine, call, self.llm.secrets),
         )
 
     def price(self, config: proposals.Config) -> Decimal:
@@ -388,7 +388,7 @@ def _recorded(team: Team, name: str, step: Callable[[Team, State], State]) -> An
 
     def run(state: State) -> State:
         try:
-            with records.step(team.engine, team.run_id, name):
+            with records.step(team.engine, team.run_id, name, state["round"]):
                 return step(team, state)
         except CapError as error:
             return _stop(str(error))

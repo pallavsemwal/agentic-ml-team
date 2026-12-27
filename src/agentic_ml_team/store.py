@@ -600,6 +600,8 @@ class Step(Base):
     run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", name="fk_steps_run_id"))
     attempt: Mapped[int]
     name: Mapped[str] = mapped_column(Text)
+    # Of the proposal loop. Null for the supervisor's steps, and for rows from before 0017.
+    round: Mapped[int | None]
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)
@@ -610,6 +612,9 @@ class LlmCall(Base):
 
     A reply that could not be used has a ``problem``, and the agent is asked again. A call that
     got no usable answer from the provider at all has an ``error``.
+
+    The texts are copies for a person to read, with secrets taken out and long ones cut
+    (``records.save_call``). Nothing that decides reads them.
     """
 
     __tablename__ = "llm_calls"
@@ -618,6 +623,10 @@ class LlmCall(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True)
     run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", name="fk_llm_calls_run_id"))
     attempt: Mapped[int]
+    # The step that made it. Null for rows from before 0017.
+    step_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("steps.id", name="fk_llm_calls_step_id")
+    )
     agent: Mapped[str] = mapped_column(Text)
     model: Mapped[str] = mapped_column(Text)
     # Counts the tries at one question from 1.
@@ -626,6 +635,8 @@ class LlmCall(Base):
     # The JSON schema the reply had to fit, which the model is given too.
     reply_schema: Mapped[dict[str, Any]] = mapped_column(JSONB)
     reply: Mapped[str | None] = mapped_column(Text)
+    # What the provider returned of the model's reasoning, if anything. It is never asked for.
+    reasoning: Mapped[str | None] = mapped_column(Text)
     problem: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
     input_tokens: Mapped[int | None]

@@ -11,10 +11,12 @@ from sqlalchemy.orm import Session, defer
 
 from agentic_ml_team import approvals, notebook
 from agentic_ml_team.cross_validation import Report, loss_table, report
+from agentic_ml_team.engineer import diff
 from agentic_ml_team.noise import Noise, measure
 from agentic_ml_team.records import now
 from agentic_ml_team.store import (
     ACTIVE,
+    ATTEMPT_ACTIVE,
     LOOP_STEPS,
     STEPS,
     Attempt,
@@ -35,7 +37,7 @@ from agentic_ml_team.store import (
     Step,
     Training,
 )
-from agentic_ml_team.ui import rounds
+from agentic_ml_team.ui import live, rounds
 
 # The runs whose lock (``graph.drive``) some command holds. Reading pg_locks takes no lock, so
 # the page never makes a command wait.
@@ -45,6 +47,8 @@ _DRIVEN = text("""
     WHERE l.locktype = 'advisory' AND l.objsubid = 1 AND l.granted
     AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
 """)
+
+ACTIVITY = 40  # The most lines of recent activity.
 
 
 @dataclass(frozen=True)
@@ -125,6 +129,9 @@ class RunView:
     waiting: Sequence[Decision]  # What the user is asked, oldest first.
     loop: rounds.Records
     rounds: list[rounds.RoundView]  # Newest first.
+    current: live.Live | None  # None if no command is running it.
+    jobs: list[live.RunningJob]  # Those that have not ended, oldest first.
+    activity: list[live.Event]  # The latest, oldest first.
 
 
 def list_runs(engine: Engine) -> list[RunRow]:
@@ -182,7 +189,45 @@ def load_run(engine: Engine, run_id: UUID) -> RunView | None:
         folds, waiting = report(session, run_id), approvals.waiting_requests(engine, run_id)
         loop = _loop(session, run_id, steps, calls, entries, waiting)
         timeline = rounds.rounds(loop, driven=row.driven, now=now())
-        return RunView(row, outcome, views, problems, fits, folds, entries, waiting, loop, timeline)
+        jobs = _running(session, run_id)
+        current = None
+        if row.driven:
+            latest = timeline[0].number if timeline else None
+            current = live.live(steps, calls, jobs, latest_round=latest, now=now())
+        done = [(fit.job, fit.attempt, fit.experiment) for fit in fits]
+        return RunView(
+            row=row,
+            outcome=outcome,
+            attempts=views,
+            problems=problems,
+            fits=fits,
+            folds=folds,
+            entries=entries,
+            waiting=waiting,
+            loop=loop,
+            rounds=timeline,
+            current=current,
+            jobs=jobs,
+            activity=live.activity(steps, calls, done, limit=ACTIVITY),
+        )
+
+
+def _running(session: Session, run_id: UUID) -> list[live.RunningJob]:
+    found = session.execute(
+        select(LogicalJob, Attempt, Experiment)
+        .join(Attempt, Attempt.logical_job_id == LogicalJob.id)
+        .join(Experiment, Experiment.id == LogicalJob.experiment_id)
+        .where(Experiment.run_id == run_id, Attempt.state.in_(ATTEMPT_ACTIVE))
+        .order_by(Attempt.created_at)
+    )
+    return [live.RunningJob(*job) for job in found]
+
+
+def code_change(engine: Engine, before: UUID, after: UUID) -> str:
+    """What changed in a candidate's code from one try to a later one, as a unified diff."""
+    with Session(engine) as session:
+        old, new = (session.get_one(Build, attempt).files for attempt in (before, after))
+    return diff(old, new)
 
 
 def _loop(
