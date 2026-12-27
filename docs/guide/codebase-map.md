@@ -51,15 +51,17 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `metrics.py` | accuracy, f1_macro, roc_auc, mae, rmse |
 | `approvals.py` | Approval and budget requests, your answers, and what each covers |
 
-**The proposal loop** (built, but not in the graph yet)
+**The proposal loop**
 
 | Module | What it does |
 | --- | --- |
+| `loop.py` | `mlteam improve`: the loop's steps, their order, pausing and resuming |
 | `proposals.py` | What an agent may propose; finds exact repeats, refuses and counts them |
 | `diagnostics.py` | Scripts that find where the champion fails. Reports aggregates only; `mlteam diagnose` shows them |
 | `diagnostician.py` | The agent that reads their report and names likely causes |
 | `proposer.py` | The agent that turns the diagnosis into two to four proposals, knowing what was tried before |
 | `policy.py` | Which proposals may run, and when the campaign ends |
+| `engineer.py` | The agent that writes a candidate's code. Tries it on a sample and repairs it |
 | `lead.py` | The agent that picks the next proposal from the policy's allowed list, or stops. A fixed shadow rule picks too, and the notebook shows where they differ |
 | `acceptance.py` | Whether a proposal becomes the champion. The deciding policy is swappable |
 | `critic.py` | The agent that looks for leakage and other reasons not to trust a scored proposal. It flags concerns in the notebook and never decides |
@@ -92,7 +94,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | --- | --- |
 | What an agent is asked | `agents.py` |
 | What an agent must answer | `spec.py`, then the step in `graph.py` |
-| The order of steps | `STEPS` and `_build` in `graph.py` |
+| The order of steps | `STEPS` and `_build` in `graph.py`; for the loop, `LOOP_STEPS` and `_build` in `loop.py` |
 | A setting | `config.py`, `.env.example` and the main README |
 | A table | `store.py`, plus a new file in `migrations/versions/` |
 | A metric | `METRICS` in `metrics.py` |

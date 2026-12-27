@@ -9,10 +9,9 @@ values are left out, as no size floor was applied to them (planning doc 9.2).
 possible (``proposals.apply``). Repeats are not checked here. ``proposals.record`` refuses and
 counts them; the history is there so that the agent makes few.
 
-``run_node`` is not a step of the graph yet: it joins with the loop (plan ticket T2.10), which
-gives it the round and turn, and what evaluating a configuration costs. A proposal that was let
-through but not picked still counts as made, so proposing it again is a repeat: the loop must keep
-offering it to the lead for as long as its champion stands.
+``loop`` calls ``run_node`` with the round and turn, and what evaluating a configuration costs. A
+proposal that was let through but not picked still counts as made, so proposing it again is a
+repeat: the loop keeps offering it to the lead for as long as its champion stands.
 """
 
 import json

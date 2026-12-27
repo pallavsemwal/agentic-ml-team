@@ -17,7 +17,7 @@ from there, in a new process too.
 a no. ``apply_top_up`` adds an approved amount to the run's own cap, once; it counts towards the
 monthly cap, which it never raises.
 
-The loop (plan ticket T2.10) does this each round: ``apply_top_up``; ``policy.review`` with
+Each time the lead is to pick, ``loop`` does this: ``apply_top_up``; ``policy.review`` with
 ``standing``; ``request_approvals``; then ``policy.after_review`` with a fresh ``standing``.
 
 Requests and answers are in the lab notebook, on the champion they are about and without a status:
@@ -289,6 +289,18 @@ def standing(session: Session, run_id: UUID) -> Standing:
     return Standing(frozenset(approved), bool(waiting))
 
 
+def declined(session: Session, run_id: UUID) -> frozenset[str]:
+    """The proposals that the user said no to, as they stand now."""
+    found = set()
+    for record in session.scalars(select(ProposalRecord).where(ProposalRecord.run_id == run_id)):
+        for gate in map(Gate, record.gated_actions):
+            name = f"P{record.number}"
+            latest = _latest(session, run_id, gate, name, _proposal_hash(session, record, gate))
+            if latest is not None and latest.verdict not in (None, Verdict.APPROVED):
+                found.add(name)
+    return frozenset(found)
+
+
 def apply_top_up(session: Session, run_id: UUID) -> Decimal:
     """Add an approved top-up to the run's budget, unless that was done. Returns what was added.
 
@@ -340,11 +352,17 @@ def withdraw_budget_request(session: Session, run_id: UUID, reason: str) -> None
         _withdraw(session, decision, reason)
 
 
-def withdraw_waiting(engine: Engine, run_id: UUID, reason: str) -> None:
-    """Close every request of a run that has ended without an answer."""
+def withdraw_waiting(
+    engine: Engine, run_id: UUID, reason: str, *, keep_test_set: bool = False
+) -> None:
+    """Close every request of a run that has ended without an answer. The test set is opened after
+    a campaign, so a request for that is kept with ``keep_test_set``.
+    """
     with Session(engine) as session, session.begin():
         lock_run(session, run_id)
         waiting = select(Decision).where(Decision.run_id == run_id, *_waiting())
+        if keep_test_set:
+            waiting = waiting.where(Decision.gate != Gate.OPEN_TEST_SET)
         for decision in session.scalars(waiting).all():
             _withdraw(session, decision, reason)
 

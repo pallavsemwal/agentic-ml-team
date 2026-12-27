@@ -13,6 +13,7 @@ from agentic_ml_team import approvals, notebook
 from agentic_ml_team.cross_validation import Report, report
 from agentic_ml_team.store import (
     ACTIVE,
+    LOOP_STEPS,
     STEPS,
     Attempt,
     AttemptState,
@@ -81,6 +82,7 @@ class AttemptView:
     record: Attempt
     training: Training | None
     steps: list[StepRow]
+    loop: list[StepRow]  # Each step of the proposal loop, as often as it ran, oldest first.
     calls: list[LlmCall]
 
 
@@ -88,6 +90,7 @@ class AttemptView:
 class FitRow:
     """One attempt at one fold and seed of cross-validation."""
 
+    experiment: int
     job: LogicalJob
     attempt: Attempt
     train_s: float | None
@@ -133,10 +136,10 @@ def load_run(engine: Engine, run_id: UUID) -> RunView | None:
             .where(Experiment.run_id == run_id, LogicalJob.split == JobSplit.HOLDOUT)
             .order_by(Attempt.number.desc())
         ).all()
-        outcome = session.scalars(
+        outcome = session.scalars(  # The run's own, not a proposal's.
             select(Experiment.status)
             .where(Experiment.run_id == run_id)
-            .order_by(Experiment.number.desc())
+            .order_by(Experiment.number)
             .limit(1)
         ).one()
         views = [
@@ -144,6 +147,10 @@ def load_run(engine: Engine, run_id: UUID) -> RunView | None:
                 attempt,
                 training,
                 step_rows(
+                    [s for s in steps if s.attempt == attempt.number],
+                    driven=row.driven and attempt.number == row.run.attempt,
+                ),
+                loop_rows(
                     [s for s in steps if s.attempt == attempt.number],
                     driven=row.driven and attempt.number == row.run.attempt,
                 ),
@@ -172,7 +179,14 @@ def _fits(session: Session, run_id: UUID) -> list[FitRow]:
         )
 
     found = session.execute(
-        select(LogicalJob, Attempt, Training.train_s, mean("log_loss"), mean("accuracy"))
+        select(
+            Experiment.number,
+            LogicalJob,
+            Attempt,
+            Training.train_s,
+            mean("log_loss"),
+            mean("accuracy"),
+        )
         .join(Attempt, Attempt.logical_job_id == LogicalJob.id)
         .join(Experiment, Experiment.id == LogicalJob.experiment_id)
         .outerjoin(Training, Training.attempt_id == Attempt.id)
@@ -181,8 +195,8 @@ def _fits(session: Session, run_id: UUID) -> list[FitRow]:
         .order_by(Attempt.created_at)
     )
     return [
-        FitRow(job, attempt, train_s, loss, None if error is None else 1 - error)
-        for job, attempt, train_s, loss, error in found
+        FitRow(number, job, attempt, train_s, loss, None if error is None else 1 - error)
+        for number, job, attempt, train_s, loss, error in found
     ]
 
 
@@ -201,7 +215,10 @@ def fit_problems(fits: Sequence[FitRow], attempt: int) -> list[Problem]:
 
 
 def step_rows(steps: Sequence[Step], *, driven: bool) -> list[StepRow]:
-    """Each step of one attempt, in the graph's order, as it stands after its latest try."""
+    """Each step of one attempt, in the graph's order, as it stands after its latest try. Those of
+    the proposal loop are left to ``loop_rows``.
+    """
+    steps = [step for step in steps if step.name in STEPS]
     last_started = max((STEPS.index(s.name) for s in steps), default=-1)
     rows = []
     for index, name in enumerate(STEPS):
@@ -211,12 +228,24 @@ def step_rows(steps: Sequence[Step], *, driven: bool) -> list[StepRow]:
             rows.append(StepRow(name, "skipped" if skipped else "waiting" if driven else "not run"))
             continue
         latest = tries[-1]
-        if latest.ended_at is None:
-            status = "running" if driven else "interrupted"
-        else:
-            status = "done" if latest.error is None else "failed"
+        status = _status(latest, driven=driven)
         rows.append(StepRow(name, status, latest.started_at, latest.ended_at, len(tries)))
     return rows
+
+
+def loop_rows(steps: Sequence[Step], *, driven: bool) -> list[StepRow]:
+    """The proposal loop's steps in the order they ran, since each round repeats them."""
+    return [
+        StepRow(step.name, _status(step, driven=driven), step.started_at, step.ended_at, 1)
+        for step in steps
+        if step.name in LOOP_STEPS
+    ]
+
+
+def _status(step: Step, *, driven: bool) -> str:
+    if step.ended_at is None:
+        return "running" if driven else "interrupted"
+    return "done" if step.error is None else "failed"
 
 
 def call_status(call: LlmCall, *, driven: bool) -> str:

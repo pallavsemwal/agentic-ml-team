@@ -8,13 +8,9 @@ replied. If nothing is allowed, no model is asked and the policy says what happe
 5.1b. It never runs anything, so there is no outcome to compare: the lab notebook has both picks of
 each round and whether they differ. The lead is not told of the rule's pick.
 
-``run_node`` is not a step of the graph yet: it joins with the loop (plan ticket T2.10), which
-connects it to:
-
-- the round's proposals: what ``proposals.record`` returned, whichever agent wrote them;
-- the ML engineer (T2.4), which builds ``Choice.proposal``. Call ``policy.check_pick`` again just
-  before that, if anything happened in between;
-- budget and approval requests (T2.9). The lead cannot file one yet.
+``loop`` calls ``run_node`` with the round's proposals and those of earlier rounds that still stand.
+It checks the pick once more before the ML engineer builds it. The lead cannot file a request for
+more budget yet.
 """
 
 import json

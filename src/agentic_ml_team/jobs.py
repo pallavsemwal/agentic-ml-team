@@ -1,15 +1,17 @@
 """Job records: experiments, logical jobs, attempts, results and spend reservations (ADR 0009).
 
 A run tests experiments. An experiment's logical jobs are keyed by (experiment, fold, seed), and
-each try at one is an attempt row under it, so a retry never changes the job's key. Today a run
-tests one experiment, its run key's hypothesis. It has one logical job on the frozen holdout split,
-which the run's own attempts and status follow, and, if its model gives probabilities, one for each
-fold and seed of cross-validation (``cross_validation``).
+each try at one is an attempt row under it, so a retry never changes the job's key. The first
+experiment is the run key's hypothesis. It has one logical job on the frozen holdout split, which
+the run's own attempts and status follow, and, if its model gives probabilities, one for each fold
+and seed of cross-validation (``cross_validation``). The others are proposals (``loop``): they have
+folds and a build, but no holdout job, so ``current`` never returns one.
 
 Callers hold the run's row lock (``store.lock_run``), so changes to a run's jobs happen one at a
 time. Postgres still refuses a second authoritative result for a logical job on its own.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -188,13 +190,35 @@ def plan_folds(session: Session, experiment: Experiment, n_folds: int, n_seeds: 
     return n_seeds
 
 
-def fold_job(session: Session, run: Run, fold: int, seed: int) -> Current:
+def add_folds(session: Session, experiment: Experiment, n_folds: int, seeds: Sequence[int]) -> None:
+    """Record the logical jobs of a candidate's folds for these seeds, unless they are there. Its
+    later seeds are added only once the first ones gained, so none is left waiting for nothing.
+    """
+    of_experiment = select(LogicalJob.seed).where(
+        LogicalJob.experiment_id == experiment.id, LogicalJob.split == JobSplit.CV
+    )
+    known = set(session.scalars(of_experiment))
+    session.add_all(
+        LogicalJob(
+            id=uuid4(), experiment_id=experiment.id, split=JobSplit.CV.value, fold=fold, seed=seed
+        )
+        for seed in seeds
+        if seed not in known
+        for fold in range(n_folds)
+    )
+    session.flush()
+
+
+def fold_job(
+    session: Session, run: Run, fold: int, seed: int, experiment: Experiment | None = None
+) -> Current:
     """The logical job of one cross-validation fold and seed, with the attempt to work on.
 
     That is its latest attempt if it is still active, because its command was killed, and
-    otherwise a new one.
+    otherwise a new one. Without an ``experiment``, it is the run's own, the baseline.
     """
-    experiment = current(session, run.id).experiment
+    if experiment is None:
+        experiment = current(session, run.id).experiment
     job = session.scalars(
         select(LogicalJob).where(
             LogicalJob.experiment_id == experiment.id,
@@ -248,6 +272,21 @@ def _working_attempt(
     return Current(experiment, job, attempt)
 
 
+def active_jobs(session: Session, run_id: UUID) -> list[Attempt]:
+    """The attempts at any experiment's folds or builds that have not ended."""
+    found = session.scalars(
+        select(Attempt)
+        .join(LogicalJob, LogicalJob.id == Attempt.logical_job_id)
+        .join(Experiment, Experiment.id == LogicalJob.experiment_id)
+        .where(
+            Experiment.run_id == run_id,
+            LogicalJob.split.in_((JobSplit.CV, JobSplit.BUILD)),
+            Attempt.state.in_(ATTEMPT_ACTIVE),
+        )
+    )
+    return list(found)
+
+
 def active_folds(session: Session, experiment: Experiment) -> list[Attempt]:
     """The attempts at the experiment's folds that have not ended."""
     found = session.scalars(
@@ -264,16 +303,16 @@ def active_folds(session: Session, experiment: Experiment) -> list[Attempt]:
 
 def is_current(session: Session, run_id: UUID, attempt: Attempt, config_hash: str) -> bool:
     """Whether a fold's attempt may still change its logical job: it is the job's latest, the run
-    was not retried since it began, and the experiment still has the settings it trained with.
+    was not retried since it began, and its experiment still has the settings it trained with.
     """
     latest = session.scalar(
         select(func.max(Attempt.number)).where(Attempt.logical_job_id == attempt.logical_job_id)
     )
-    records = current(session, run_id)
+    job = session.get_one(LogicalJob, attempt.logical_job_id)
     return (
         attempt.number == latest
-        and attempt.created_at >= records.attempt.created_at
-        and records.experiment.config_hash == config_hash
+        and attempt.created_at >= current(session, run_id).attempt.created_at
+        and session.get_one(Experiment, job.experiment_id).config_hash == config_hash
     )
 
 

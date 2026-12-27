@@ -16,8 +16,8 @@ failed and the error, but no values from the data (``safe_error``). What cannot 
 IMPLEMENTATION_FAILED: the idea is untested, not rejected (8.3).
 
 **Records.** Each try is an attempt with a ``Build`` row, and an entry in the lab notebook. The node
-works from these, so a command that was killed goes on where it was. ``run_node`` is not a step of
-the graph yet: it joins with the loop (plan ticket T2.10), which must hold the run's lock.
+works from these, so a command that was killed goes on where it was. ``loop`` calls ``run_node``
+while it holds the run's lock.
 """
 
 import ast
@@ -560,6 +560,14 @@ def _builds(session: Session, experiment_id: UUID) -> list[Build]:
 def _tries(engine: Engine, experiment_id: UUID) -> list[Build]:
     with Session(engine) as session:
         return _builds(session, experiment_id)
+
+
+def built(session: Session, experiment_id: UUID) -> Candidate:
+    """The candidate of a build that worked, whatever became of the experiment since."""
+    experiment = session.get_one(Experiment, experiment_id)
+    last = _builds(session, experiment_id)[-1]
+    assert last.package is not None, "the build did not work"
+    return Candidate(experiment_id, experiment.status, last.package, last.files, last.diff)
 
 
 def _diff_of(work: _Work) -> str:

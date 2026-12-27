@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -36,7 +36,15 @@ from agentic_ml_team.splits import (
     write_manifest,
     write_rows,
 )
-from agentic_ml_team.store import EvaluationRules, Outcome, Run, RunStatus, Score, lock_run
+from agentic_ml_team.store import (
+    Champion,
+    EvaluationRules,
+    Outcome,
+    Run,
+    RunStatus,
+    Score,
+    lock_run,
+)
 
 
 class ScoringError(MlteamError):
@@ -278,6 +286,15 @@ def score_test_set(
     with Session(engine, expire_on_commit=False) as session:
         rules = require_rules(session, run.data_hash)
         _refuse_if_opened(session, run.data_hash)
+        champion = session.scalar(
+            select(func.max(Champion.number)).where(Champion.run_id == run.id)
+        )
+    if champion is not None and champion > 1:
+        raise ScoringError(
+            f"champion {champion} has replaced this run's baseline, and there is no model package "
+            "of it trained on all the rows yet. The test set is opened only once, so it is not "
+            "used on the baseline instead"
+        )
     test_set = sealed_test_set(evaluation_dir, rules)
     require_approval(engine, run.id, Gate.OPEN_TEST_SET, package)
 

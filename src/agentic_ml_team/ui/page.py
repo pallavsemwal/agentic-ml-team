@@ -174,6 +174,20 @@ def steps_tab(attempt: queries.AttemptView) -> None:
         ],
         hide_index=True,
     )
+    if attempt.loop:
+        st.subheader("Improving the champion")
+        st.dataframe(
+            [
+                {
+                    "Step": step.name,
+                    "Status": step.status,
+                    "Started": "" if step.started is None else clock(step.started),
+                    "Took": took(step),
+                }
+                for step in attempt.loop
+            ],
+            hide_index=True,
+        )
     st.subheader("Training settings")
     if attempt.training is None:
         st.write("None recorded: no training has started in this attempt.")
@@ -213,6 +227,7 @@ def folds_tab(view: queries.RunView) -> None:
     st.dataframe(
         [
             {
+                "Experiment": fit.experiment,
                 "Seed": fit.job.seed,
                 "Fold": fit.job.fold + 1,
                 "Try": fit.attempt.number,

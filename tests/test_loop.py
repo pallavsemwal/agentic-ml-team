@@ -1,0 +1,662 @@
+"""The proposal loop, ``mlteam improve``, from the diagnosis to the ruling and back.
+
+The worker and the models are stand-ins: a job runs in this process, and replies are scripted. What
+decides (the policy, the approvals, the acceptance rule) and Postgres are real.
+"""
+
+import json
+import re
+import traceback
+from collections.abc import Callable
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from sqlalchemy import Engine, select, text
+from sqlalchemy.orm import Session
+from streamlit.testing.v1 import AppTest
+from typer.testing import CliRunner, Result
+
+from agentic_ml_team import baseline, cli, loop, policy, worker
+from agentic_ml_team.cli import app
+from agentic_ml_team.local import LocalPackages
+from agentic_ml_team.packages import BUILD_LIMITS
+from agentic_ml_team.spend import Caps
+from agentic_ml_team.store import LOOP_STEPS, Run
+from agentic_ml_team.ui import page
+from agentic_ml_team.worker import Job, JobState, JobStatus, Limits
+from fake_claude import FakeClaude, Reply
+
+FOLDS, SEEDS = 2, 2
+ROWS = 600
+
+# The whole "training code": which columns the stand-in model may use.
+TRAIN = """\
+def columns(seed, rows):
+    return ["x"]
+"""
+GONE = JobStatus(JobState.FAILED, "it vanished", lost=True)
+
+
+class StubPackages(LocalPackages):
+    """Keeps packages in a folder, and installs nothing."""
+
+    def _install(self, requirements: bytes, limits: Limits = BUILD_LIMITS) -> None:
+        pass
+
+    def folder(self, package: str) -> Path:
+        return self._packages / package.removeprefix("local:")
+
+    def resolve(self, reference: str) -> str:
+        assert self.folder(reference).is_dir()
+        return reference
+
+
+class StubWorker:
+    """Runs each job at once, in this process. ``fault`` can make one fail instead."""
+
+    sandboxed = True
+
+    def __init__(self, packages: StubPackages) -> None:
+        self._packages = packages
+        self._ended: dict[str, tuple[JobStatus, str]] = {}
+        self.trained: list[str] = []
+        self.removed: list[str] = []
+        self.fault: Callable[[Job], JobStatus | None] = lambda job: None
+
+    def submit(self, job: Job) -> str:
+        if job.name in self._ended:
+            return job.name
+        status, log = self.fault(job), ""
+        if status is None:
+            job.output.mkdir(parents=True, exist_ok=True)
+            try:
+                if job.command[0] == "predict":
+                    self._predict(job)
+                else:
+                    self._train(job)
+                status = JobStatus(JobState.SUCCEEDED, runtime_s=1)
+            except Exception:
+                log = traceback.format_exc()
+                status = JobStatus(JobState.FAILED, "exited with code 1", 1)
+        self._ended[job.name] = status, log
+        return job.name
+
+    def status(self, job_id: str) -> JobStatus:
+        return self._ended[job_id][0] if job_id in self._ended else GONE
+
+    def logs(self, job_id: str) -> str | None:
+        return self._ended[job_id][1] if job_id in self._ended else None
+
+    def cancel(self, job_id: str) -> None:
+        pass
+
+    def remove(self, job_id: str) -> None:
+        self.removed.append(job_id)
+        self._ended.pop(job_id, None)
+
+    def _train(self, job: Job) -> None:
+        self.trained.append(job.output.name)
+        assert job.package is not None
+        settings = json.loads((job.package / "settings.json").read_text())
+        [data] = [job.data] if job.data.is_file() else job.data.iterdir()
+        table = pq.read_table(data).to_pandas()
+        seed = settings.get("seed", 0)
+        code: dict[str, Any] = {}
+        exec(compile((job.package / "train.py").read_text(), "train.py", "exec"), code)
+        use = [
+            name
+            for name in code["columns"](seed, len(table))
+            if name not in settings.get("drop_columns", [])
+        ]
+        rates = {}
+        for x in (0, 1):
+            for z in (0, 1):
+                same = np.ones(len(table), bool)
+                for name, value in (("x", x), ("z", z)):
+                    if name in use:
+                        same &= (table[name] == value).to_numpy()
+                ones = table[settings["target"]][same]
+                rates[f"{x}{z}"] = (ones.sum() + 1) / (len(ones) + 2) * (1 - seed / 10_000)
+        package = job.output / "package"
+        package.mkdir()
+        (package / "model.json").write_text(json.dumps(rates))
+        for name in ("predict.py", "requirements.txt"):
+            (package / name).write_text((job.package / name).read_text())
+
+    def _predict(self, job: Job) -> None:
+        source = job.package or self._packages.folder(job.image)
+        rates = json.loads((source / "model.json").read_text())
+        table = pq.read_table(job.data)
+        assert "survived" not in table.column_names
+        rows = zip(table["x"].to_pylist(), table["z"].to_pylist(), strict=True)
+        ones = np.array([rates[f"{x}{z}"] for x, z in rows])
+        out: dict[str, Any] = {"mlteam_row_id": table["mlteam_row_id"]}
+        if job.package is None:
+            out["prediction"] = (ones > 0.5).astype(int)
+        else:
+            out |= {"probability_0": 1 - ones, "probability_1": ones}
+        pq.write_table(pa.table(out), job.output / "predictions.parquet")
+
+
+# What the agents answer.
+
+
+def code(body: str) -> Reply:
+    """The engineer's reply: this as the body of ``columns``."""
+    content = f"def columns(seed, rows):\n    {body}\n"
+    return Reply({"summary": "s", "files": [{"name": "train.py", "content": content}]})
+
+
+BETTER = code('return ["x", "z"]')
+WORSE = code("return []")
+
+
+def other(description: str) -> dict[str, Any]:
+    return {"type": "other", "description": description}
+
+
+def drop(*columns: str) -> dict[str, Any]:
+    return {"type": "drop_columns", "columns": list(columns)}
+
+
+def proposed(*changes: dict[str, Any]) -> Reply:
+    return Reply(
+        {
+            "proposals": [
+                {
+                    "hypothesis": f"Idea {number}",
+                    "change": change,
+                    "competing_explanation": "The gain may be luck.",
+                    "explanation_kind": "luck",
+                    "disproof": "No gain in the weak slice.",
+                    "finding_ids": ["F1"],
+                }
+                for number, change in enumerate(changes, 1)
+            ]
+        }
+    )
+
+
+def picks(proposal: str | None) -> Reply:
+    action = "stop" if proposal is None else "run"
+    return Reply({"action": action, "proposal_id": proposal, "reason": "A reason of the lead"})
+
+
+class Bench:
+    """A run with a champion, and the stand-ins that improve it."""
+
+    def __init__(self, db: Engine, stub: StubWorker, claude: FakeClaude, data: Path) -> None:
+        self.db, self.stub, self.claude, self.data = db, stub, claude, data
+        result = mlteam("run", "--data", str(data), "--brief", "Predict survival")
+        assert result.exit_code == 0, result.output
+        [run] = self.query("SELECT * FROM runs")
+        self.run_id, self.key = str(run["id"]), run["run_key"]
+        claude.requests.clear()
+        stub.trained.clear()
+
+    def improve(self, *extra: str) -> Result:
+        return mlteam("improve", self.key, "--data", str(self.data), *extra)
+
+    def query(self, sql: str) -> list[dict[str, Any]]:
+        with self.db.connect() as connection:
+            return [dict(row) for row in connection.execute(text(sql)).mappings()]
+
+    def outcomes(self) -> list[str]:
+        """Those of the proposals' experiments, in the order they ran."""
+        found = self.query("SELECT status::text FROM experiments WHERE number > 1 ORDER BY number")
+        return [row["status"] for row in found]
+
+    def notes(self, step: str) -> list[dict[str, Any]]:
+        return self.query(f"SELECT * FROM notebook_entries WHERE step = '{step}' ORDER BY id")
+
+    def champions(self) -> int:
+        return len(self.query("SELECT 1 FROM champions"))
+
+    def prompts(self, node: str) -> list[str]:
+        """What a node was asked, each time."""
+        return [json.dumps(body["messages"]) for name, body in self.claude.requests if name == node]
+
+
+def mlteam(*args: str) -> Result:
+    return CliRunner().invoke(app, args)
+
+
+@pytest.fixture
+def bench(
+    db: Engine,
+    claude: FakeClaude,
+    freeze: Callable[[Path, str], None],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Bench:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name, content in (("train.py", TRAIN), ("predict.py", "X = 1\n"), ("requirements.txt", "")):
+        (scripts / name).write_text(content)
+    monkeypatch.setattr(baseline, "_FOLDER", scripts)
+    packages = StubPackages(tmp_path / "local")
+    stub = StubWorker(packages)
+    backend = cli._Backend(stub, packages.build, packages.resolve, packages.prepare)
+    monkeypatch.setattr(cli, "_backend", lambda settings: backend)
+    monkeypatch.setattr(worker, "docker_problem", lambda: None)
+    nodes = ("DETECT", "BASELINE", "DIAGNOSE", "PROPOSE", "LEAD", "ENGINEER", "CRITIQUE")
+    settings = {f"{node}_MODEL": "claude-sonnet-5-5" for node in nodes} | {
+        "BASELINE": "autogluon", "N_FOLDS": str(FOLDS), "N_SEEDS": str(SEEDS),
+        "CV_SEEDS": str(SEEDS), "GROUP_COLUMN": "", "MLFLOW_URL": "", "BASELINE_PRESETS": "",
+        "BASELINE_TIME_LIMIT_S": "60", "MIN_GAIN": "0.01", "GUARD_METRICS": "accuracy",
+        "GUARD_HARD_LIMITS": "accuracy=0.05", "MAX_PROPOSALS": "1", "NO_PROGRESS_LIMIT": "1",
+        "BUILD_REPAIRS": "1", "RUN_CAP_USD": "10", "MONTH_CAP_USD": "150",
+    }  # fmt: skip
+    for name, value in settings.items():
+        monkeypatch.setenv(f"MLTEAM_{name}", value)
+
+    # The target follows x + z, so a model of x alone fails where z differs from it.
+    rng = np.random.default_rng(0)
+    x, z = rng.integers(0, 2, ROWS), rng.integers(0, 2, ROWS)
+    y = (rng.random(ROWS) < np.array([0.1, 0.5, 0.9])[x + z]).astype(int)
+    data = tmp_path / "titanic.parquet"
+    pq.write_table(pa.table({"x": x, "z": z, "survived": y}), data)
+    freeze(data, "survived")
+    choice = {"preset": "medium_quality", "time_limit_s": 60, "drop_columns": [], "reason": "r"}
+    claude.script("baseline", Reply(choice))
+    return Bench(db, stub, claude, data)
+
+
+# A whole round.
+
+
+def test_better_proposal_becomes_the_champion(bench: Bench) -> None:
+    bench.claude.script("engineer", BETTER)
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    assert bench.claude.nodes() == ["diagnose", "propose", "lead", "engineer", "critique"]
+    assert "The campaign has ended: evaluated all 1 proposals" in result.output
+    assert "Champion 2 of this run is experiment 2" in result.output
+    # On a sample first, then every fold with the first seed, then with the other.
+    build, *fits = bench.stub.trained
+    assert build.startswith("build")
+    assert len(fits) == FOLDS * SEEDS
+    first, second = bench.query("SELECT * FROM experiments ORDER BY number")
+    assert (first["status"], second["status"]) == ("evaluated", "accepted")
+    assert second["parent_id"] == first["id"]
+    assert [
+        (row["number"], row["experiment_id"])
+        for row in bench.query("SELECT * FROM champions ORDER BY number")
+    ] == [(1, first["id"]), (2, second["id"])]
+
+    # Everything is in the notebook, with the numbers that the ruling came from.
+    [scored], [ruled] = bench.notes("score"), bench.notes("decide")
+    assert (scored["kind"], ruled["kind"], ruled["status"]) == ("result", "decision", "accepted")
+    assert ruled["details"]["seeds"] == [0, 1]
+    gain = ruled["details"]["gains"]["log_loss"]
+    assert gain["mean"] > 0.01 and gain["t"] > 2
+    assert gain["s_row"] > 0 and gain["s_seed"] >= 0
+    assert set(ruled["details"]["gains"]) == {"log_loss", "accuracy"}
+    for step in ("begin", "diagnose", "propose", "lead", "build", "critique", "end"):
+        assert bench.notes(step), step
+    [pick] = [note for note in bench.notes("lead") if note["kind"] == "decision"]
+    assert "shadow" in json.dumps(pick["details"])
+    ran = bench.query("SELECT name, error FROM steps ORDER BY started_at")
+    assert [row["name"] for row in ran][-7:] == list(LOOP_STEPS)
+    assert all(row["error"] is None for row in ran)
+
+    the_critic_sees_evidence_only(bench)
+    the_page_shows_the_loop(bench)
+    status = mlteam("status", bench.key)
+    assert status.exit_code == 0, status.output
+    assert "Experiment 2 (other): linear model helps" in status.output
+    assert "Champion 2 of this run is experiment 2" in status.output
+
+    # The test set would score the baseline's package, which is not the champion any more.
+    refused = mlteam("final-test", bench.key)
+    assert refused.exit_code == 1
+    assert "champion 2" in refused.output.lower()
+
+    # An ended campaign stays so, and costs nothing to ask about.
+    asked, notes = len(bench.claude.requests), bench.query("SELECT id FROM notebook_entries")
+    again = bench.improve()
+    assert again.exit_code == 0, again.output
+    assert "The campaign has ended: evaluated all 1 proposals" in again.output
+    assert len(bench.claude.requests) == asked
+    assert bench.query("SELECT id FROM notebook_entries") == notes
+
+
+def the_critic_sees_evidence_only(bench: Bench) -> None:
+    [prompt] = bench.prompts("critique")
+    _, evidence = prompt.split("itself a serious concern, of kind other.")
+    assert "return [" in evidence  # the change to the code
+    for hidden in ("Accepted as champion", "accepted", "It tests the weak slice", "shadow"):
+        assert hidden not in evidence
+
+
+def the_page_shows_the_loop(bench: Bench) -> None:
+    test = AppTest.from_file(str(Path(page.__file__)), default_timeout=30)
+    test.query_params["run"] = bench.run_id
+    test.run()
+    assert not test.exception
+    tables = [table.value for table in test.dataframe]
+    [steps] = [t for t in tables if "Took" in t.columns and "lead" in t["Step"].tolist()]
+    assert steps["Step"].tolist() == list(LOOP_STEPS)
+    assert set(steps["Status"]) == {"done"}
+    [fits] = [table for table in tables if "Fold" in table.columns]
+    assert fits["Experiment"].tolist() == [1] * 4 + [2] * 4
+
+
+def test_useless_change_is_dropped_and_the_other_idea_comes_next(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MLTEAM_MAX_PROPOSALS", "5")
+    monkeypatch.setenv("MLTEAM_NO_PROGRESS_LIMIT", "2")
+    bench.claude.script(
+        "propose", proposed(other("a"), other("b")), proposed(other("c"), other("d"))
+    )
+    bench.claude.script("lead", picks("P1"), picks("P2"))
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    assert bench.outcomes() == ["rejected", "rejected"]
+    assert bench.champions() == 1
+    # The other seeds are not worth their time: two fits each, after the sample.
+    assert len([name for name in bench.stub.trained if name.startswith("cv")]) == 2 * FOLDS
+    assert all("Dropped after the first seeds" in note["summary"] for note in bench.notes("decide"))
+    # The champion is the same, so its diagnosis still holds; the critic still looks each time.
+    nodes = bench.claude.nodes()
+    assert (nodes.count("diagnose"), nodes.count("propose"), nodes.count("critique")) == (1, 2, 2)
+    assert "P2" in bench.prompts("lead")[1]  # proposed in the round before
+    assert "2 rounds without progress" in result.output
+
+
+def test_gain_that_the_second_seed_does_not_confirm_is_rejected(bench: Bench) -> None:
+    bench.claude.script("engineer", code('return ["x", "z"] if seed == 0 else []'))
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    assert bench.outcomes() == ["rejected"]
+    assert bench.champions() == 1
+    [ruled] = bench.notes("decide")
+    assert ruled["details"]["seeds"] == [0, 1]
+    assert ruled["summary"].startswith("Rejected; champion 1 stands")
+
+
+def test_new_champion_is_diagnosed_and_built_upon(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MLTEAM_MAX_PROPOSALS", "2")
+    # The better model may have no weak slice left, so nothing is cited in round 2.
+    second = proposed(other("c"), other("d"))
+    for proposal in second.content["proposals"]:
+        proposal["finding_ids"] = []
+    bench.claude.script("propose", proposed(other("a"), other("b")), second)
+    bench.claude.script("lead", picks("P1"), picks("P3"))
+    bench.claude.script("engineer", BETTER, WORSE)
+    bench.claude.script("diagnose", Reply(), Reply({"summary": "Nothing.", "failures": []}))
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    assert bench.outcomes() == ["accepted", "rejected"]
+    _, second_row, third = bench.query("SELECT * FROM experiments ORDER BY number")
+    assert third["parent_id"] == second_row["id"]
+    assert 'return [\\"x\\", \\"z\\"]' in bench.prompts("engineer")[1].replace("\\\\", "\\")
+    assert bench.champions() == 2
+
+
+# What the policy, the lead and the user decide.
+
+
+def test_lead_may_stop(bench: Bench) -> None:
+    bench.claude.script("lead", picks(None))
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    assert "The campaign has ended: the lead chose to stop" in result.output
+    assert bench.stub.trained == []
+    assert bench.outcomes() == []
+
+
+def test_repeats_are_refused_until_they_end_the_round(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MLTEAM_MAX_PROPOSALS", "5")
+    monkeypatch.setenv("MLTEAM_NO_PROGRESS_LIMIT", "3")
+    same = [{"type": "training_settings", "preset": None, "time_limit_s": s} for s in (30, 40)]
+    bench.claude.script("propose", *[proposed(*same)] * 6)
+    bench.claude.script("lead", picks("P1"), picks("P2"))
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    assert bench.outcomes() == ["rejected", "rejected"]
+    [ended] = bench.notes("end_round")
+    assert "repeats in a row" in ended["summary"]
+    assert "asking for others" in result.output
+    # A round that repeats ended made no progress, and used no slot.
+    assert "The campaign has ended: 3 rounds without progress" in result.output
+
+
+def test_approval_pauses_the_campaign_until_the_user_answers(bench: Bench) -> None:
+    bench.claude.script("propose", proposed(drop("z"), drop("x")))
+    paused = bench.improve()
+    assert paused.exit_code == 1, paused.output
+    assert "Paused: every proposal is blocked" in paused.output
+    assert "Waiting for your approval to" in paused.output
+    assert bench.claude.nodes() == ["diagnose", "propose"]
+
+    waiting = bench.improve()  # Nothing changed, so nothing is asked again.
+    assert waiting.exit_code == 1, waiting.output
+    assert bench.claude.nodes() == ["diagnose", "propose"]
+
+    request = bench.query("SELECT id FROM decisions ORDER BY id")[0]["id"]
+    approved = mlteam("approve", bench.key, "--request", str(request))
+    assert approved.exit_code == 0, approved.output
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    # Dropping a column needs no new code, so no engineer is asked.
+    assert bench.claude.nodes() == ["diagnose", "propose", "lead", "critique"]
+    assert bench.outcomes() == ["rejected"]
+    # The request that no one answered goes with the campaign.
+    assert "Waiting for your approval" not in mlteam("status", bench.key).output
+
+
+def test_campaign_ends_if_the_user_rejects_all_there_is(bench: Bench) -> None:
+    bench.claude.script("propose", proposed(drop("z"), drop("x")))
+    assert bench.improve().exit_code == 1
+    for request in bench.query("SELECT id FROM decisions ORDER BY id"):
+        assert mlteam("reject", bench.key, "--request", str(request["id"])).exit_code == 0
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    assert "The campaign has ended: every proposal is blocked" in result.output
+    assert bench.outcomes() == []
+
+
+# Failures.
+
+
+def test_code_that_never_works_leaves_the_idea_untested(bench: Bench) -> None:
+    bench.claude.script("engineer", *[code('raise ValueError("no")')] * 2)
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    assert bench.outcomes() == ["implementation_failed"]
+    assert bench.champions() == 1
+    # No score was seen, so it is not one of the campaign's proposals; but it is no progress.
+    assert "1 rounds without progress" in result.output
+    assert "untested: its code did not work" in result.output
+
+
+def test_code_that_fails_on_a_fold_leaves_the_idea_untested(bench: Bench) -> None:
+    bench.claude.script("engineer", code('return ["x"] if rows < 210 else [][0]'))
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    assert bench.outcomes() == ["implementation_failed"]
+    [note] = bench.notes("score")
+    assert note["summary"].startswith("Its code worked on the sample, but training on a fold")
+    assert bench.claude.nodes()[-1] == "engineer"  # There is nothing for the critic.
+
+
+def test_unknown_scoring_failure_pauses_until_the_user_has_looked(bench: Bench) -> None:
+    def cannot_score(job: Job) -> JobStatus | None:
+        candidates = job.package is not None and "cv-x" in str(job.package)
+        broken = job.command[0] == "predict" and candidates
+        return JobStatus(JobState.FAILED, "exited with code 1") if broken else None
+
+    bench.stub.fault = cannot_score
+    result = bench.improve()
+    assert result.exit_code == 1, result.output
+    assert bench.outcomes() == ["undetermined"]
+    assert "repeat the command with --reviewed" in " ".join(result.output.split())
+    asked = len(bench.claude.requests)
+    assert bench.improve().exit_code == 1
+    assert len(bench.claude.requests) == asked
+
+    # It goes on from there. The same failure again pauses it again, as that one is new.
+    bench.claude.script("propose", proposed(other("c"), other("d")))
+    bench.claude.script("lead", picks("P3"))
+    again = bench.improve("--reviewed")
+    assert again.exit_code == 1, again.output
+    assert bench.outcomes() == ["undetermined"] * 2
+    assert len(bench.notes("review")) == 1
+
+
+def test_infrastructure_failure_of_a_build_waits_for_the_command(bench: Bench) -> None:
+    bench.stub.fault = lambda job: GONE if job.output.name.startswith("build") else None
+    result = bench.improve()
+    assert result.exit_code == 1, result.output
+    assert bench.outcomes() == ["infrastructure_failed"]
+    assert "a fault of the infrastructure" in result.output
+
+    bench.stub.fault = lambda job: None
+    bench.claude.script("propose", proposed(other("c"), other("d")))
+    bench.claude.script("lead", picks("P3"))
+    again = bench.improve()
+    assert again.exit_code == 0, again.output
+    assert bench.outcomes() == ["infrastructure_failed", "rejected"]
+    assert "evaluated all 1 proposals" in again.output  # The first used no slot.
+
+
+def test_lost_fold_is_done_again_and_finished_ones_are_kept(bench: Bench) -> None:
+    bench.claude.script("engineer", BETTER)
+    bench.stub.fault = lambda job: GONE if "cv-x2-f1" in job.output.name else None
+    result = bench.improve()
+    assert result.exit_code == 1, result.output
+    assert "Finished folds are kept" in result.output
+    done = list(bench.stub.trained)
+
+    bench.stub.fault = lambda job: None
+    again = bench.improve()
+    assert again.exit_code == 0, again.output
+    assert bench.outcomes() == ["accepted"]
+    assert len(bench.stub.trained) == len(done) + FOLDS * SEEDS - 1
+    assert bench.claude.nodes().count("engineer") == 1
+
+
+def test_a_node_without_a_valid_reply_is_asked_again_by_the_next_command(bench: Bench) -> None:
+    bench.claude.script("engineer", BETTER)
+    bench.claude.script("critique", *[Reply("not JSON")] * 3)  # The call and its 2 retries.
+    result = bench.improve()
+    assert result.exit_code == 1, result.output
+    assert bench.claude.nodes().count("critique") == 3
+    assert bench.champions() == 2  # The ruling came first, and stays.
+
+    again = bench.improve()
+    assert again.exit_code == 0, again.output
+    assert bench.claude.nodes().count("critique") == 4
+    assert bench.champions() == 2
+    assert len(bench.notes("decide")) == 1
+
+
+def test_spend_cap_ends_the_campaign_and_the_champion_stands(bench: Bench) -> None:
+    costly = proposed(other("a"), other("b"))
+    costly.input_tokens = 20_000_000
+    bench.claude.script("propose", costly)
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    assert "The campaign has ended:" in result.output
+    assert bench.stub.trained == []
+    assert bench.champions() == 1
+
+
+def test_cancel_stops_a_candidates_fold(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    status = StubWorker.status
+
+    def killed(self: StubWorker, job_id: str) -> JobStatus:
+        if not bench.stub.trained[-1].startswith("cv-x2"):
+            return status(self, job_id)
+        self._ended[job_id] = JobStatus(JobState.RUNNING), ""
+        raise RuntimeError("mlteam was killed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(StubWorker, "status", killed)
+        assert isinstance(bench.improve().exception, RuntimeError)
+    [left] = bench.query("SELECT * FROM attempts WHERE state = 'running'")
+    result = mlteam("cancel", bench.key)
+    assert result.exit_code == 0, result.output
+    assert left["submission_id"] in bench.stub.removed or left["backend_id"] in bench.stub.removed
+    [ended] = bench.query(f"SELECT state::text FROM attempts WHERE id = '{left['id']}'")
+    assert ended["state"] == "failed"
+
+    # The idea is as good as before: the next command goes on with its folds.
+    again = bench.improve()
+    assert again.exit_code == 0, again.output
+    assert bench.outcomes() == ["rejected"]
+
+
+# What is refused before a model is asked.
+
+
+def test_no_sandbox_is_refused_plainly(bench: Bench) -> None:
+    bench.stub.sandboxed = False
+    result = bench.improve()
+    assert result.exit_code == 1
+    assert "mlteam improve needs Docker, and Docker is off" in result.output
+    assert bench.claude.requests == []
+
+
+def test_docker_that_is_not_running_is_refused_plainly(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(worker, "docker_problem", lambda: "Docker: cannot connect")
+    result = bench.improve()
+    assert result.exit_code == 1
+    assert "mlteam improve needs Docker, and Docker is off" in result.output
+    assert "cannot connect" in result.output
+    assert bench.claude.requests == []
+
+
+def test_min_gain_is_needed_first(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MLTEAM_MIN_GAIN", "")
+    result = bench.improve()
+    assert result.exit_code == 1
+    assert "MLTEAM_MIN_GAIN" in result.output
+    assert bench.claude.requests == []
+
+
+def test_criteria_cannot_change_once_the_campaign_has_begun(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bench.claude.script("propose", proposed(drop("z"), drop("x")))
+    assert bench.improve().exit_code == 1  # Paused, for an approval.
+    asked = len(bench.claude.requests)
+    monkeypatch.setenv("MLTEAM_MIN_GAIN", "0")
+    result = bench.improve()
+    assert result.exit_code == 1
+    assert re.search(r"MLTEAM_MIN_GAIN\s+was\s+0.01\s+and\s+is\s+0", result.output)
+    assert len(bench.claude.requests) == asked
+
+
+def test_counters_come_from_postgres(bench: Bench) -> None:
+    def now() -> policy.Campaign:
+        with Session(bench.db) as session:
+            run_id = session.scalars(select(Run.id)).one()
+            return loop.counters(session, run_id, 1, caps, FOLDS, (0,))
+
+    caps = Caps(Decimal(10), Decimal(150))
+    before = now()
+    assert (before.evaluated, before.rounds_without_progress) == (0, 0)
+    assert bench.improve().exit_code == 0
+    after = now()
+    assert (after.evaluated, after.rounds_without_progress) == (1, 1)
+    # An idea of free text has no fingerprint, so nothing can be told to repeat it.
+    assert after.judged == frozenset()
