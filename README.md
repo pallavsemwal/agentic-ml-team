@@ -235,8 +235,7 @@ are kept. It pauses, with exit code 1, when:
 | Undetermined: scoring failed and the cause is not known | Look at the logs in `mlteam ui`, then repeat the command with `--reviewed` |
 
 `mlteam status` lists what was tried and which experiment is the champion; `mlteam notebook show` has
-the reasons. A champion that came from a proposal cannot be scored on the sealed test set yet, because
-its package for all training rows is not built.
+the reasons.
 
 ### Debug page
 
@@ -370,6 +369,11 @@ uv run mlteam final-test <run>  # refused, and asks for your approval
 uv run mlteam approve <run>     # or: uv run mlteam reject <run>
 uv run mlteam final-test <run>  # scores the test set, for the first and last time
 ```
+
+It scores the run's champion. If that came from `mlteam improve`, add `--data` with the run's data file
+the first time: cross-validation left only a model for each fold, so the champion's code first trains
+on every development row (all but the test rows). That happens before you are asked, once for each
+champion, and the approval covers exactly the package that came of it. The score is of this package.
 
 If the package fails before giving a score, the approval still stands and the test set stays sealed.
 

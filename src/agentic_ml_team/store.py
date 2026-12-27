@@ -120,6 +120,9 @@ class JobSplit(StrEnum):
     CV = "cv"
     # A small sample of the training rows, to see whether a candidate's code works. Never scored.
     BUILD = "build"
+    # Every development row, for the champion's model that the sealed test set is scored with
+    # (``refit``).
+    FINAL = "final"
 
 
 def _enum(kind: type[StrEnum], name: str) -> Enum:
@@ -201,7 +204,9 @@ class LogicalJob(Base):
     __tablename__ = "logical_jobs"
     __table_args__ = (
         UniqueConstraint("experiment_id", "split", "fold", "seed", name="uq_logical_jobs_key"),
-        CheckConstraint("split IN ('holdout', 'cv', 'build')", name="ck_logical_jobs_split"),
+        CheckConstraint(
+            "split IN ('holdout', 'cv', 'build', 'final')", name="ck_logical_jobs_split"
+        ),
         CheckConstraint("fold >= 0", name="ck_logical_jobs_fold"),
         CheckConstraint("seed >= 0", name="ck_logical_jobs_seed"),
     )

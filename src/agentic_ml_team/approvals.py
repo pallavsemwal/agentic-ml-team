@@ -100,11 +100,14 @@ def how_to_answer(run_key: str, decision: Decision) -> str:
 # Asking.
 
 
-def require_approval(engine: Engine, run_id: UUID, gate: Gate, subject: str) -> None:
+def require_approval(
+    engine: Engine, run_id: UUID, gate: Gate, subject: str, why: str | None = None
+) -> None:
     """Return if the user approved exactly this. Otherwise make sure they are asked, and refuse.
 
     For the sealed test set: ``subject`` is the image ID of the model package, which is its hash.
-    After a rejection, asking again makes a new request; the rejection stays on record.
+    ``why`` tells the user more about it. After a rejection, asking again makes a new request; the
+    rejection stays on record.
     """
     with Session(engine, expire_on_commit=False) as session, session.begin():
         run = lock_run(session, run_id)
@@ -113,9 +116,11 @@ def require_approval(engine: Engine, run_id: UUID, gate: Gate, subject: str) -> 
             return
         if latest is None or latest.verdict is not None:
             what = f"open the sealed test set and score model package {subject} on it, once"
-            latest = _file(session, run_id, gate, subject, subject, what=what)
+            latest = _file(session, run_id, gate, subject, subject, what=what, why=why)
+    reason = "" if latest.why is None else f"{latest.why}\n"
     raise ApprovalError(
-        f"this needs your approval to {describe(latest)}\n{how_to_answer(run.run_key, latest)}"
+        f"this needs your approval to {describe(latest)}\n{reason}"
+        f"{how_to_answer(run.run_key, latest)}"
     )
 
 

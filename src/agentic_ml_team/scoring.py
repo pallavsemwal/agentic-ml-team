@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -273,10 +274,43 @@ def score_run(
         return Scored(existing, created=False)
 
 
+@dataclass(frozen=True)
+class Refit:
+    """A champion that came from a proposal, trained on every development row (``refit``)."""
+
+    champion: int
+    experiment: int
+    rows: int
+    classes: list[str]  # The target's, as cross-validation named them.
+    package: str
+
+
+def latest_champion(session: Session, run_id: UUID) -> Champion | None:
+    return session.scalars(
+        select(Champion).where(Champion.run_id == run_id).order_by(Champion.number.desc()).limit(1)
+    ).one_or_none()
+
+
+def check_sealed(engine: Engine, evaluation_dir: Path, run: Run) -> None:
+    """Refuse a run that cannot be scored on the sealed test set, before any work for it."""
+    _check_succeeded(run)
+    _package_of(run)
+    with Session(engine, expire_on_commit=False) as session:
+        rules = require_rules(session, run.data_hash)
+        _refuse_if_opened(session, run.data_hash)
+    sealed_test_set(evaluation_dir, rules)
+
+
 def score_test_set(
-    engine: Engine, evaluation_dir: Path, evaluator: Evaluator, *, run: Run
+    engine: Engine,
+    evaluation_dir: Path,
+    evaluator: Evaluator,
+    *,
+    run: Run,
+    refit: Refit | None = None,
 ) -> Score:
-    """Score the run's model package on the sealed test set, if the user approved exactly that.
+    """Score the champion's model package on the sealed test set, if the user approved exactly that.
+    It is the run's own package, or for a champion from a proposal that of its ``refit``.
 
     This happens once per dataset version. Only a recorded score uses up that one time: if the
     package fails, nothing about the labels was revealed, and the approval still stands.
@@ -286,17 +320,22 @@ def score_test_set(
     with Session(engine, expire_on_commit=False) as session:
         rules = require_rules(session, run.data_hash)
         _refuse_if_opened(session, run.data_hash)
-        champion = session.scalar(
-            select(func.max(Champion.number)).where(Champion.run_id == run.id)
-        )
-    if champion is not None and champion > 1:
+        champion = latest_champion(session, run.id)
+    number = 1 if champion is None else champion.number
+    if number != (1 if refit is None else refit.champion):
         raise ScoringError(
-            f"champion {champion} has replaced this run's baseline, and there is no model package "
-            "of it trained on all the rows yet. The test set is opened only once, so it is not "
-            "used on the baseline instead"
+            f"champion {number} is this run's champion now, and the model package is of another. "
+            "The test set is opened only once, so it is not used on that one instead"
         )
     test_set = sealed_test_set(evaluation_dir, rules)
-    require_approval(engine, run.id, Gate.OPEN_TEST_SET, package)
+    why = None
+    if refit is not None:
+        package = refit.package
+        why = (
+            f"It is champion {refit.champion} (experiment {refit.experiment}), trained on all "
+            f"{refit.rows} development rows"
+        )
+    require_approval(engine, run.id, Gate.OPEN_TEST_SET, package, why)
 
     with Session(engine, expire_on_commit=False) as session, session.begin():
         # Held until the score is recorded, so two commands cannot both open the test set. If
@@ -310,13 +349,13 @@ def score_test_set(
             raise ScoringError("another command is scoring this data's test set right now")
         _refuse_if_opened(session, run.data_hash)
         table = pq.read_table(test_set)
-        value = evaluator.score(
-            evaluator.resolve(package),
-            table,
-            np.arange(table.num_rows),
-            locked.target,
-            locked.metric,
-        )
+        rows, resolved = np.arange(table.num_rows), evaluator.resolve(package)
+        if refit is None:
+            value = evaluator.score(resolved, table, rows, locked.target, locked.metric)
+        else:
+            value = evaluator.score_classes(
+                resolved, table, rows, locked.target, locked.metric, refit.classes
+            )
         score = Score(
             run_id=run.id,
             split=Split.TEST.value,
