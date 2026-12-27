@@ -64,6 +64,9 @@ uv run mlteam freeze --data data/adult/adult.csv --target income --metric accura
 uv run mlteam run --data data/adult/adult.csv --brief "Predict whether a person earns more than 50K a year" --budget 1
 ```
 
+Bank Marketing (`mlteam data fetch bank`, target `y`) comes from UCI too. It has a known leak, its
+`duration` column: see the [README](../../README.md#usage).
+
 **No LLM key?** Use the example model, which skips the agents:
 
 ```sh

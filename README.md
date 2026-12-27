@@ -83,6 +83,23 @@ uv run mlteam freeze --data data/adult/adult.csv --target income --metric accura
 uv run mlteam run --data data/adult/adult.csv --brief "Predict whether a person earns more than 50K a year" --budget 1
 ```
 
+`data fetch bank` gets [Bank Marketing](https://archive.ics.uci.edu/dataset/222/bank+marketing)
+(CC BY 4.0), also from UCI and with no key: 45,211 calls of a Portuguese bank's campaign, and
+whether each client then subscribed to a term deposit (`y`, yes or no). It is UCI's `bank-full.csv`,
+checked against a known hash and written with commas to `data/bank/bank.csv`; no value changes.
+
+```sh
+uv run mlteam data fetch bank
+uv run mlteam freeze --data data/bank/bank.csv --target y --metric accuracy
+uv run mlteam run --data data/bank/bank.csv --brief "Predict whether a client subscribes to a term deposit" --budget 1
+```
+
+**`duration` in that dataset is a known leak.** It is the length of the call, which is known only
+after the call, and so after the outcome. A score that uses it says nothing about choosing whom to
+call. The column stays in the data to test whether the critic finds it, and
+`data/bank.mlteam.json` records it under `known_leak`. Agents are not given that note, so don't put
+it in the brief either.
+
 `freeze` fixes the target, metric and split for that version of the data, once. A run is
 refused until its data is frozen, and then gets only the training rows. Freezing also splits the
 development rows (all rows outside the sealed test set) into cross-validation folds, records the
@@ -491,7 +508,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | --- | --- |
 | `src/agentic_ml_team/cli.py` | Command-line entry point |
 | `src/agentic_ml_team/kaggle_data.py` | Downloading Kaggle data and recording its version |
-| `src/agentic_ml_team/uci_data.py` | Downloading Adult Income from UCI |
+| `src/agentic_ml_team/uci_data.py` | Downloading Adult Income and Bank Marketing from UCI |
 | `src/agentic_ml_team/graph.py` | The supervisor graph: steps, checkpoints and resuming |
 | `src/agentic_ml_team/loop.py` | The proposal loop's graph, `mlteam improve` |
 | `src/agentic_ml_team/agents.py` | What each agent asks its model |

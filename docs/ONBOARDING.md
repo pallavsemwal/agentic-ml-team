@@ -81,7 +81,7 @@ All in `src/agentic_ml_team/`. To follow one run, read `cli.py` (`run`), then `g
 | Module | Job |
 | --- | --- |
 | `kaggle_data.py` | Downloads Kaggle data |
-| `uci_data.py` | Downloads Adult Income from UCI |
+| `uci_data.py` | Downloads Adult Income and Bank Marketing from UCI |
 | `splits.py`, `frozen.py` | Makes the splits and folds; checks they have not changed |
 | `scoring.py` | Freezes the rules and records scores |
 | `evaluator.py`, `metrics.py` | Runs the package and computes the metric |
