@@ -209,6 +209,21 @@ def test_grounded_concerns_are_accepted() -> None:
     check(reply(concern(kind="noise", quote='"t": ' + json.dumps(build().scores.t))))
 
 
+def test_number_may_be_quoted_in_another_layout_but_not_changed() -> None:
+    """A real critic copied lists onto one line and added commas, three times out of three."""
+    scores = build().scores
+    for quote in (
+        f'"t": {json.dumps(scores.t)},',
+        f'"gain_by_seed": {json.dumps(scores.gain_by_seed)},',
+        f'"gain_by_seed":{json.dumps(scores.gain_by_seed, indent=4)}',
+    ):
+        check(reply(concern(kind="noise", quote=quote)))
+    changed = [scores.gain_by_seed[0] + 1, *scores.gain_by_seed[1:]]
+    for quote in (f'"gain_by_seed": {json.dumps(changed)}', '"t": 99.5,', ","):
+        with pytest.raises(ValueError, match="not in the evidence"):
+            check(reply(concern(kind="noise", quote=quote)))
+
+
 @pytest.mark.parametrize(
     ("content", "problem"),
     [
