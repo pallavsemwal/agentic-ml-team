@@ -2,6 +2,9 @@
 
 Replies must fit a schema. One that does not is asked for again, twice at most, and then the
 run fails. This is the same for every provider.
+
+A reply that is cut off at the limit on its length is not used either, unless the caller can say
+which part of it can be (``partial``).
 """
 
 import json
@@ -17,10 +20,10 @@ from sqlalchemy import Engine
 
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.models import Price, Provider, find_price
-from agentic_ml_team.providers import Chat, Claude, LlmError, OpenAi, require_openai_key
+from agentic_ml_team.providers import MAX_TOKENS, Chat, Claude, LlmError, OpenAi, require_openai_key
 from agentic_ml_team.records import describe_error, now
 from agentic_ml_team.spend import record_llm_cost
-from agentic_ml_team.store import LlmCall
+from agentic_ml_team.store import PARTLY_USED, LlmCall
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -52,11 +55,13 @@ class LlmAccess:
         if key and name.provider == Provider.OPENAI:
             require_openai_key(self.openai_key)
 
-    def connect(self, model: str, schema: type[BaseModel]) -> tuple[Chat, Price]:
+    def connect(
+        self, model: str, schema: type[BaseModel], max_tokens: int = MAX_TOKENS
+    ) -> tuple[Chat, Price]:
         name, price = find_price(model, self.prices)
         if name.provider == Provider.OPENAI:
-            return OpenAi(name.model, self.openai_key, schema), price
-        return Claude(name.model, self.anthropic_key, schema), price
+            return OpenAi(name.model, self.openai_key, schema, max_tokens), price
+        return Claude(name.model, self.anthropic_key, schema, max_tokens), price
 
 
 def reasoning(content: object) -> str | None:
@@ -109,9 +114,16 @@ class Llm:
         prompt: str,
         schema: type[T],
         check: Callable[[T], None] = lambda _: None,
+        *,
+        max_tokens: int = MAX_TOKENS,
+        partial: Callable[[str], T | None] = lambda _: None,
     ) -> T:
-        """Ask for a reply that fits the schema and passes ``check``, which raises ValueError."""
-        chat, price = self._access.connect(model, schema)
+        """Ask for a reply that fits the schema and passes ``check``, which raises ValueError.
+
+        ``partial`` gets the text of a reply that was cut off at ``max_tokens``. It returns what
+        can be used of it, already checked, or None to ask again.
+        """
+        chat, price = self._access.connect(model, schema, max_tokens)
         problem = ""
         for number in range(1, ATTEMPTS + 1):
             self._before_call()
@@ -150,6 +162,10 @@ class Llm:
                     result = schema.model_validate_json(reply.text)
                     check(result)
                     return result
+                if chat.cut_off(reply) and (kept := partial(str(reply.text))) is not None:
+                    call.problem = f"{PARTLY_USED}: {problem}"
+                    self._save(call)
+                    return kept
             except ValidationError as error:
                 problem = "; ".join(
                     f"{'.'.join(map(str, e['loc'])) or 'reply'}: {e['msg']}" for e in error.errors()

@@ -99,6 +99,8 @@ def activity(
         events.append(Event(call.started_at, f"{who}: asked"))
         if call.ended_at is not None:
             replied = "failed" if call.error else "refused" if call.problem else "replied"
+            if call.partly_used:
+                replied = "replied, and was cut off,"
             events.append(Event(call.ended_at, f"{who}: {replied} after {_took(call)}"))
     for job, attempt, experiment in fits:
         if attempt.ended_at is not None and attempt.state in (

@@ -6,8 +6,9 @@ earlier proposals with what came of each. It gets no rows and no path to them. C
 values are left out, as no size floor was applied to them (planning doc 9.2).
 
 **What it hands back** is checked here: how many, that each aims at a finding, and that each is
-possible (``proposals.apply``). Repeats are not checked here. ``proposals.record`` refuses and
-counts them; the history is there so that the agent makes few.
+possible (``proposals.apply``). If a reply is cut off, its complete proposals that pass are kept.
+Repeats are not checked here. ``proposals.record`` refuses and counts them; the history is there so
+that the agent makes few.
 
 ``loop`` calls ``run_node`` with the round and turn, and what evaluating a configuration costs. A
 proposal that was let through but not picked still counts as made, so proposing it again is a
@@ -15,12 +16,14 @@ repeat: the loop keeps offering it to the lead for as long as its champion stand
 """
 
 import json
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Self
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
@@ -61,36 +64,74 @@ class Size:
         return cls(settings.propose_min, settings.propose_max)
 
 
+# A usual reply has under 2,000 tokens, so this is only a safety net.
+MAX_TOKENS = 32_000
+
+
 class ProposerReply(Strict):
     """What the agent hands back."""
 
     proposals: list[ReasonedDraft]
 
 
+def _problem(draft: ProposalDraft, parent: Parent, rules: Rules) -> str | None:
+    """Why a proposal is not possible, or None if it is."""
+    if not draft.finding_ids:
+        return f"finding_ids must name at least one of: {', '.join(sorted(rules.findings))}"
+    if isinstance(draft.change, SplitChange):
+        return "we cannot build a change_split yet: propose another change"
+    try:
+        proposals.apply(draft, parent, rules)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
 def check_reply(parent: Parent, rules: Rules, size: Size) -> Callable[[ProposerReply], None]:
     """Refuse a reply with too few or too many proposals, or with one that is not possible."""
-
-    def problem(draft: ProposalDraft) -> str | None:
-        if not draft.finding_ids:
-            return f"finding_ids must name at least one of: {', '.join(sorted(rules.findings))}"
-        if isinstance(draft.change, SplitChange):
-            return "we cannot build a change_split yet: propose another change"
-        try:
-            proposals.apply(draft, parent, rules)
-        except ValueError as error:
-            return str(error)
-        return None
 
     def check(reply: ProposerReply) -> None:
         count = len(reply.proposals)
         if not size.least <= count <= size.most:
             raise ValueError(f"give from {size.least} to {size.most} proposals, not {count}")
         # All at once, as there are only two retries.
-        found = [(number, problem(draft)) for number, draft in enumerate(reply.proposals, 1)]
+        found = [
+            (number, _problem(draft, parent, rules))
+            for number, draft in enumerate(reply.proposals, 1)
+        ]
         if problems := [f"proposal {number}: {what}" for number, what in found if what]:
             raise ValueError("; ".join(problems))
 
     return check
+
+
+def complete_part(
+    parent: Parent, rules: Rules, size: Size
+) -> Callable[[str], ProposerReply | None]:
+    """Get the usable proposals from the text of a reply that was cut off, if it has any.
+
+    There may be fewer than ``size.least``: one good proposal is worth more than asking again.
+    """
+
+    def read(text: str) -> ProposerReply | None:
+        start = re.match(r'\s*\{\s*"proposals"\s*:\s*\[', text)
+        if start is None:
+            return None
+        decoder, at, kept = json.JSONDecoder(), start.end(), []
+        while following := re.compile(r"[\s,]*(?=\{)").match(text, at):
+            try:
+                item, at = decoder.raw_decode(text, following.end())
+            except json.JSONDecodeError:
+                break  # This is the one that was cut off.
+            try:
+                draft = ReasonedDraft.model_validate_json(json.dumps(item))
+            except ValidationError:
+                continue
+            if _problem(draft, parent, rules) is None:
+                kept.append(draft)
+        return ProposerReply(proposals=kept[: size.most]) if kept else None
+
+    return read
 
 
 def _operations() -> str:
@@ -98,7 +139,7 @@ def _operations() -> str:
     lines = []
     for name, takes in OPERATIONS.items():
         needs = [f"{takes.columns}{' or more' if takes.or_more else ''} in columns"]
-        needs += [option for option in ("group_by", "bins", "pattern") if getattr(takes, option)]
+        needs += takes.options
         lines.append(f"  - {name}: {', '.join(needs)}")
     return "\n".join(lines)
 
@@ -127,9 +168,11 @@ def prompt(facts: dict[str, Any], history: str, size: Size) -> str:
         "- disproof: what result would show that the hypothesis is wrong.\n"
         "- finding_ids: the finding that it aims at, such as F1. Name another only if the "
         "hypothesis says why the change helps there too; do not list them all.\n"
-        "- reason: why you chose this change over others that you considered, in one to three "
-        "short sentences. Do not repeat the hypothesis.\n\n"
-        "What add_feature takes, besides a new name. Options not listed must be empty or null:\n"
+        "- reason: why you chose this change over others that you considered, in one or two "
+        "short sentences. Do not repeat the hypothesis.\n"
+        "Keep every text to one or two short sentences. Write the reply as compact JSON: on one "
+        "line, without indentation or line breaks.\n\n"
+        "What add_feature takes, besides a new name:\n"
         f"{_operations()}\n\n"
         "How to choose:\n"
         "- Prefer the failures that the diagnostician named. Its causes are guesses: a good "
@@ -191,8 +234,16 @@ def run_node(
         history = notebook.render(notebook.compact_view(session, run_id))
 
     request = prompt(facts, history, size)
-    check = check_reply(parent, rules, size)
-    reply = llm.ask(run_id, "proposer", model, request, ProposerReply, check)
+    reply = llm.ask(
+        run_id,
+        "proposer",
+        model,
+        request,
+        ProposerReply,
+        check_reply(parent, rules, size),
+        max_tokens=MAX_TOKENS,
+        partial=complete_part(parent, rules, size),
+    )
     with Session(engine) as session, session.begin():
         return proposals.record(
             session, run_id, reply.proposals, round=round, turn=turn, rules=rules, price=price

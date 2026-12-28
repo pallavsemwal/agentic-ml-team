@@ -167,6 +167,44 @@ def test_a_reply_has_nothing_that_code_works_out() -> None:
             check(AGE, AGE | {claim: "1"})
 
 
+def cut(*items: dict[str, Any], more: str = "") -> str:
+    """The text of a reply that ends after these proposals, or in the middle of ``more``."""
+    return json.dumps(reply(*items)).removesuffix("]}") + more
+
+
+# How the replies of #119 ended: in an unfinished step, and then only whitespace.
+RUNAWAY = (
+    ', {"hypothesis": "h", "change": {"type": "features", "steps": [{"bins": null' + " \t\n" * 99
+)
+
+
+def kept(text: str, size: Size = SIZE) -> list[str] | None:
+    found = proposer.complete_part(PARENT, RULES, size)(text)
+    return None if found is None else [draft.hypothesis for draft in found.proposals]
+
+
+def test_the_complete_proposals_of_a_cut_off_reply_are_kept() -> None:
+    age, stack = AGE["hypothesis"], STACK["hypothesis"]
+    assert kept(cut(AGE, STACK, more=RUNAWAY)) == [age, stack]
+    assert kept(cut(AGE, more=RUNAWAY)) == [age]  # Fewer than the least.
+    assert kept(json.dumps(reply(AGE, STACK), indent=2)[:-20]) == [age]
+    assert kept(cut(AGE, STACK, AGE, more=RUNAWAY), Size(1, 2)) == [age, stack]
+    tricky = AGE | {"hypothesis": 'Ages in "{[" and }, too'}
+    assert kept(cut(tricky, more=RUNAWAY)) == [tricky["hypothesis"]]
+
+
+def test_what_is_kept_of_a_cut_off_reply_is_checked() -> None:
+    impossible = item(drop("cabin"))
+    malformed = AGE | {"reason": " "}
+    assert kept(cut(impossible, malformed, STACK, more=RUNAWAY)) == [STACK["hypothesis"]]
+    assert kept(cut(impossible, more=RUNAWAY)) is None
+
+
+@pytest.mark.parametrize("text", ["", '{"prop', '{"proposals": [', cut(more=RUNAWAY[2:]), "no"])
+def test_a_cut_off_reply_without_a_complete_proposal_has_nothing_to_keep(text: str) -> None:
+    assert kept(text) is None
+
+
 # Settings.
 
 
@@ -181,7 +219,7 @@ def no_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
 def test_model_and_size_are_settings(no_env: pytest.MonkeyPatch) -> None:
     settings = load_settings()
     assert settings.propose_model == MODEL
-    assert Size.from_settings(settings) == SIZE
+    assert Size.from_settings(settings) == Size(2, 3)
     no_env.setenv("MLTEAM_PROPOSE_MODEL", "openai:some-model")
     no_env.setenv("MLTEAM_PROPOSE_MIN", "1")
     no_env.setenv("MLTEAM_PROPOSE_MAX", "3")
@@ -360,6 +398,19 @@ def test_unusable_reply_is_asked_for_twice_more_and_then_fails(
         ask(round=2)
     assert len(claude.requests) == 6
     assert count(db) == 2
+
+
+@pytest.mark.slow
+def test_a_cut_off_reply_costs_no_second_call_if_it_has_a_proposal(
+    db: Engine, ask: Ask, claude: FakeClaude
+) -> None:
+    empty = Reply(cut(more=RUNAWAY[2:]), stop_reason="max_tokens")
+    claude.script("propose", empty, Reply(cut(AGE, more=RUNAWAY), stop_reason="max_tokens"))
+    [made] = ask()
+    assert (made.id, made.repeats) == ("P1", None)
+    assert count(db) == 1
+    assert [body["max_tokens"] for _, body in claude.requests] == [32_000] * 2
+    assert "cut off at 32000 tokens" in sent(claude)
 
 
 @pytest.mark.slow

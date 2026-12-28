@@ -87,7 +87,7 @@ class Settings(BaseSettings):
 
     # How many proposals the proposer (`proposer`) hands back at a time.
     propose_min: int = Field(default=2, ge=1)
-    propose_max: int = Field(default=4, ge=1, validate_default=True)
+    propose_max: int = Field(default=3, ge=1, validate_default=True)
 
     # The ML engineer (`engineer`) tries a candidate's code on about `build_rows` training rows,
     # with AutoGluon limited to `build_time_limit_s` and the whole job to `build_timeout_s`. Code
