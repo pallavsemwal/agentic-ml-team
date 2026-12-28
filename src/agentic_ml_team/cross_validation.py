@@ -201,7 +201,7 @@ def _score_fold(
     cut_off = baseline.hit_time_limit(fit.output, fit.train_s, limit_s)
     _record(
         engine, run, fit, package, held_out, classes, probabilities, losses,
-        cut_off_at_s=limit_s if cut_off else None,
+        limit_s if cut_off else None,
     )  # fmt: skip
     # Models can be large, and all that later steps need from this one is in Postgres.
     shutil.rmtree(artifacts, ignore_errors=True)
