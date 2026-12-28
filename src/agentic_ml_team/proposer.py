@@ -65,7 +65,7 @@ class Size:
 
 
 # A usual reply has under 2,000 tokens, so this is only a safety net.
-MAX_TOKENS = 32_000
+MAX_TOKENS = 16_000
 
 
 class ProposerReply(Strict):

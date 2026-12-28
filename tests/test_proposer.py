@@ -409,8 +409,8 @@ def test_a_cut_off_reply_costs_no_second_call_if_it_has_a_proposal(
     [made] = ask()
     assert (made.id, made.repeats) == ("P1", None)
     assert count(db) == 1
-    assert [body["max_tokens"] for _, body in claude.requests] == [32_000] * 2
-    assert "cut off at 32000 tokens" in sent(claude)
+    assert [body["max_tokens"] for _, body in claude.requests] == [16_000] * 2
+    assert "cut off at 16000 tokens" in sent(claude)
 
 
 @pytest.mark.slow
