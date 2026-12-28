@@ -1,6 +1,6 @@
 # 0007 Acceptance rule, approval gates and spend caps
 
-Status: accepted (Dec 18, 2026); acceptance rule replaced (Dec 23, 2026, planning doc D-002: 6.1b, decided in 6.3)
+Status: accepted (Dec 18, 2026); acceptance rule replaced (Dec 23, 2026, planning doc D-002: 6.1b, decided in 6.3); `min_gain` and guard limits measured per dataset (Dec 28, 2026, #127)
 
 ## Acceptance rule
 
@@ -14,10 +14,10 @@ Every number is a config value with a phase 1 default, not a constant in code. A
 | `max_proposals` | 10 evaluated proposals per run, counting those dropped early; refused duplicates do not count |
 | `family_alpha` | 0.05, the false-accept budget for the whole run |
 | `accept_t` | 2.58, derived from `family_alpha / max_proposals` (one-sided, Bonferroni) and recalculated when either changes |
-| `min_gain` | not set: Pallav sets it in units of `primary_metric` after the baseline noise is measured |
+| `min_gain` | 3 x the dataset's `s_seed` in `primary_metric`, at least 0.0005 (see below); `MLTEAM_MIN_GAIN` overrides it |
 | `guard_metrics` | accuracy (the competition's metric for Titanic), plus at most 2 more |
 | `guard_t` | 1.645 |
-| `guard_hard_limit` | not set: one per guard, set by Pallav from the measured baseline noise |
+| `guard_hard_limit` | one per guard, the same way from that guard's own `s_seed`; `MLTEAM_GUARD_HARD_LIMITS` overrides it |
 | `no_progress_limit` | 5 rounds |
 
 The rule:
@@ -36,7 +36,9 @@ The loop:
 - The last accepted experiment stays the champion; a rejected one never changes it. Pallav opens the sealed test set once, at the end of the run.
 - Before the first proposal, the baseline is scored with both log loss and Brier and their noise compared (ticket #37). The choice of `primary_metric` is fixed from that, not by which score accepts more changes.
 
-The code: `acceptance.py` holds this rule behind a policy interface, chosen by `MLTEAM_ACCEPT_POLICY`, so another policy (such as an LLM judge) can be compared with it on the same measurements. `Acceptance.judge` is the only code that makes a new champion, whichever policy decides. It accepts nothing before every seed has run, and refuses to start while `min_gain` or a guard's hard limit is not set. `policy.py` holds the proposal cap and the stop rules.
+The code: `acceptance.py` holds this rule behind a policy interface, chosen by `MLTEAM_ACCEPT_POLICY`, so another policy (such as an LLM judge) can be compared with it on the same measurements. `Acceptance.judge` is the only code that makes a new champion, whichever policy decides. It accepts nothing before every seed has run, and refuses to start while `min_gain` or a guard's hard limit is neither measured nor set. `policy.py` holds the proposal cap and the stop rules.
+
+Measured thresholds (`thresholds.py`, #127): one number cannot suit every dataset, so `min_gain` and the guard limits are a multiple of the seed noise of the dataset's first complete baseline. They are stored once per dataset version in `dataset_thresholds`, and later baselines or settings do not change them. A baseline with one seed, or with fits cut off by the time limit, sets none. On Bank, `s_seed` of 0.00047 gives 0.00141, against 0.0015 chosen by hand.
 
 Rerun tolerance: 1% relative (config).
 
@@ -57,4 +59,4 @@ The code (`approvals.py`, #17):
 $10 per run and $150 per month during the prototype (config). Enforced outside the model; a breach kills the run. Unresolved reservations count against both caps until reconciled (ADR 0009).
 
 Why: the rule is frozen before the first experiment so no agent can move the goalposts. Two noise terms are needed because a lucky seed lifts every row at once, which a row-only test cannot see. The run-level budget keeps the chance of accepting noise at about 5% over 10 proposals.
-Trade-off: 10 fits per proposal with 2 seeds, 25 with 5 (early dropping lowers this). `s_seed` from 2 seeds is a rough guess that is often far too small, which makes `t` too large, so set `min_gain` from a 5-seed measurement. Folds share training data, so true noise is somewhat larger than SE suggests. The lead picks proposals after seeing earlier results on the same rows, so Bonferroni is not a full guarantee; the sealed test set is the final check. A separate confirmation set, alpha spending and nested cross-validation were left out for phase 1 (planning doc 6.1b, section 7).
+Trade-off: 10 fits per proposal with 2 seeds, 25 with 5 (early dropping lowers this). `s_seed` from 2 seeds is a rough guess that is often far too small, which makes `t` too large, so `min_gain` is better measured with 5 seeds; the floor limits the harm when 2 seeds happen to agree. Folds share training data, so true noise is somewhat larger than SE suggests. The lead picks proposals after seeing earlier results on the same rows, so Bonferroni is not a full guarantee; the sealed test set is the final check. A separate confirmation set, alpha spending and nested cross-validation were left out for phase 1 (planning doc 6.1b, section 7).

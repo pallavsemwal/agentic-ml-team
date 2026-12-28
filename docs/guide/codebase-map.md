@@ -48,6 +48,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `scoring.py` | Freezes the rules; records validation and test scores |
 | `cross_validation.py` | Fits and scores every fold and seed; lineage and champion 1 |
 | `noise.py` | Row noise, seed noise and standard error |
+| `thresholds.py` | The smallest gain and guard limits from a dataset's seed noise |
 | `metrics.py` | accuracy, f1_macro, roc_auc, mae, rmse |
 | `approvals.py` | Approval and budget requests, your answers, and what each covers |
 

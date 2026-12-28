@@ -24,6 +24,11 @@ from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.proposals import Proposal
 from agentic_ml_team.store import Outcome
 
+_NOT_MEASURED = (
+    "It comes from the seed noise of the dataset's baseline, which needs at least 2 seeds "
+    "(MLTEAM_CV_SEEDS). Make such a baseline, or set it yourself"
+)
+
 
 class EvidenceError(MlteamError):
     """The results cannot be compared. That is a fault in scoring, never a rejection."""
@@ -209,17 +214,18 @@ class StatisticalRule:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> Self:
+        """``thresholds.resolve`` fills in the limits that the user did not set."""
         limits = settings.guard_hard_limits
         unset = [metric for metric in settings.guard_metrics if metric not in limits]
         if unset:
             raise ConfigError(
-                f"MLTEAM_GUARD_HARD_LIMITS has no limit for {', '.join(unset)}. Set it from the "
-                "baseline's measured noise"
+                f"MLTEAM_GUARD_HARD_LIMITS has no limit for {', '.join(unset)}, and none was "
+                f"measured. {_NOT_MEASURED}"
             )
         if settings.min_gain is None:
             raise ConfigError(
-                "MLTEAM_MIN_GAIN is not set. Set it from the baseline's measured noise, in units "
-                f"of {settings.primary_metric}"
+                f"MLTEAM_MIN_GAIN is not set, and none was measured for {settings.primary_metric}. "
+                f"{_NOT_MEASURED}"
             )
         return cls(
             screen_seeds=settings.screen_seeds,

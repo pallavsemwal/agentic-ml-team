@@ -275,8 +275,9 @@ def improve(
     """Try to improve a run's champion: diagnose, propose, pick, build, score and decide.
 
     Rounds go on until a limit, the lead or the budget ends them. Needs Docker, as agents write
-    code. Set MLTEAM_MIN_GAIN and MLTEAM_GUARD_HARD_LIMITS first, from what mlteam noise shows. To
-    go on after a stop or a pause, repeat the command.
+    code. The smallest gain and the guards' limits come from the dataset's measured noise, unless
+    MLTEAM_MIN_GAIN and MLTEAM_GUARD_HARD_LIMITS set them. To go on after a stop or a pause, repeat
+    the command.
     """
     with _explain_errors():
         # Imported late because LangGraph and the numeric libraries are slow to load.
@@ -832,6 +833,7 @@ def _team(
     hand_built: dict[str, str] | None,
 ) -> "graph.Team":
     from agentic_ml_team import graph
+    from agentic_ml_team.thresholds import NoiseRule
 
     folder = settings.evaluation_dir.resolve()
     return graph.Team(
@@ -849,6 +851,7 @@ def _team(
         hand_built=hand_built,
         options=_baseline_options(settings),
         cv_seeds=settings.cv_seeds,
+        noise_rule=NoiseRule.from_settings(settings),
         say=typer.echo,
     )
 
@@ -925,10 +928,12 @@ def _report_score(engine: Engine, record: Run) -> None:
 def _report_folds(engine: Engine, record: Run) -> None:
     """Say how cross-validation stands, if the run got that far."""
     # Imported late because the numeric libraries are slow to load.
+    from agentic_ml_team import thresholds
     from agentic_ml_team.cross_validation import report
 
-    with Session(engine) as session:
+    with Session(engine, expire_on_commit=False) as session:
         found = report(session, record.id)
+        measured = thresholds.stored(session, record.data_hash)
     if found is None:
         return
     done = f"{found.done} of {found.total} fits done"
@@ -944,6 +949,8 @@ def _report_folds(engine: Engine, record: Run) -> None:
         typer.echo(f"  Warning: {found.warning}. mlteam improve will not start from it")
     if found.champion is not None:
         typer.echo(f"  Champion {found.champion} of this run")
+    for line in thresholds.describe(load_settings(), measured):
+        typer.echo(f"  {line}")
     typer.echo(f"  Noise, next to Brier's: mlteam noise {record.run_key}")
 
 
