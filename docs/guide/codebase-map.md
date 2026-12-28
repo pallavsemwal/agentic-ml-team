@@ -42,7 +42,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 
 | Module | What it does |
 | --- | --- |
-| `kaggle_data.py`, `uci_data.py` | `mlteam data fetch`: Kaggle competitions, and Adult Income from UCI |
+| `kaggle_data.py`, `uci_data.py` | `mlteam data fetch`: Kaggle competitions, and Adult Income and Bank Marketing from UCI |
 | `splits.py`, `frozen.py` | Make the splits and folds; check they have not changed |
 | `evaluator.py` | Runs a model package and reads its predictions |
 | `scoring.py` | Freezes the rules; records validation and test scores |
