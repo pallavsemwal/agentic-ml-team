@@ -23,14 +23,14 @@ from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
-from agentic_ml_team import baseline, cli, loop, policy, worker
+from agentic_ml_team import baseline, cli, loop, notebook, policy, worker
 from agentic_ml_team.cli import app
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.local import LocalPackages
 from agentic_ml_team.packages import BUILD_LIMITS
 from agentic_ml_team.scoring import ScoringError, score_test_set
 from agentic_ml_team.spend import Caps
-from agentic_ml_team.store import LOOP_STEPS, Run
+from agentic_ml_team.store import LOOP_STEPS, Attempt, Run
 from agentic_ml_team.ui import page, queries, rounds
 from agentic_ml_team.worker import Job, JobState, JobStatus, Limits
 from fake_claude import FakeClaude, Reply
@@ -72,6 +72,7 @@ class StubWorker:
         self.fits: dict[str, tuple[int, int]] = {}  # The rows and the seed of each.
         self.removed: list[str] = []
         self.fault: Callable[[Job], JobStatus | None] = lambda job: None
+        self.cut_off: Callable[[str], bool] = lambda name: False  # By the time limit.
 
     def submit(self, job: Job) -> str:
         if job.name in self._ended:
@@ -128,6 +129,8 @@ class StubWorker:
                         same &= (table[name] == value).to_numpy()
                 ones = table[settings["target"]][same]
                 rates[f"{x}{z}"] = (ones.sum() + 1) / (len(ones) + 2) * (1 - seed / 10_000)
+        report = {"hit_time_limit": int(self.cut_off(job.output.name))}
+        (job.output / "metrics.json").write_text(json.dumps(report))
         package = job.output / "package"
         package.mkdir()
         (package / "model.json").write_text(json.dumps(rates))
@@ -440,6 +443,45 @@ def test_useless_change_is_dropped_and_the_other_idea_comes_next(
     assert (nodes.count("diagnose"), nodes.count("propose"), nodes.count("critique")) == (1, 2, 2)
     assert "P2" in bench.prompts("lead")[1]  # proposed in the round before
     assert "2 rounds without progress" in result.output
+
+
+def test_candidate_cut_off_by_the_time_limit_is_untested(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MLTEAM_MAX_PROPOSALS", "5")  # So that the lack of progress ends it.
+    bench.claude.script("engineer", BETTER)  # Its gain is real, but not of a complete score.
+    bench.stub.cut_off = lambda name: name.startswith("cv-x2-f1-s0")
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    assert bench.outcomes() == ["implementation_failed"]
+    assert bench.champions() == 1
+    # The first cut-off fit ends it, and it counts as a round without progress.
+    fits = [name for name in bench.stub.trained if name.startswith("cv")]
+    assert [name.rsplit("-", 2)[0] for name in fits] == ["cv-x2-f0-s0", "cv-x2-f1-s0"]
+    assert not bench.notes("decide")
+    [note] = bench.notes("score")
+    assert note["status"] == "implementation_failed"
+    assert "cut off by the time limit" in note["summary"]
+    assert "P1 is untested" in result.output
+    assert "1 rounds without progress" in result.output
+
+
+def test_champion_cut_off_by_the_time_limit_is_not_improved(bench: Bench) -> None:
+    [fit] = bench.query(
+        "SELECT a.id, j.experiment_id FROM attempts a JOIN logical_jobs j "
+        "ON j.id = a.logical_job_id WHERE j.split = 'cv' AND j.fold = 1 AND j.seed = 0"
+    )
+    with Session(bench.db) as session, session.begin():
+        attempt = session.get_one(Attempt, fit["id"])
+        notebook.record_cut_off(session, attempt, "cross_validate", "Fold 2, seed 0", 60)
+    result = bench.improve()
+
+    assert result.exit_code == 1
+    assert "cut off 1 of the baseline's" in " ".join(result.output.split())
+    assert "MLTEAM_BASELINE_TIME_LIMIT_S" in result.output
+    assert bench.claude.requests == []
+    assert bench.outcomes() == []
 
 
 def test_gain_that_the_second_seed_does_not_confirm_is_rejected(bench: Bench) -> None:

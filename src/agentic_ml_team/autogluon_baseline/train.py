@@ -5,8 +5,11 @@ gets this folder and the frozen training rows, and leaves a model package in its
 """
 
 import json
+import logging
 import os
+import re
 import shutil
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -22,6 +25,29 @@ METRICS = {
     "mae": "mean_absolute_error",
     "rmse": "root_mean_squared_error",
 }
+
+# Left out whatever the preset: on Bank Marketing CatBoost took 8 times as long as all the other
+# models together, for 0.0004 of log loss (#113).
+EXCLUDED = ["CAT"]
+
+# How AutoGluon says that it stopped a model early, made it smaller or left it out for lack of time.
+OUT_OF_TIME = re.compile(
+    r"out of time|time limit exceeded|low time|maximum time limit|lack of time|not enough time"
+    r"|timeout while",
+    re.IGNORECASE,
+)
+
+
+class TimeWatch(logging.Handler):
+    """Keeps what AutoGluon logs about running out of time."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if OUT_OF_TIME.search(message := record.getMessage()):
+            self.messages.append(message.strip())
 
 
 def problem_type(metric: str, target: "pd.Series") -> str:
@@ -52,16 +78,24 @@ def main() -> None:
         path=str(work),
         learner_kwargs={"random_state": seed},
     )
+    watch = TimeWatch()
+    logging.getLogger("autogluon").addHandler(watch)
+    started = time.monotonic()
     predictor.fit(
         table,
         presets=settings["preset"],
         time_limit=settings["time_limit_s"],
         num_cpus=settings["cpus"],
         num_gpus=0,
+        excluded_model_types=EXCLUDED,
         memory_limit=settings["memory_gb"],
         # For presets that bag: each bag counts up from this, so leave room between seeds.
         ag_args_ensemble={"model_random_seed": seed * 1000},
     )
+    fit_s = time.monotonic() - started
+    # The limit is a safety cap. The score of a fit that reached it depends on how fast the machine
+    # was, so mlteam does not compare it. The clock covers what AutoGluon does not log.
+    cut_off = bool(watch.messages) or fit_s >= 0.95 * settings["time_limit_s"]
 
     package = output / "package"
     package.mkdir()
@@ -76,9 +110,13 @@ def main() -> None:
     artifacts = output / "artifacts"
     artifacts.mkdir()
     leaderboard.to_csv(artifacts / "leaderboard.csv", index=False)
-    report = {"models_trained": len(leaderboard), "best_model": predictor.model_best}
-    print(json.dumps(report))
-    (output / "metrics.json").write_text(json.dumps({"models_trained": len(leaderboard)}))
+    metrics = {
+        "models_trained": len(leaderboard),
+        "fit_s": round(fit_s, 1),
+        "hit_time_limit": int(cut_off),
+    }
+    print(json.dumps(metrics | {"best_model": predictor.model_best, "cut_off": watch.messages}))
+    (output / "metrics.json").write_text(json.dumps(metrics))
     shutil.rmtree(work, ignore_errors=True)
 
 

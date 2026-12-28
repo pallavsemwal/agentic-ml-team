@@ -585,6 +585,18 @@ class Executor:
             )
         return status
 
+    def note_cut_off(self, run: Run) -> bool:
+        """Whether the time limit cut off the training of the run's own model. If so, note it."""
+        with Session(self._engine) as session, session.begin():
+            lock_run(session, run.id)
+            attempt = jobs.current(session, run.id).attempt
+            training = session.get_one(Training, attempt.id)
+            limit_s = training.time_limit_s
+            if not baseline.hit_time_limit(self._output(run), training.train_s or 0, limit_s):
+                return False
+            notebook.record_cut_off(session, attempt, "run", "The run's own model", limit_s)
+        return True
+
     def logs(self, run: Run) -> str:
         """Return the logs of the run's current attempt."""
         with Session(self._engine) as session:

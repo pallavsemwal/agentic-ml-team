@@ -30,6 +30,7 @@ from sqlalchemy import Engine, func, select, true
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import baseline, jobs, notebook
+from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
 from agentic_ml_team.execution import Executor, Fit, StaleAttempt
 from agentic_ml_team.frozen import development_folds, require_rules
@@ -61,6 +62,10 @@ TRAINING_METRIC = "log_loss"
 
 # Frozen metrics of a number rather than a class: there are no class probabilities to score.
 _REGRESSION = ("mae", "rmse")
+
+
+class CutOff(MlteamError):
+    """A candidate's fit ran into the time limit, so its score is not complete."""
 
 
 def suits(metric: str) -> bool:
@@ -124,7 +129,7 @@ def cross_validate(
         for fold in range(rules.n_folds):
             if (fold, seed) in done:
                 continue
-            losses, train_s = _score_fold(
+            losses, train_s, cut_off = _score_fold(
                 engine, executor, evaluator, evaluation_dir,
                 run=run, package=package, table=table, rules=rules, folds=folds,
                 fold=fold, seed=seed, files=files(seed), training=training, limits=limits,
@@ -135,6 +140,7 @@ def cross_validate(
                 f"  {len(done)}/{total}: seed {seed}, fold {fold + 1}: "
                 f"log loss {losses['log_loss'].mean():.4f}, "
                 f"accuracy {1 - losses['accuracy'].mean():.4f} (trained in {train_s:.0f} s)"
+                f"{'. CUT OFF by the time limit' if cut_off else ''}"
             )
     _crown(engine, run)
 
@@ -157,9 +163,10 @@ def _score_fold(
     limits: Limits,
     config_hash: str,
     experiment_id: UUID | None = None,
-) -> tuple[dict[str, np.ndarray], float]:
+) -> tuple[dict[str, np.ndarray], float, bool]:
     """Train on the other folds, and record this fold's probabilities and losses. Without
-    ``experiment_id``, they are those of the run's own experiment.
+    ``experiment_id``, they are those of the run's own experiment. Returns the losses, how long
+    training took and whether the time limit cut it off.
     """
     held_out = folds.rows_in(fold)
     labels = table.column(rules.target)
@@ -190,10 +197,15 @@ def _score_fold(
     names = {name: index for index, name in enumerate(classes)}
     truth = np.array([names[str(label)] for label in labels.take(pa.array(held_out)).to_pylist()])
     losses = {name: loss(probabilities, truth) for name, loss in ROW_LOSSES.items()}
-    _record(engine, run, fit, package, held_out, classes, probabilities, losses)
+    limit_s = training.time_limit_s
+    cut_off = baseline.hit_time_limit(fit.output, fit.train_s, limit_s)
+    _record(
+        engine, run, fit, package, held_out, classes, probabilities, losses,
+        limit_s if cut_off else None,
+    )  # fmt: skip
     # Models can be large, and all that later steps need from this one is in Postgres.
     shutil.rmtree(artifacts, ignore_errors=True)
-    return losses, fit.train_s
+    return losses, fit.train_s, cut_off
 
 
 def class_names(labels: pa.ChunkedArray) -> list[str]:
@@ -267,7 +279,8 @@ def score_candidate(
     say: Callable[[str], None],
 ) -> None:
     """Do a proposal's fits on every frozen fold with these seeds, except those it has. Whether it
-    becomes the champion is for ``acceptance``.
+    becomes the champion is for ``acceptance``. The first fit that the time limit cuts off ends it
+    with ``CutOff``: no score of the proposal would be complete.
 
     ``files`` are the code that the ML engineer built, which every fold trains with. ``training`` is
     only recorded.
@@ -282,6 +295,8 @@ def score_candidate(
         config_hash = hash_files(files)
         jobs.add_folds(session, experiment, rules.n_folds, seeds)
         done = _finished(session, experiment_id)
+        if cut := cut_off_fits(session, experiment_id):  # Before a killed command could say so.
+            raise _cut_off(min(cut), training)
     folds = development_folds(evaluation_dir, rules)
     table = read_table(data)
     package = evaluator.resolve(experiment.package)
@@ -291,7 +306,7 @@ def score_candidate(
         for fold in range(rules.n_folds):
             if (fold, seed) in done:
                 continue
-            losses, train_s = _score_fold(
+            losses, train_s, cut_off = _score_fold(
                 engine, executor, evaluator, evaluation_dir,
                 run=run, package=package, table=table, rules=rules, folds=folds,
                 fold=fold, seed=seed, files=seeded, training=training, limits=limits,
@@ -302,6 +317,32 @@ def score_candidate(
                 f"log loss {losses['log_loss'].mean():.4f}, "
                 f"accuracy {1 - losses['accuracy'].mean():.4f} (trained in {train_s:.0f} s)"
             )
+            if cut_off:
+                raise _cut_off((fold, seed), training)
+
+
+def _cut_off(fit: tuple[int, int], training: TrainingSettings) -> CutOff:
+    fold, seed = fit
+    return CutOff(
+        f"Training on fold {fold + 1} with seed {seed} was cut off by the time limit of "
+        f"{training.time_limit_s} s, so its score is not complete and is not compared"
+    )
+
+
+def cut_off_fits(session: Session, experiment_id: UUID) -> set[tuple[int, int]]:
+    """The (fold, seed) pairs whose result counts although the time limit cut its training off."""
+    run_id = session.get_one(Experiment, experiment_id).run_id
+    found = session.execute(
+        select(LogicalJob.fold, LogicalJob.seed)
+        .join(Result, Result.logical_job_id == LogicalJob.id)
+        .where(
+            LogicalJob.experiment_id == experiment_id,
+            LogicalJob.split == JobSplit.CV,
+            Result.authoritative,
+            Result.attempt_id.in_(notebook.cut_off_attempts(session, run_id)),
+        )
+    )
+    return {(fold, seed) for fold, seed in found}
 
 
 def scored_seeds(session: Session, experiment_id: UUID, n_folds: int) -> set[int]:
@@ -319,8 +360,11 @@ def _record(
     classes: list[str],
     probabilities: np.ndarray,
     losses: dict[str, np.ndarray],
+    cut_off_at_s: int | None,
 ) -> None:
-    """Record the fold's result and its losses together, so that one never lacks the other."""
+    """Record the fold's result, its losses and whether the time limit cut its training off, all
+    together, so that one never lacks the others.
+    """
     with Session(engine) as session, session.begin():
         lock_run(session, run.id)
         attempt = _current_attempt(session, run, fit)
@@ -338,6 +382,9 @@ def _record(
             session.add(RowLoss(result_id=result.id, metric=name, losses=values.tolist()))
         job = session.get_one(LogicalJob, attempt.logical_job_id)
         job.status, job.status_reason = Outcome.EVALUATED, None
+        if cut_off_at_s is not None:
+            name = f"Fold {job.fold + 1}, seed {job.seed}, try {attempt.number}"
+            notebook.record_cut_off(session, attempt, "cross_validate", name, cut_off_at_s)
 
 
 def _record_failure(engine: Engine, run: Run, fit: Fit, cause: Outcome, reason: str) -> None:
@@ -420,7 +467,8 @@ def _note_result(session: Session, found: "Report") -> None:
         notebook.EntryKind.RESULT,
         "cross_validate",
         f"Cross-validated log loss {loss.mean:.4f}{se}, accuracy {1 - error.mean:.4f}, "
-        f"over {found.n_folds} folds x {found.n_seeds} seeds",
+        f"over {found.n_folds} folds x {found.n_seeds} seeds"
+        f"{'. ' if found.warning else ''}{found.warning}",
         status=Outcome.EVALUATED,
         details={
             metric: {"mean": noise.mean, "se": noise.se} for metric, noise in found.noise.items()
@@ -443,10 +491,18 @@ class Report:
     # of the loss, 1 for a wrong prediction, so accuracy itself is 1 - mean.
     noise: dict[str, Noise]
     seed_means: dict[str, list[float]]
+    cut_off: int = 0  # Fits that count although the time limit cut their training off.
 
     @property
     def total(self) -> int:
         return self.n_folds * self.n_seeds
+
+    @property
+    def warning(self) -> str:
+        """What to say next to its score if that is not complete."""
+        if not self.cut_off:
+            return ""
+        return f"Not complete: the time limit cut off {self.cut_off} of {self.done} fits"
 
 
 def report(session: Session, run_id: UUID) -> Report | None:
@@ -477,8 +533,9 @@ def report(session: Session, run_id: UUID) -> Report | None:
         select(Champion.number).where(Champion.experiment_id == experiment.id)
     )
     return Report(
-        experiment, champion, rules.n_folds, n_seeds, rules.n_seeds, done, failed, noise, means
-    )
+        experiment, champion, rules.n_folds, n_seeds, rules.n_seeds, done, failed, noise, means,
+        cut_off=len(cut_off_fits(session, experiment.id)),
+    )  # fmt: skip
 
 
 def loss_table(

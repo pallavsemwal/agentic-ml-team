@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic_ml_team.spec import ModelSpec, Preset, TrainingSettings
+from agentic_ml_team.tracking import TrackingError, read_metrics
 from agentic_ml_team.worker import Limits
 
 _FOLDER = Path(__file__).parent / "autogluon_baseline"
@@ -54,6 +55,19 @@ def check_settings(spec: ModelSpec, options: Options) -> Callable[[TrainingSetti
             raise ValueError("drop_columns leaves no features")
 
     return check
+
+
+def hit_time_limit(output: Path, train_s: float, time_limit_s: int) -> bool:
+    """Whether a training job was cut off by AutoGluon's time limit, as ``train.py`` reports it.
+
+    An agent may have rewritten that script. Without a report, a job that took as long as the limit
+    counts as cut off.
+    """
+    try:
+        reported = read_metrics(output).get("hit_time_limit")
+    except TrackingError:
+        reported = None
+    return train_s >= time_limit_s if reported is None else reported != 0
 
 
 def requirements() -> str:

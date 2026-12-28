@@ -10,7 +10,7 @@ The baseline builder chooses a preset, a time limit and the columns to drop, eac
 - `MLTEAM_BASELINE=constant` keeps the constant prediction, with its old run key (`h000`), as the score to beat and for fast tests.
 
 Why: a trained model is what makes finding a failure and testing one fix possible, and it needs no agent-written code, so it can also run in local mode (ADR 0011).
-Trade-off: the environment is about 800 MB. In Docker, LightGBM is skipped, because the slim base image has no `libgomp`; CatBoost and the scikit-learn models still train. This is not yet the coding node of ADR 0008, nor package contract v2 (ADR 0004): both stay in #16.
+Trade-off: the environment is about 800 MB. This is not yet the coding node of ADR 0008, nor package contract v2 (ADR 0004): both stay in #16.
 
 ## Cross-validation (added Dec 25, 2026, #37)
 
@@ -24,3 +24,13 @@ After the holdout score, the same settings train once per frozen fold and seed, 
 - A failed fold does not fail the run: repeating the command does that fold again.
 
 Trade-off: a model that is stopped by the time limit depends on how fast the machine was, which can add to the measured seed noise and to rerun differences. On Titanic, two fits with the same seed gave identical probabilities.
+
+## No CatBoost, and the time limit as a safety cap (added Dec 28, 2026, #113)
+
+- CatBoost is excluded for every preset, and is not in the environment. On one fold of Bank Marketing it took a fit from 28 to about 240 seconds, for 0.0004 of log loss.
+- LightGBM now trains in Docker as well. It needs `libgomp`, which the slim base image lacks, so the image links to the copy in scikit-learn's wheel. That needs no other download host.
+- The time limit stays 120 seconds, but only as a safety cap. `train.py` reports a fit as cut off if AutoGluon says that it stopped a model early, made it smaller or left it out for lack of time, or if the fit took 95% of the limit. If an agent's script reports nothing, a job that took as long as the limit counts as cut off.
+- A cut-off score is never compared as complete. `mlteam improve` refuses a baseline with cut-off fits. A candidate ends as `implementation_failed`, which means untested, at its first one: its code is too slow, and the round counts as one without progress.
+- The flag is a notebook entry that names the attempt, so it needed no new column.
+
+Trade-off: the training code and environment changed, so runs from before cannot be improved further, and need a new baseline. AutoGluon's messages are recognised by their text, which its pinned version keeps stable; a test checks it on a real fit.

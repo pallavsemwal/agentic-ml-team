@@ -312,6 +312,15 @@ def _prepare(team: Team, database_url: str) -> Run:
         proposals.load_parent(session, run)  # Refuses a run without a trained champion.
         found = cross_validation.report(session, run.id)
         assert found is not None, "the run has a champion"
+        # Later champions never have any: a candidate's first cut-off fit ends it.
+        if found.cut_off:
+            raise MlteamError(
+                f"the time limit cut off {found.cut_off} of the baseline's {found.total} fits, so "
+                "its score is not complete, and a candidate could gain just by finishing. Make a "
+                "new baseline that finishes: raise MLTEAM_BASELINE_TIME_LIMIT_S (and "
+                "MLTEAM_WORKER_TIMEOUT_S with it), then mlteam run. Nothing was asked of a model "
+                "or spent"
+            )
     team.spec = graph.finished_spec(database_url, run)
     team.n_folds = found.n_folds
     # Those of the baseline, so that every experiment of the run is paired with it.
@@ -623,6 +632,13 @@ def _score(team: Team, state: State) -> State:
         except CapError as error:
             _end_untested(team, candidate.experiment_id, Outcome.STOPPED, str(error))
             raise
+        except cross_validation.CutOff as error:
+            # Its code is too slow. That counts as a round without progress, so that slow ideas
+            # cannot go on for ever.
+            outcome = Outcome.IMPLEMENTATION_FAILED
+            _end_untested(team, candidate.experiment_id, outcome, str(error))
+            team.say(f"  {state['pick']} is untested. {error}")
+            return {"next": "begin", "reason": str(error)}
         except (FitError, EvaluationError) as error:
             return _scoring_failed(team, state["pick"], candidate.experiment_id, error)
         with Session(team.engine) as session:

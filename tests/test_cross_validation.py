@@ -45,7 +45,8 @@ CHOICE = {
 }
 
 # "Trains" by counting how often y is 1 for each x, nudged by the seed. A file named fail-<seed>
-# next to the test's data makes that seed's training fail; FLAGS is replaced with its folder.
+# next to the test's data makes that seed's training fail; FLAGS is replaced with its folder. One
+# named slow-<seed> makes it report that the time limit cut it off.
 TRAIN = """
 import json, os, shutil, sys
 from pathlib import Path
@@ -63,6 +64,8 @@ for x in (0, 1):
     model[str(x)] = (sum(of_x) + 1) / (len(of_x) + 2) * (1 - seed / 10000)
 package = output / "package"
 package.mkdir()
+slow = (Path(FLAGS) / f"slow-{seed}").exists()
+(output / "metrics.json").write_text(json.dumps({"hit_time_limit": int(slow)}))
 (package / "model.json").write_text(json.dumps(model))
 for name in ("predict.py", "requirements.txt"):
     shutil.copyfile(here / name, package / name)
@@ -816,3 +819,44 @@ def check_folds_train_for_log_loss_whatever_the_frozen_metric(db: Engine, data: 
         ("log_loss", 0),
         ("log_loss", 1),
     }
+
+
+def test_fits_cut_off_by_the_time_limit_are_flagged(db: Engine, data: Path, tmp_path: Path) -> None:
+    (tmp_path / "slow-1").touch()  # The run's own model and seed 0 finish in time.
+    result = run(data)
+
+    assert result.exit_code == 0, result.output
+    lines = [line for line in result.output.splitlines() if "log loss" in line and "/4:" in line]
+    assert [("CUT OFF" in line, "seed 1" in line) for line in lines] == [(False, False)] * 2 + [
+        (True, True)
+    ] * 2
+    [found] = query(db, "SELECT id, run_key FROM runs")
+    warning = "Not complete: the time limit cut off 2 of 4 fits"
+    for command in ("status", "noise"):
+        assert warning in mlteam(command, found["run_key"]).output
+    assert "CUT OFF by the time limit" not in mlteam("status", found["run_key"]).output
+    # In the notebook, which agents read: each fit, and the score.
+    notes = [entry["summary"] for entry in query(db, NOTEBOOK)]
+    assert len([note for note in notes if "cut off by the time limit of 5 s" in note]) == 2
+    assert len([note for note in notes if warning in note]) == 1
+
+    view = queries.load_run(db, found["id"])
+    assert view is not None
+    assert [fit.cut_off for fit in view.fits] == [False, False, True, True]
+    test = AppTest.from_file(str(Path(page.__file__)), default_timeout=30)
+    test.query_params["run"] = str(found["id"])
+    test.run()
+    assert not test.exception
+    assert any("cut off 2 of 4 fits" in shown.value for shown in test.warning)
+
+
+def test_run_whose_own_model_was_cut_off_says_so(db: Engine, data: Path, tmp_path: Path) -> None:
+    seed = 7  # Not one of cross-validation's.
+    (tmp_path / f"slow-{seed}").touch()
+    result = run(data, "--seed", str(seed))
+
+    assert result.exit_code == 0, result.output
+    [found] = query(db, "SELECT run_key FROM runs")
+    for output in (result.output, mlteam("status", found["run_key"]).output):
+        assert "CUT OFF by the time limit" in output
+        assert "Not complete" not in output  # Every fold finished.
