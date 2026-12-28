@@ -241,6 +241,63 @@ def test_unsupported_reply_is_refused(content: dict[str, Any], problem: str) -> 
         check(content)
 
 
+# What the engineer writes for a count of each ticket. Learning it in train.py is sound: that file
+# gets only the other folds' rows. In predict.py it would be learned from the rows being predicted.
+COUNTED = 'table["Ticket"].map(table.groupby("Ticket").size())'
+SAVED = 'features["Ticket"].map(counts).fillna(0)'
+COUNTED_AGAIN = 'features["Ticket"].map(features.groupby("Ticket").size())'
+
+
+def ticket_counts(predicting: str) -> Case:
+    return build(
+        code_diff=f"""--- a/predict.py
++++ b/predict.py
+@@ -26,2 +26,3 @@
+     rows = pd.read_parquet(args.input)
+     features = rows.drop(columns=[ROW_ID])
++    features["TicketCount"] = {predicting}
+--- a/train.py
++++ b/train.py
+@@ -39,3 +39,4 @@
+     table = pd.read_parquet(data)
+     table = table.drop(columns=settings["drop_columns"]).dropna(subset=[target])
++    table["TicketCount"] = {COUNTED}
+     print(f"Training on {{len(table)}} rows with {{settings}}")
+"""
+    )
+
+
+def held_out_fit(quote: str) -> dict[str, Any]:
+    """What a real critic said of sound code, in the T2.11 run and when that was reproduced."""
+    what = (
+        "The feature is calculated before folds are made using every row, including rows later "
+        "predicted as held out."
+    )
+    return reply(concern(kind="held_out_fit", what=what, quote=quote), held_out_fit="concern")
+
+
+def test_what_train_py_fits_is_not_a_leak() -> None:
+    with pytest.raises(ValueError, match=r"from train\.py, which gets only the rows of the other"):
+        check(held_out_fit(f'+    table["TicketCount"] = {COUNTED}'), ticket_counts(SAVED))
+
+
+def test_what_predict_py_fits_on_its_input_is_still_a_leak() -> None:
+    check(held_out_fit(COUNTED_AGAIN), ticket_counts(COUNTED_AGAIN))
+    # Nor does the check touch other concerns about train.py, or a file that both scripts import.
+    check(LEAKED)
+    check(reply(concern(kind="other", quote=COUNTED)), ticket_counts(SAVED))
+    helper = "--- /dev/null\n+++ b/features.py\n@@ -0,0 +1 @@\n+counts = rows.groupby(key).size()\n"
+    shared = build(code_diff=helper + ticket_counts(SAVED).code_diff)
+    check(held_out_fit("counts = rows.groupby(key).size()"), shared)
+
+
+def test_prompt_says_that_train_py_never_gets_held_out_rows() -> None:
+    prompt = critic.prompt(ticket_counts(SAVED))
+    assert "only the rows of the other folds" in prompt
+    assert "the held-out rows are not in it" in prompt
+    assert "all rows before they are split" not in prompt  # It suggested the false alarm.
+
+
 @pytest.mark.parametrize("field", ["what", "quote"])
 def test_blank_text_is_refused(field: str) -> None:
     with pytest.raises(ValidationError, match=field):
