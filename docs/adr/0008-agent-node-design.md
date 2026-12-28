@@ -10,7 +10,7 @@ Status: accepted (Dec 18, 2026)
 - Every node returns a validated schema; two retries, then fail.
 - The loop is a graph of its own, `mlteam improve`, after the graph of `mlteam run` (#101). The acceptance rule needs `min_gain` and the guards' limits, which the user sets from the baseline's measured noise, so a person comes between the two. The criteria are fixed when the first round starts.
 - The loop's counters are worked out from Postgres each time, not kept in the graph's checkpoint, so a resumed command cannot count twice.
-- The critic gets a fresh context with evidence only. It answers a fixed list of leakage questions, adapted from RD-Agent, and flags concerns; it never decides (ADR 0007).
+- The critic gets a fresh context with evidence only. It answers a fixed list of leakage questions, adapted from RD-Agent, and flags concerns; it never decides (ADR 0007). It is told that `train.py` never gets a held-out row, and code refuses a `held_out_fit` concern that rests on that file alone (#115).
 - The lead picks from the policy's allowed list or stops; code checks the pick again after its reply. A shadow rule picks by the evidence order of planning doc 5.1b, and the lab notebook records both picks and whether they differ (#95).
 - Model per node: Sonnet for lead, engineer, researcher, critic; Haiku for write-ups and logs (prices to be rechecked). The provider is chosen per node too, with Anthropic as the default: see [ADR 0010](0010-llm-providers.md).
 

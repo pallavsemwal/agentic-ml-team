@@ -8,7 +8,9 @@ the scores and the guard measurements. A case has no place for the verdict, the 
 other proposals or the notebook (planning doc 9.2), and each question is a single new message. The
 criteria and scores are evidence, so the critic could work out the ruling; it is not told it.
 
-**What it says** must rest on the case: every concern quotes it, and code checks the quote. The
+**What it says** must rest on the case: every concern quotes it, and code checks the quote.
+``cross_validation`` gives ``train.py`` no row that it holds out, so nothing in that file can be
+``HELD_OUT_FIT``. A diff does not show this. The prompt says it, and code checks it too. The
 leakage questions are adapted from RD-Agent's check of whether an experiment's evaluation can be
 trusted (``exp_feedback`` in its data science scenario, MIT licence). There the answer can reject
 the experiment; here it is only a concern.
@@ -183,9 +185,10 @@ QUESTIONS = {
         "going by the brief and the column names?"
     ),
     Leak.HELD_OUT_FIT: (
-        "is anything (a scaler, an encoder, imputation, feature selection, early stopping, "
-        "tuning) fitted on the rows being predicted, or on all rows before they are split? If it "
-        "uses no target and new data would be treated the same way, it is minor."
+        "is anything (a scaler, an encoder, imputation, bin edges, counts, feature selection) "
+        "fitted on the rows being predicted? Look at what predict.py learns from its own input: "
+        "what train.py fits, it fits on training rows only. If it uses no target and new data "
+        "would be treated the same way, it is minor."
     ),
     Leak.INCONSISTENT_PREDICTION: (
         "are held-out rows prepared or predicted differently from how new data would be?"
@@ -199,6 +202,10 @@ QUESTIONS = {
         "something that does not match the metric?"
     ),
 }
+
+
+# The file that is run on the training rows alone.
+TRAINING = "train.py"
 
 
 class LeakAnswer(Strict):
@@ -246,9 +253,12 @@ def prompt(case: Case) -> str:
         "scored. Look for reasons not to trust the result. You flag concerns for review; a fixed "
         "rule decides whether the change is accepted, so do not recommend accepting or rejecting "
         "it.\n\n"
-        "How it was scored: the rows are split into folds. For each fold and seed, the code "
-        "trains on the other folds and then predicts the fold's rows, which it gets without the "
-        "target. Our evaluator, not this code, makes the folds and computes the losses. Champion "
+        "How it was scored: our evaluator, not this code, first splits the rows into folds, and "
+        "it computes the losses. For each fold and seed, it runs train.py anew on a file with "
+        "only the rows of the other folds. So the whole table that train.py reads is training "
+        "rows: the held-out rows are not in it, and nothing fitted on it has seen them. Then "
+        "predict.py gets the held-out rows, without the target, just as it would get new rows, "
+        "and with only what that run of train.py saved. Champion "
         "and candidate have the same folds and seeds. Every metric is given as a loss, so lower is "
         "better (accuracy is the share of wrong predictions), and a gain is the champion's loss "
         "minus the candidate's. s_row and s_seed are the spread of the gain over rows and seeds, "
@@ -280,6 +290,9 @@ def check_reply(case: Case) -> Callable[[CriticReply], None]:
     # Text as it was given too, since JSON escapes quotation marks and line breaks.
     texts = (_evidence(case), *case.proposal.model_dump().values(), case.method.brief)
     evidence = [_one_line(storable(text)) for text in texts]
+    # The same without train.py, which never gets a held-out row.
+    of_predicting = case.model_copy(update={"code_diff": _without(TRAINING, case.code_diff)})
+    held_out = [_one_line(storable(text)) for text in (_evidence(of_predicting), *texts[1:])]
 
     def check(reply: CriticReply) -> None:
         if sorted(answer.check for answer in reply.leakage) != sorted(Leak):
@@ -299,8 +312,21 @@ def check_reply(case: Case) -> Callable[[CriticReply], None]:
                 raise ValueError(
                     f"the quote {concern.quote!r} is not in the evidence; copy one line exactly"
                 )
+            if concern.kind == Leak.HELD_OUT_FIT and not any(quote in text for text in held_out):
+                raise ValueError(
+                    f"the quote {concern.quote!r} is from {TRAINING}, which gets only the rows of "
+                    f"the other folds, so what it fits has not seen the held-out rows. Quote what "
+                    f"is fitted on the rows being predicted, or answer {Leak.HELD_OUT_FIT} with "
+                    "clear and leave out the concern. Check your other answers for the same mistake"
+                )
 
     return check
+
+
+def _without(name: str, diff: str) -> str:
+    """The diff without its part on one file."""
+    parts = re.split(r"^(?=--- .+\n\+\+\+ )", diff, flags=re.MULTILINE)
+    return "".join(part for part in parts if f"\n+++ b/{name}\n" not in part)
 
 
 def _one_line(text: str) -> str:
