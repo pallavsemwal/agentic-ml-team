@@ -454,6 +454,36 @@ def test_it_sees_what_came_of_every_earlier_proposal(
 
 
 @pytest.mark.slow
+def test_it_is_told_what_was_tried_and_what_is_queued(
+    db: Engine, run_id: UUID, ask: Ask, claude: FakeClaude
+) -> None:
+    def told() -> str:
+        return sent(claude).split("The ideas that were tried or are queued:\n")[1]
+
+    broken = item(fill("sibsp"), hypothesis="Ages differ by siblings")
+    again = item(other("Stack a linear model."))
+    claude.script(
+        "propose", Reply(reply(AGE, STACK, broken)), Reply(reply(again, SETTINGS)),
+        Reply(reply(AGE, AGE)),
+    )  # fmt: skip
+    ask()
+    assert told() == "Already tried:\n- none\nAlready queued:\n- none"
+    finish(db, run_id, "P1", Outcome.REJECTED)
+    finish(db, run_id, "P3", Outcome.IMPLEMENTATION_FAILED)
+    near, _ = ask(round=2)
+    assert near.repeats == "P2"
+    ask(round=3)
+    # Neither the refused P4 nor the untested P3 is an idea of its own to stay away from.
+    assert told() == (
+        "Already tried:\n"
+        f"- P1: {json.dumps(AGE['change'])} (tested: it did not beat the champion)\n"
+        "Already queued:\n"
+        f"- P2: {json.dumps(STACK['change'])} (not run yet)\n"
+        f"- P5: {json.dumps(SETTINGS['change'])} (not run yet)"
+    )
+
+
+@pytest.mark.slow
 def test_what_it_sees_is_aggregates_only(
     db: Engine, run_id: UUID, ask: Ask, claude: FakeClaude
 ) -> None:
