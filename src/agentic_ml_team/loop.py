@@ -858,6 +858,7 @@ def _case(team: Team, session: Session, record: ProposalRecord, experiment_id: U
             brief=run.brief,
             target=team.spec.problem.target,
             columns=team.spec.data.columns,
+            dropped_columns=proposals.Config.model_validate(record.config).drop_columns,
             primary_metric=team.judge.primary_metric,
             rows=len(champion.row_ids),
             n_folds=team.n_folds,

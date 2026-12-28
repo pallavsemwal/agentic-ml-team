@@ -171,6 +171,7 @@ def _score_fold(
     held_out = folds.rows_in(fold)
     labels = table.column(rules.target)
     classes = class_names(labels.take(pa.array(folds.rows)))
+    table, files = without_dropped(table, files)
     work = evaluation_dir / "work"
     work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
@@ -211,6 +212,20 @@ def _score_fold(
 def class_names(labels: pa.ChunkedArray) -> list[str]:
     """The target's classes as text, in the order of their values."""
     return [str(value) for value in sorted(set(labels.to_pylist()) - {None})]
+
+
+def without_dropped(table: pa.Table, files: dict[str, str]) -> tuple[pa.Table, dict[str, str]]:
+    """The data without the columns that a job's settings drop, and the job's files, whose settings
+    then have none left to drop.
+
+    Dropping them is not left to the training code, which an agent may have rewritten (#121). The
+    experiment keeps its own files, with the columns named, and its hash is of those.
+    """
+    settings = json.loads(files["settings.json"])
+    if not settings["drop_columns"]:
+        return table, files
+    kept = table.drop_columns(settings["drop_columns"])
+    return kept, files | {"settings.json": json.dumps(settings | {"drop_columns": []})}
 
 
 def hash_files(files: dict[str, str]) -> str:

@@ -236,6 +236,8 @@ champion fails, another proposes two to four changes, and the lead picks one fro
 allows. The ML engineer builds it and tries it on a sample. It is then scored on the champion's folds
 and seeds, and the acceptance rule decides whether it becomes the champion. Last, the critic looks for
 reasons not to trust the result; it gets the evidence without the ruling, and changes nothing.
+Columns that the champion drops are taken out of the data before a proposal's code gets it, and the
+diagnosis leaves them out.
 
 Before the first round:
 

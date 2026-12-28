@@ -283,6 +283,7 @@ class Refit:
     rows: int
     classes: list[str]  # The target's, as cross-validation named them.
     package: str
+    dropped: tuple[str, ...]  # Columns that its code never gets.
 
 
 def latest_champion(session: Session, run_id: UUID) -> Champion | None:
@@ -353,6 +354,7 @@ def score_test_set(
         if refit is None:
             value = evaluator.score(resolved, table, rows, locked.target, locked.metric)
         else:
+            table = table.drop_columns(list(refit.dropped))
             value = evaluator.score_classes(
                 resolved, table, rows, locked.target, locked.metric, refit.classes
             )

@@ -10,7 +10,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
@@ -34,6 +34,7 @@ from agentic_ml_team.store import (
     Result,
     RowLoss,
     Run,
+    Training,
 )
 from fake_claude import FakeClaude, Reply
 
@@ -81,6 +82,20 @@ def run(db: Engine, data: Path, runs_root: Path) -> Run:
                 probabilities = np.column_stack([1 - positive, positive])
                 _record(session, experiment.id, fold, seed, rows, truth[rows], probabilities)
         session.add(Champion(run_id=run.id, number=1, experiment_id=experiment.id))
+        job = LogicalJob(
+            id=uuid4(), experiment_id=experiment.id, split=JobSplit.HOLDOUT, fold=0, seed=0
+        )
+        attempt = Attempt(
+            id=uuid4(), logical_job_id=job.id, number=1, state=AttemptState.FINISHED,
+            submission_id=str(uuid4()),
+        )  # fmt: skip
+        training = Training(
+            attempt_id=attempt.id, preset="medium_quality", time_limit_s=60, dropped_columns=[],
+            reason="r",
+        )  # fmt: skip
+        for row in (job, attempt, training):
+            session.add(row)
+            session.flush()
     return run
 
 
@@ -151,6 +166,22 @@ def test_only_development_rows_are_read(db: Engine, run: Run, data: Path) -> Non
             evidence.predictions.probabilities[:, seed], evidence.predictions.truth
         )
         assert evidence.predictions.losses["log_loss"][:, seed] == pytest.approx(expected)
+
+
+def test_columns_that_the_champion_drops_are_left_out(
+    db: Engine, run: Run, data: Path, claude: FakeClaude
+) -> None:
+    # The model fails in Rome, but no model may use the city.
+    with Session(db) as session, session.begin():
+        [training] = session.scalars(select(Training))
+        training.dropped_columns = [{"name": "city", "reason": "known only afterwards"}]
+    with Session(db) as session:
+        evidence = diagnostics.load(session, run, data)
+    assert evidence.features.column_names == ["id"]
+    report = ask(db, run, data).report
+    assert not [finding for finding in report.findings if "city" in finding.columns]
+    assert "city" not in report.not_covered
+    assert all("city" not in str(body["messages"]) for _, body in claude.requests)
 
 
 def test_unusable_reply_is_asked_for_twice_more_and_then_fails(

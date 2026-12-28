@@ -40,7 +40,12 @@ from sqlalchemy.orm import Session
 
 from agentic_ml_team import baseline, notebook, proposals
 from agentic_ml_team.config import Settings
-from agentic_ml_team.cross_validation import TRAINING_METRIC, class_names, hash_files
+from agentic_ml_team.cross_validation import (
+    TRAINING_METRIC,
+    class_names,
+    hash_files,
+    without_dropped,
+)
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
 from agentic_ml_team.execution import Executor, Tried
@@ -285,10 +290,12 @@ def prompt(
     problem: str | None,
 ) -> str:
     """``code`` is what the agent changes: the champion's, or its own that failed."""
+    dropped = json.loads(code.get(SETTINGS, "{}")).get("drop_columns", [])
     facts = {
         "brief": spec.problem.brief,
         "target": spec.problem.target,
-        "columns": [column.model_dump() for column in spec.data.columns],
+        "columns": [c.model_dump() for c in spec.data.columns if c.name not in dropped],
+        "dropped_columns": dropped,
         "data_summary": spec.data.summary,
         "data_findings": [finding.model_dump() for finding in spec.data.findings],
         "proposal": {
@@ -309,6 +316,9 @@ def prompt(
         "--artifacts <folder>. The input has the columns below without the target, plus "
         "mlteam_row_id. The artifacts are the package folder that train.py left for that fold. The "
         "output has mlteam_row_id and one probability_<class> column for each class.\n"
+        "- The dropped_columns are taken out of the data before train.py and predict.py get it, "
+        "and drop_columns in settings.json is then an empty list. Code that reads one of them "
+        "fails.\n"
         "- Python files next to predict.py in the package can be imported by it. If you add a "
         "file that predict.py imports, train.py must copy it to the package too.\n\n"
         "Rules:\n"
@@ -658,14 +668,14 @@ def _try(
     labels = rows.column(settings["target"])
     fitted, checked = sample(labels, options.rows)
     settings |= {"time_limit_s": min(settings["time_limit_s"], options.time_limit_s), "seed": 0}
-    files = code.files | {SETTINGS: json.dumps(settings)}
+    given, files = without_dropped(rows, code.files | {SETTINGS: json.dumps(settings)})
     folder = evaluation_dir / "work"
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix="build-", dir=folder, ignore_cleanup_errors=True
     ) as temporary:
         path = Path(temporary) / "train.parquet"
-        pq.write_table(rows.take(pa.array(fitted)), path)
+        pq.write_table(given.take(pa.array(fitted)), path)
         tried = executor.build(
             work.run.id,
             work.experiment.id,
@@ -690,7 +700,7 @@ def _try(
         evaluator.probabilities(
             package,
             artifacts,
-            rows,
+            given,
             checked,
             settings["target"],
             class_names(labels.take(pa.array(fitted))),

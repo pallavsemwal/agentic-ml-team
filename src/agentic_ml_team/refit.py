@@ -24,6 +24,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import engineer, graph, jobs, scoring
+from agentic_ml_team.cross_validation import without_dropped
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.frozen import development_folds, require_rules
@@ -92,7 +93,9 @@ def _refit(
         package, classes = _done(session, experiment), _classes(session, experiment)
     rows = development_folds(evaluation_dir, rules).rows
     name = f"Champion {champion.number} (experiment {experiment.number})"
-    made = Refit(champion.number, experiment.number, len(rows), classes, package or "")
+    settings = json.loads(candidate.files["settings.json"])
+    dropped = tuple(settings["drop_columns"])
+    made = Refit(champion.number, experiment.number, len(rows), classes, package or "", dropped)
     if package is not None:
         say(f"{name} was already trained on all {len(rows)} development rows")
         return made
@@ -105,8 +108,8 @@ def _refit(
     if hash_data(data) != run.data_hash:
         raise ScoringError("the data is not the version this run used")
     say(f"Training {name} on all {len(rows)} development rows. The test set is not used for this")
-    settings = json.loads(candidate.files["settings.json"])
-    files = candidate.files | {"settings.json": json.dumps(settings | {"seed": SEED})}
+    seeded = candidate.files | {"settings.json": json.dumps(settings | {"seed": SEED})}
+    table, files = without_dropped(read_table(data), seeded)
     training = TrainingSettings(
         preset=settings["preset"],
         time_limit_s=settings["time_limit_s"],
@@ -122,7 +125,7 @@ def _refit(
         prefix="refit-", dir=work, ignore_cleanup_errors=True
     ) as folder:
         path = Path(folder) / "train.parquet"
-        pq.write_table(read_table(data).take(pa.array(rows)), path)
+        pq.write_table(table.take(pa.array(rows)), path)
         trained = executor.refit(run.id, experiment.id, path, files, limits, training)
     tag = f"mlteam-package:{run.id}-final-x{experiment.number}-{trained.number}"
     package = executor.package(trained.output / "package", tag)

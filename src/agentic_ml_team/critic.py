@@ -73,6 +73,8 @@ class Method(Strict):
     brief: str
     target: str
     columns: list[Column]
+    # Of these, the ones that were taken out of the data before the candidate's code got it.
+    dropped_columns: list[str]
     primary_metric: str
     rows: int
     n_folds: int
@@ -258,7 +260,10 @@ def prompt(case: Case) -> str:
         "only the rows of the other folds. So the whole table that train.py reads is training "
         "rows: the held-out rows are not in it, and nothing fitted on it has seen them. Then "
         "predict.py gets the held-out rows, without the target, just as it would get new rows, "
-        "and with only what that run of train.py saved. Champion "
+        "and with only what that run of train.py saved. The columns in method.dropped_columns "
+        "were taken out of the data before either script got it, in training and in predicting. "
+        "So no feature can hold anything of them, whatever the code or the data's description "
+        "says, and they are no reason for a concern or for cannot_tell. Champion "
         "and candidate have the same folds and seeds. Every metric is given as a loss, so lower is "
         "better (accuracy is the share of wrong predictions), and a gain is the champion's loss "
         "minus the candidate's. s_row and s_seed are the spread of the gain over rows and seeds, "

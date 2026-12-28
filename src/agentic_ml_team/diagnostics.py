@@ -35,6 +35,7 @@ import pyarrow.types as pt
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentic_ml_team import proposals
 from agentic_ml_team.cross_validation import loss_table
 from agentic_ml_team.frozen import require_rules
 from agentic_ml_team.metrics import ROW_LOSSES
@@ -409,7 +410,11 @@ class Evidence:
 
 
 def load(session: Session, run: Run, data: Path) -> Evidence:
-    """The run's current champion: its predictions from cross-validation, and those rows' data."""
+    """The run's current champion: its predictions from cross-validation, and those rows' data.
+
+    Columns that the champion drops are left out. No model may use them, so a failure that they
+    describe would only send proposals after a column that is gone (#121).
+    """
     champion = session.scalars(
         select(Champion).where(Champion.run_id == run.id).order_by(Champion.number.desc()).limit(1)
     ).one_or_none()
@@ -419,6 +424,7 @@ def load(session: Session, run: Run, data: Path) -> Evidence:
         raise ScoringError("the data is not the version this run used")
     target = require_rules(session, run.data_hash).target
     experiment_id = champion.experiment_id
+    dropped = proposals.load_parent(session, run).config.drop_columns
     losses = {}
     for metric in ROW_LOSSES:
         rows, losses[metric] = loss_table(session, experiment_id, metric)
@@ -430,7 +436,7 @@ def load(session: Session, run: Run, data: Path) -> Evidence:
     return Evidence(
         champion.number,
         experiment_id,
-        table.drop_columns([target]),
+        table.drop_columns([target, *dropped]),
         Predictions(classes, truth, probabilities, losses),
     )
 
