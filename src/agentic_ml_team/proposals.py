@@ -9,9 +9,13 @@ proposal must hold its code to the change that was declared.
 **Repeats** (planning doc 7.2). The fingerprint covers the parent, the proposal type, the change in
 normal form and the effective configuration. Wording, the names of new features and the order of
 things that have no order make no difference; anything else does. A change given only in words
-(``OtherChange``) has no fingerprint and is never refused: testing a possible repeat is better than
-losing a new idea. An idea whose experiment failed for technical reasons was never tested, so it
-may be proposed again (8.3).
+(``OtherChange``) has no fingerprint. An idea whose experiment failed for technical reasons was
+never tested, so it may be proposed again (8.3).
+
+**Near-repeats** (#126) are refused in the same way: the same idea with another number or in other
+words (``near_repeats``). Like exact ones, they are of proposals to the same champion, as an idea
+may work on another. A change in words that was accepted is the exception: every later champion has
+it. ``ideas`` lists what a new proposal is compared with, for the proposer.
 
 **Records.** ``record`` writes a reply's proposals to Postgres and refuses the repeats, and
 ``refusals`` counts them from there, so the counters survive a restart. Each refusal is in the lab
@@ -30,10 +34,10 @@ from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import AfterValidator, ConfigDict, Field, model_validator
-from sqlalchemy import func, or_, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import notebook
+from agentic_ml_team import near_repeats, notebook
 from agentic_ml_team.baseline import Options
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.spec import Preset, Strict
@@ -263,7 +267,9 @@ class SplitChange(Strict):
 
 
 class OtherChange(Strict):
-    """Any change the others cannot express. It is too unclear to compare, so never a repeat."""
+    """Any change the others cannot express. It has no fingerprint: only its words say whether it
+    is a near-repeat.
+    """
 
     type: Literal["other"]
     description: Text
@@ -360,7 +366,7 @@ class Proposal:
     fingerprint: str | None
     cost_usd: Decimal
     gated_actions: frozenset[GatedAction] = frozenset()
-    # The earlier proposal it repeats. It is then refused for good.
+    # The earlier proposal it repeats, exactly or nearly. It is then refused for good.
     repeats: str | None = None
 
 
@@ -587,7 +593,8 @@ def record(
     rules: Rules,
     price: Callable[[Config], Decimal],
 ) -> list[Proposal]:
-    """Record one reply's proposals, in order, and refuse those that repeat an earlier one.
+    """Record one reply's proposals, in order, and refuse those that repeat an earlier one, exactly
+    or nearly.
 
     ``round`` counts the campaign's rounds from 1, and ``turn`` how often proposals were asked for
     in the round. A turn is recorded once: a step that is resumed after it was recorded gets what
@@ -605,7 +612,9 @@ def record(
     )
     for number, (draft, config) in enumerate(zip(drafts, configs, strict=True), (last or 0) + 1):
         key = fingerprint(draft, parent, rules)
-        repeated = None if key is None else _find_repeated(session, run_id, key)
+        repeated, why = None if key is None else _find_repeated(session, run_id, key), None
+        if repeated is None:
+            repeated, why = _find_nearly_repeated(session, run_id, draft, config, parent, rules)
         row = ProposalRecord(
             id=uuid4(),
             run_id=run_id,
@@ -625,7 +634,7 @@ def record(
         session.add(row)
         session.flush()
         if repeated is not None:
-            _note_refusal(session, row, repeated)
+            _note_refusal(session, row, repeated, why)
     made = recorded(session, run_id, round=round, turn=turn)
     reasons = {
         proposal.id: draft.reason
@@ -711,38 +720,130 @@ def refusals(session: Session, run_id: UUID, round: int) -> Refusals:
     return Refusals(session.scalar(in_a_row) or 0, session.scalar(total) or 0)
 
 
-def _find_repeated(session: Session, run_id: UUID, key: str) -> ProposalRecord | None:
-    """The first proposal with the fingerprint that was let through and was tested, or may be."""
-    return session.scalar(
-        select(ProposalRecord)
+def _standing(run_id: UUID) -> Select[ProposalRecord, Outcome | None]:
+    """The run's proposals that were let through and were tested, or may be, with the status of
+    their experiments.
+    """
+    return (
+        select(ProposalRecord, Experiment.status)
         .outerjoin(Experiment, Experiment.id == ProposalRecord.experiment_id)
         .where(
             ProposalRecord.run_id == run_id,
-            ProposalRecord.fingerprint == key,
             ProposalRecord.repeats_id.is_(None),
             or_(Experiment.id.is_(None), Experiment.status.not_in(_UNTESTED)),
         )
         .order_by(ProposalRecord.number)
-        .limit(1)
     )
 
 
-def _note_refusal(session: Session, row: ProposalRecord, repeated: ProposalRecord) -> None:
-    """Put the refusal in the notebook. It has no status: nothing was tested."""
+def _find_repeated(session: Session, run_id: UUID, key: str) -> ProposalRecord | None:
+    """The first proposal with the fingerprint that was let through and was tested, or may be."""
+    same = _standing(run_id).where(ProposalRecord.fingerprint == key).limit(1)
+    found: ProposalRecord | None = session.scalar(same)
+    return found
+
+
+def _find_nearly_repeated(
+    session: Session,
+    run_id: UUID,
+    draft: ProposalDraft,
+    config: Config,
+    parent: Parent,
+    rules: Rules,
+) -> tuple[ProposalRecord | None, str | None]:
+    """The first such proposal that the draft nearly repeats, and why it counts as the same."""
+    same_type = _standing(run_id).where(ProposalRecord.type == draft.change.type)
+    for row, status in session.execute(same_type):
+        same_champion = row.parent_id == parent.experiment_id
+        why = None
+        if isinstance(draft.change, OtherChange):
+            if same_champion or status == Outcome.ACCEPTED:
+                usable = rules.columns - {rules.target, *parent.config.drop_columns}
+                earlier = row.draft["change"]["description"]
+                why = near_repeats.why_words(draft.change.description, earlier, usable)
+        elif same_champion:
+            before = Config.model_validate(row.config)
+            if isinstance(draft.change, FeatureChange):
+                made, earlier_made = (_made(after, parent.config) for after in (config, before))
+                why = near_repeats.why_features(made, earlier_made)
+            elif isinstance(draft.change, SettingsChange):
+                why = near_repeats.why_settings(
+                    (config.preset, config.time_limit_s), (before.preset, before.time_limit_s)
+                )
+        if why is not None:
+            return row, why
+    return None, None
+
+
+def _made(after: Config, before: Config) -> dict[str, Any]:
+    """What a feature change made, in normal form. Names of new features are left out."""
+    new = [value for name, value in after.features.items() if before.features.get(name) != value]
+    filled = {
+        name: value for name, value in after.filled.items() if before.filled.get(name) != value
+    }
+    return {"features": _sorted(new), "filled": filled}
+
+
+@dataclass(frozen=True)
+class Idea:
+    """An earlier proposal that a new one may not repeat, or should not without a reason."""
+
+    id: str
+    change: dict[str, Any]
+    outcome: str
+    # Not tested yet: it waits for the lead to pick it, or it is being tested.
+    queued: bool
+    # It was rejected against an earlier champion, so it is not refused.
+    earlier_champion: bool
+
+
+def ideas(session: Session, run_id: UUID) -> list[Idea]:
+    """The run's ideas that were tried or are queued, oldest first: for the proposer.
+
+    Refused proposals are left out, as they repeat one of these, and so are ideas that were never
+    tested for technical reasons. So is what was never picked while an earlier champion stood: the
+    lead does not get it any more, so it may be proposed again.
+    """
+    champion = load_parent(session, session.get_one(Run, run_id)).experiment_id
+    found = []
+    for row, status in session.execute(_standing(run_id)):
+        current = row.parent_id == champion
+        if status is None and not current:
+            continue
+        outcome = notebook.MEANING[status or Outcome.PENDING]
+        judged = status in (Outcome.ACCEPTED, Outcome.REJECTED)
+        old = not current and status != Outcome.ACCEPTED
+        found.append(Idea(_name(row), row.draft["change"], outcome, not judged, old))
+    return found
+
+
+def _note_refusal(
+    session: Session, row: ProposalRecord, repeated: ProposalRecord, why: str | None
+) -> None:
+    """Put the refusal in the notebook. It has no status: nothing was tested. ``why`` says why a
+    near-repeat counts as one.
+    """
     status = Outcome.PENDING
     if repeated.experiment_id is not None:
         status = session.get_one(Experiment, repeated.experiment_id).status
     counted = refusals(session, row.run_id, row.round)
+    if why is None:
+        what = f"it repeats {_name(repeated)} ({notebook.MEANING[status]})"
+    else:
+        what = (
+            f"it nearly repeats {_name(repeated)} ({notebook.MEANING[status]}), as {why}. "
+            f"The hypothesis of {_name(repeated)}: {repeated.hypothesis.rstrip('.')}"
+        )
     notebook.record(
         session,
         row.parent_id,
         notebook.EntryKind.DECISION,
         "propose",
-        f"Refused {_name(row)} without evaluating it: it repeats "
-        f"{_name(repeated)} ({notebook.MEANING[status]}). Its hypothesis: {row.hypothesis}",
+        f"Refused {_name(row)} without evaluating it: {what}. Its hypothesis: {row.hypothesis}",
         details={
             "proposal": _name(row),
             "repeats": _name(repeated),
+            "nearly_because": why,
             "type": row.type,
             "round": row.round,
             "refusals": {"in_a_row": counted.in_a_row, "total": counted.total},

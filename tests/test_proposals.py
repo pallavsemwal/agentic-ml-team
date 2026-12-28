@@ -81,6 +81,8 @@ def drop(*columns: str) -> dict[str, Any]:
 
 FAMILY = features(add("family", "sum", "sibsp", "parch"))
 OTHER = {"type": "other", "description": "Stack a linear model on top"}
+SIGMOID = {"type": "other", "description": "Fit a sigmoid calibrator on out-of-fold predictions"}
+ISOTONIC = {"type": "other", "description": "Correct the probabilities by isotonic regression"}
 
 
 def content(change: dict[str, Any], **more: Any) -> dict[str, Any]:
@@ -304,7 +306,7 @@ def test_the_parent_and_its_configuration_are_part_of_the_fingerprint() -> None:
     assert len({key(FAMILY), *(key(FAMILY, parent) for parent in others)}) == 4
 
 
-def test_a_change_in_words_only_has_no_fingerprint_and_is_never_a_repeat() -> None:
+def test_a_change_in_words_only_has_no_fingerprint_for_the_policy_to_compare() -> None:
     assert key(OTHER) is None
     one, two = (proposals.Proposal(name, None, Decimal(1)) for name in ("P1", "P2"))
     campaign = Campaign(remaining_usd=Decimal(5))
@@ -421,9 +423,9 @@ def test_a_repeat_is_refused_counted_and_in_the_notebook(db: Engine, run: Run) -
 
 def test_two_equal_proposals_in_one_reply_are_a_repeat(db: Engine, run: Run) -> None:
     assert [p.repeats for p in propose(db, run, FAMILY, FAMILY, OTHER, OTHER)] == [
-        None, "P1", None, None,
+        None, "P1", None, "P3",
     ]  # fmt: skip
-    assert refusals(db, run) == (0, 1)  # Another proposal was let through after it.
+    assert refusals(db, run) == (1, 2)  # P3 was let through between the two.
 
 
 def test_recording_a_reply_again_counts_once(db: Engine, run: Run) -> None:
@@ -486,6 +488,104 @@ def test_only_an_idea_that_was_never_tested_may_be_proposed_again(
     assert compact.proposal_type == "features"
     if not untested:
         assert f"P1 ({notebook.MEANING[outcome]})" in entries[-1].summary
+
+
+def test_a_near_repeat_is_refused_with_the_earlier_idea_named(db: Engine, run: Run) -> None:
+    [first] = propose(db, run, SIGMOID)
+    [again] = propose(db, run, ISOTONIC, turn=2)
+    assert (again.repeats, again.fingerprint) == ("P1", None)
+    assert refusals(db, run) == (1, 1)  # It counts as an exact repeat does.
+    campaign = Campaign(remaining_usd=Decimal(5), refusals_in_a_row=1, refusals=1)
+    assert review([first, again], campaign, LIMITS).allowed == (first,)
+    with Session(db) as session:
+        [entry] = notebook.search_run(session, run.id, limit=9)
+    assert entry.summary == (
+        "Refused P2 without evaluating it: it nearly repeats P1 (not run yet), as both are "
+        "probability calibration. The hypothesis of P1: Families travel and survive together. "
+        "Its hypothesis: Families travel and survive together"
+    )
+    assert entry.details["repeats"] == "P1"
+    assert entry.details["nearly_because"] == "both are probability calibration"
+
+
+@pytest.mark.parametrize(
+    ("one", "near", "different"),
+    [
+        (SIGMOID, ISOTONIC, {"type": "other", "description": "Calibrate by ticket"}),
+        (
+            features(add("x", "bin", "fare", bins=4)),
+            features(add("y", "bin", "fare", bins=5)),
+            features(add("y", "bin", "age", bins=4)),
+        ),
+        (settings(time_limit_s=100), settings(time_limit_s=105), settings(time_limit_s=50)),
+        # Every different column counts, so only an exact repeat is one here.
+        (drop("fare"), drop("fare"), drop("fare", "age")),
+        (
+            features(fill("age", "mean")),
+            features(fill("age", "mean")),
+            features(fill("age", "median")),
+        ),
+    ],
+)  # fmt: skip
+def test_near_repeats_of_each_type(
+    db: Engine, run: Run, one: dict[str, Any], near: dict[str, Any], different: dict[str, Any]
+) -> None:
+    # In one reply, too.
+    assert [p.repeats for p in propose(db, run, one, near, different)] == [None, "P1", None]
+
+
+def test_a_column_that_the_champion_drops_does_not_tell_ideas_apart(db: Engine, run: Run) -> None:
+    without = {"type": "other", "description": "Calibrate with isotonic regression. Never use id"}
+    assert [p.repeats for p in propose(db, run, SIGMOID, without)] == [None, "P1"]
+
+
+def finish(db: Engine, run: Run, status: Outcome, *, champion: bool = False) -> None:
+    """End the experiment of the run's last proposal, or the champion that another one made."""
+    with Session(db) as session, session.begin():
+        record = session.query(ProposalRecord).order_by(ProposalRecord.number.desc()).first()
+        assert record is not None
+        experiment = Experiment(
+            id=uuid4(), run_id=run.id, number=record.number + 1, hypothesis="h", config_hash="c2",
+            parent_id=record.parent_id, status=status,
+        )  # fmt: skip
+        session.add(experiment)
+        session.flush()
+        record.experiment_id = experiment.id
+        if champion:
+            session.add(Champion(run_id=run.id, number=2, experiment_id=experiment.id))
+
+
+@pytest.mark.parametrize("outcome", list(Outcome))
+def test_what_was_never_tested_is_no_near_repeat(db: Engine, run: Run, outcome: Outcome) -> None:
+    propose(db, run, SIGMOID)
+    finish(db, run, outcome)
+    untested = notebook.MEANING[outcome].startswith("untested")
+    assert propose(db, run, ISOTONIC, turn=2)[0].repeats == (None if untested else "P1")
+    with Session(db) as session:
+        listed = [idea.id for idea in proposals.ideas(session, run.id)]
+    assert listed == (["P2"] if untested else ["P1"])
+
+
+def test_ideas_after_a_new_champion(db: Engine, run: Run) -> None:
+    bags = {"type": "other", "description": "Bag five models"}
+    propose(db, run, FAMILY, SIGMOID)
+    finish(db, run, Outcome.REJECTED)
+    propose(db, run, bags, turn=2)
+    finish(db, run, Outcome.ACCEPTED, champion=True)
+    with Session(db) as session:
+        listed = proposals.ideas(session, run.id)
+    # P1 was never picked, and the lead does not get it any more.
+    assert [(idea.id, idea.queued, idea.earlier_champion) for idea in listed] == [
+        ("P2", False, True),
+        ("P3", False, False),
+    ]
+    # What was rejected may work on this champion. What was accepted is already in it.
+    more_bags = {"type": "other", "description": "Use bagging with ten models"}
+    made = propose(db, run, FAMILY, ISOTONIC, more_bags, round=2)
+    assert [p.repeats for p in made] == [None, None, "P3"]
+    with Session(db) as session:
+        queued = [idea.id for idea in proposals.ideas(session, run.id) if idea.queued]
+    assert queued == ["P4", "P5"]
 
 
 def test_an_accepted_proposal_is_the_next_parent(db: Engine, run: Run) -> None:

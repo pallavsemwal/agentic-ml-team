@@ -47,7 +47,7 @@ begin -> diagnose -> propose -> lead -> build -> score -> decide -> critique -> 
 | Step | What happens | Code |
 | --- | --- | --- |
 | **diagnose** | Scripts find where the champion fails, and an agent names likely causes. Once per champion | `diagnostics.py`, `diagnostician.py` |
-| **propose** | Two or three typed changes. Exact repeats are refused | `proposer.py`, `proposals.py` |
+| **propose** | Two or three typed changes. Exact and near-repeats are refused | `proposer.py`, `proposals.py` |
 | **lead** | Asks you for the approvals that are missing, then picks from what the policy allows, or stops. The notebook also has the shadow rule's pick | `lead.py`, `policy.py`, `approvals.py` |
 | **build** | The engineer writes the code and tries it on a sample, with up to `MLTEAM_BUILD_REPAIRS` repairs | `engineer.py` |
 | **score** | The champion's folds with the first seed; the other seeds only if that gained | `cross_validation.py` |
