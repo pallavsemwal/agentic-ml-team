@@ -48,7 +48,7 @@
 
 **Proposal** — One change to the champion, as data that code can check: a hypothesis, the change, a competing explanation and a way to disprove it. Its approvals, effective configuration and fingerprint are worked out in code. Numbered P1, P2 and so on within a run.
 
-**Proposer** — The agent that turns the diagnosis into two or three proposals (config), each aimed at a finding. It sees aggregates, the compact notebook and every earlier proposal with what came of it, never rows. Repeats are refused by their fingerprint, not by the proposer.
+**Proposer** — The agent that turns the diagnosis into two or three proposals (config), each aimed at a finding. It sees aggregates, the compact notebook and every earlier proposal with what came of it, never rows. It also gets a short list of the ideas already tried or queued. Repeats are refused by code, not by the proposer.
 
 **Competing explanation** — What else could explain a proposal's gain. Its kind is a leak, luck or something else, and only a possible leak counts as still open for the lead's shadow rule: the acceptance rule deals with luck.
 
@@ -56,9 +56,11 @@
 
 **Build** — One try at a candidate's code: it trains on a small sample of the training rows, and its package predicts other rows of the sample. Nothing is scored. Code that fails is repaired, up to a limit (config); after that the experiment is `IMPLEMENTATION_FAILED`. The code, its diff and what went wrong are kept in Postgres.
 
-**Fingerprint** — A hash of a proposal's parent, type, change in normal form and effective configuration (planning doc 7.2). An equal one is an exact repeat. A change given only in words has none, so it is never refused as a repeat.
+**Fingerprint** — A hash of a proposal's parent, type, change in normal form and effective configuration (planning doc 7.2). An equal one is an exact repeat. A change given only in words has none; it can only be a near-repeat.
 
-**Refusal** — A proposal turned down because it repeats an earlier one of the run. It is not evaluated and uses no proposal slot. 3 in a row end the round without progress; 10 in all end the campaign (config). An idea whose experiment failed for technical reasons may be proposed again.
+**Near-repeat** — The idea of an earlier proposal with another number (a feature's bins, a time limit within 10%) or in other words (nearly the same words, or the same named technique, such as calibration, on the same columns). Code compares it with what was tried or is queued for the same champion, and with changes in words that were accepted (`near_repeats.py`).
+
+**Refusal** — A proposal turned down because it repeats an earlier one of the run, exactly or nearly. The notebook names the earlier one. It is not evaluated and uses no proposal slot. 3 in a row end the round without progress; 10 in all end the campaign (config). An idea whose experiment failed for technical reasons may be proposed again.
 
 **Approval gate** — A step that pauses for the user: a full GPU run, dropping a column, changing the split, opening the test set. An approval covers one exact action, known by a hash; if anything in it changes, the user is asked again.
 

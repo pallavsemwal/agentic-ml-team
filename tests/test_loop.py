@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
-from agentic_ml_team import baseline, cli, loop, notebook, policy, worker
+from agentic_ml_team import baseline, cli, loop, notebook, policy, proposals, worker
 from agentic_ml_team.cli import app
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.local import LocalPackages
@@ -836,6 +836,10 @@ def test_flagged_column_is_dropped_only_with_approval_and_the_rounds_start_witho
     assert len(fits) == FOLDS * SEEDS
     for name, columns in bench.stub.seen:
         assert "z" in columns and "x" not in columns, name
+    # The proposer is not told that the drop is an idea that was tried or is queued.
+    with Session(bench.db) as session:
+        ideas = {idea.id for idea in proposals.ideas(session, UUID(bench.run_id))}
+    assert "P1" not in ideas and "P2" in ideas
     # The score got worse, and no rule turned that into a rejection.
     [scored, crowned] = bench.notes("rescore")
     now, before = map(float, re.findall(r"\d\.\d{4}", scored["summary"]))
@@ -1170,7 +1174,7 @@ def test_counters_come_from_postgres(bench: Bench) -> None:
     assert bench.improve().exit_code == 0
     after = now()
     assert (after.evaluated, after.rounds_without_progress) == (1, 1)
-    # An idea of free text has no fingerprint, so nothing can be told to repeat it.
+    # An idea of free text has no fingerprint: a near-repeat is refused when it is recorded.
     assert after.judged == frozenset()
 
 

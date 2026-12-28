@@ -6,6 +6,7 @@ Status: accepted (Dec 18, 2026)
 - Baseline builder and ML engineer are coding nodes with a turn limit.
 - Fixed graph edges; the lead decides only which proposal runs and when to stop.
 - The proposer turns the diagnosis into two or three proposals (two to four until #119), each aimed at a finding. It sees aggregates, the compact notebook and every earlier proposal with its outcome. Code checks that each is possible and refuses exact repeats (#97).
+- Near-repeats are refused too, with the earlier idea named, and the proposer gets a short list of what was tried or is queued (#126). This goes beyond planning doc 7.2, which refused exact matches only and asked for a review of missed ones first: in the Bank campaign, isotonic calibration was tested after sigmoid calibration had failed. It is plain logic and leans towards letting an idea through: the same technique on other columns is another idea, and so is one that was rejected against an earlier champion.
 - The ML engineer changes only Python files. Settings are applied by code, and the environment stays the champion's. It tries its code on a small sample first, and sees errors without values from the data (planning doc 8.2, 9.2; #93).
 - Every node returns a validated schema; two retries, then fail.
 - The proposer, the lead and the ML engineer each give a short reason for what they chose. It goes in the lab notebook, for the user. A proposal is stored without its reason, so the lead and the critic judge without it (#114).
