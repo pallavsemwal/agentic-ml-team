@@ -29,6 +29,7 @@ DEFAULT_REPLIES: dict[str, dict[str, Any]] = {
                 "explanation_kind": "luck",
                 "disproof": "No gain in the weak slice.",
                 "finding_ids": ["F1"],
+                "reason": f"A {model} errs in other places.",
             }
             for model in ("linear model", "nearest-neighbour model")
         ]
@@ -49,6 +50,7 @@ DEFAULT_REPLIES: dict[str, dict[str, Any]] = {
     },
     "engineer": {
         "summary": "Adds a note.",
+        "reason": "A file of its own is the smallest change.",
         "files": [{"name": "note.py", "content": "NOTE = 1\n"}],
     },
 }

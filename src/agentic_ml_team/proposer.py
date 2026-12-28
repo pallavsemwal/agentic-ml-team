@@ -35,6 +35,7 @@ from agentic_ml_team.proposals import (
     Parent,
     Proposal,
     ProposalDraft,
+    ReasonedDraft,
     Rules,
     SplitChange,
 )
@@ -63,7 +64,7 @@ class Size:
 class ProposerReply(Strict):
     """What the agent hands back."""
 
-    proposals: list[ProposalDraft]
+    proposals: list[ReasonedDraft]
 
 
 def check_reply(parent: Parent, rules: Rules, size: Size) -> Callable[[ProposerReply], None]:
@@ -125,7 +126,9 @@ def prompt(facts: dict[str, Any], history: str, size: Size) -> str:
         "if it is noise; other for anything else. If a leak is possible, name the leak.\n"
         "- disproof: what result would show that the hypothesis is wrong.\n"
         "- finding_ids: the finding that it aims at, such as F1. Name another only if the "
-        "hypothesis says why the change helps there too; do not list them all.\n\n"
+        "hypothesis says why the change helps there too; do not list them all.\n"
+        "- reason: why you chose this change over others that you considered, in one to three "
+        "short sentences. Do not repeat the hypothesis.\n\n"
         "What add_feature takes, besides a new name. Options not listed must be empty or null:\n"
         f"{_operations()}\n\n"
         "How to choose:\n"

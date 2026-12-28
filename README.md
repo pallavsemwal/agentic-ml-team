@@ -197,7 +197,8 @@ uv run mlteam notebook show <run>                              # one entry per e
 `--kind` is `hypothesis`, `result` or `decision`. In a search, `or` between words gives a choice.
 A status says whether the idea was tested: only `accepted` and `rejected` are, and every failure
 reads as untested. A proposal refused because it repeats an earlier one is a decision without a status:
-`mlteam notebook search refused` finds them. `show` prints the compact view that agents are to be given. The evaluator's own
+`mlteam notebook search refused` finds them. `show` prints the compact view that agents are to be given, and
+then, for you only, why the proposer, the lead and the ML engineer chose what they did in each round. The evaluator's own
 error messages are marked "Not shown to agents"; the views that agents read leave them out. The
 sealed test score is never in the notebook. Runs from before the notebook have no entries, but
 `show` still gives their status.
@@ -276,7 +277,9 @@ Four tabs show [the proposal loop](#improving-the-champion):
 
 - **Rounds**: what each change gained, and each round's steps in order, with status, time and cost.
   Select a step to see what it did:
-  - `build` has each try at the code: its error, the fix that followed, and the whole change.
+  - `propose` has the proposals, and why the proposer chose each.
+  - `build` has each try at the code: its error, the fix that followed, the whole change, and why the
+    engineer built it that way.
   - `decide` says why the change was accepted or not, with each check of the acceptance rule.
   - `critique` has the critic's answers to the five leakage questions, and its concerns.
   - `lead` has the shadow rule's pick beside the lead's.

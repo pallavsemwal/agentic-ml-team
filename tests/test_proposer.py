@@ -10,7 +10,7 @@ import anthropic
 import openai
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import notebook, proposals, proposer
@@ -19,7 +19,7 @@ from agentic_ml_team.config import ConfigError, load_settings
 from agentic_ml_team.diagnostician import Diagnosis, NamedFailure
 from agentic_ml_team.diagnostics import Report, SliceFinding
 from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
-from agentic_ml_team.proposals import Config, Parent, Proposal, Rules
+from agentic_ml_team.proposals import LONGEST_REASON, Config, Parent, Proposal, Rules
 from agentic_ml_team.proposer import ProposerReply, Size
 from agentic_ml_team.spec import Column
 from agentic_ml_team.store import (
@@ -30,6 +30,7 @@ from agentic_ml_team.store import (
     Experiment,
     JobSplit,
     LogicalJob,
+    NotebookEntry,
     Outcome,
     ProposalRecord,
     Run,
@@ -60,6 +61,7 @@ def item(change: dict[str, Any], **more: Any) -> dict[str, Any]:
         "explanation_kind": "luck",
         "disproof": "No gain where age is missing",
         "finding_ids": ["F1"],
+        "reason": "Age is the strongest feature",
     } | more
 
 
@@ -79,7 +81,12 @@ def other(description: str) -> dict[str, Any]:
 
 
 AGE = item(fill("title"))
-STACK = item(other("Stack a linear model"), hypothesis="Stacking helps", finding_ids=["F2"])
+STACK = item(
+    other("Stack a linear model"),
+    hypothesis="Stacking helps",
+    finding_ids=["F2"],
+    reason="It is cheap",
+)
 SETTINGS = item({"type": "training_settings", "preset": "good_quality", "time_limit_s": None})
 
 
@@ -144,6 +151,14 @@ def test_a_change_that_cannot_be_built_is_refused() -> None:
     split = {"type": "change_split", "group_column": "title"}
     with pytest.raises(ValueError, match=r"proposal 2: .*change_split"):
         check(AGE, item(split))
+
+
+def test_every_proposal_needs_a_short_reason() -> None:
+    without = {name: value for name, value in AGE.items() if name != "reason"}
+    for bad in (without, AGE | {"reason": " "}, AGE | {"reason": "x" * (LONGEST_REASON + 1)}):
+        with pytest.raises(ValidationError, match=r"proposals\.1\.reason"):
+            check(AGE, bad)
+    check(AGE, AGE | {"reason": "x" * LONGEST_REASON})
 
 
 def test_a_reply_has_nothing_that_code_works_out() -> None:
@@ -288,6 +303,11 @@ def sent(claude: FakeClaude, index: int = -1) -> str:
     return body if isinstance(body, str) else "".join(part["text"] for part in body)
 
 
+def notes(db: Engine, step: str) -> list[NotebookEntry]:
+    with Session(db) as session:
+        return list(session.scalars(select(NotebookEntry).where(NotebookEntry.step == step)))
+
+
 def finish(db: Engine, run_id: UUID, name: str, status: Outcome) -> None:
     """Give a proposal an experiment that ended."""
     with Session(db) as session, session.begin():
@@ -315,7 +335,14 @@ def test_findings_become_recorded_proposals(
     with Session(db) as session:
         row = proposals.find(session, run_id, "P1")
         assert (row.round, row.turn, row.type) == (1, 1, "features")
-        assert row.draft == AGE
+        # The reason is no part of the proposal, which other agents read, but it is kept.
+        assert row.draft == {name: value for name, value in AGE.items() if name != "reason"}
+    [entry] = notes(db, "propose")
+    assert entry.details["reasons"] == {"P1": AGE["reason"], "P2": "It is cheap"}
+    assert (entry.details["round"], entry.details["turn"]) == (1, 1)
+    assert "P2: It is cheap" in entry.summary
+    ask()  # Resumed: nothing is recorded twice.
+    assert len(notes(db, "propose")) == 1
 
 
 @pytest.mark.slow

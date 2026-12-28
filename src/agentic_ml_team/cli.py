@@ -499,10 +499,17 @@ def notebook_search(
 
 @notebook_app.command("show")
 def notebook_show(run: RunName) -> None:
-    """Show a run's notebook in short, one entry per experiment, as agents would be given it."""
+    """Show a run's notebook in short, one entry per experiment, as agents would be given it.
+
+    After it come the reasons that the agents gave for their choices, by round.
+    """
     with _explain_errors(), Session(_engine()) as session:
-        entries = notebook.compact_view(session, _find_run(session, run).id)
+        run_id = _find_run(session, run).id
+        entries = notebook.compact_view(session, run_id)
+        chosen = notebook.choices(session, run_id)
     typer.echo(notebook.render(entries))
+    if chosen:
+        typer.echo(f"\nWhy the agents chose what they did:\n{notebook.render_choices(chosen)}")
 
 
 def _find_run(session: Session, name: str) -> Run:
