@@ -1,5 +1,5 @@
 # The environment that trains the baseline and runs its model package. Pinned, for Linux and
-# Windows. To update it, put `autogluon.tabular[lightgbm,catboost]` in a file named in.txt and run:
+# Windows. To update it, put `autogluon.tabular[lightgbm]` in a file named in.txt and run:
 #   uv pip compile in.txt --python-version 3.12 --universal --no-annotate --no-header
 autogluon-common==1.6.4
 autogluon-core==1.6.4
@@ -7,7 +7,6 @@ autogluon-features==1.6.4
 autogluon-tabular==1.6.4
 boto3==1.45.8
 botocore==1.45.8
-catboost==1.2.10
 certifi==2026.11.20
 charset-normalizer==3.5.3
 cloudpickle==3.1.3
@@ -15,7 +14,6 @@ colorama==0.4.6 ; sys_platform == 'win32'
 contourpy==1.4.0
 cycler==0.12.1
 fonttools==4.69.1
-graphviz==0.21
 idna==3.22
 jmespath==1.1.0
 joblib==1.6.0
@@ -28,7 +26,6 @@ numpy==2.5.5
 packaging==26.4
 pandas==2.3.3
 pillow==13.0.0
-plotly==7.3.0
 psutil==7.2.2
 pyarrow==26.0.1
 pyparsing==3.3.4
@@ -39,7 +36,6 @@ requests==2.34.2
 s3transfer==0.19.5
 scikit-learn==1.9.1
 scipy==1.18.1
-six==1.17.0
 threadpoolctl==3.8.0
 tqdm==4.70.2
 typing-extensions==4.16.0

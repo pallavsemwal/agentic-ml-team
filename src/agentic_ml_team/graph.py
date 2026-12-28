@@ -348,8 +348,11 @@ def _run(team: Team, state: State) -> State:
     else:
         model = {"prediction": spec.model.prediction, "pyarrow": pa.__version__}
         team.executor.submit(team.run_id, training, team.limits, (json.dumps(model),))
-    if team.executor.wait(team.run_id).status != RunStatus.SUCCEEDED:
+    run = team.executor.wait(team.run_id)
+    if run.status != RunStatus.SUCCEEDED:
         raise RunEnded("the run's job did not succeed")
+    if spec.model.training is not None:
+        team.executor.note_cut_off(run)
     return state
 
 

@@ -605,6 +605,8 @@ def scores_tab(engine: Engine, view: queries.RunView) -> None:
     least = rounds.min_gain(fixed)
 
     st.text(spread.proposal.hypothesis)
+    if any(fit.cut_off for fit in view.fits if fit.experiment == spread.candidate.number):
+        st.warning("The time limit cut off a fit of this candidate, so its score is not complete.")
     if spread.ruling is None:
         st.write("Not decided.")
     else:
@@ -788,6 +790,11 @@ def folds_tab(view: queries.RunView) -> None:
         st.info("Not started. It follows the evaluate step, for a trained baseline.")
         return
     st.progress(folds.done / folds.total, f"{folds.done} of {folds.total} fits done")
+    if folds.cut_off:
+        st.warning(
+            f"The baseline's score is not complete: the time limit cut off {folds.cut_off} of "
+            f"{folds.done} fits."
+        )
     if folds.noise:
         if folds.champion is not None:
             st.text(f"This baseline is champion {folds.champion} of the run.")
@@ -821,6 +828,7 @@ def folds_tab(view: queries.RunView) -> None:
                 "Status": str(fit.attempt.state),
                 "Started": clock(fit.attempt.created_at),
                 "Training": "" if fit.train_s is None else seconds(fit.train_s),
+                "Cut off": "yes" if fit.cut_off else "",
                 "Log loss": number(fit.log_loss),
                 "Accuracy": number(fit.accuracy),
             }

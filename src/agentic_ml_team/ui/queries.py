@@ -108,6 +108,7 @@ class FitRow:
     accuracy: float | None
     brier: float | None
     result_id: int | None  # None if it has no result that counts.
+    cut_off: bool  # The time limit cut its training off, so its score is not complete.
 
     @property
     def losses(self) -> Mapping[str, float]:
@@ -327,6 +328,7 @@ def _fits(session: Session, run_id: UUID) -> list[FitRow]:
         .where(Experiment.run_id == run_id, LogicalJob.split == JobSplit.CV)
         .order_by(Attempt.created_at)
     )
+    cut_off = notebook.cut_off_attempts(session, run_id)
     return [
         FitRow(
             number,
@@ -337,6 +339,7 @@ def _fits(session: Session, run_id: UUID) -> list[FitRow]:
             None if error is None else 1 - error,
             brier,
             result_id if counts else None,
+            attempt.id in cut_off,
         )
         for number, job, attempt, train_s, loss, error, brier, result_id, counts in found
     ]

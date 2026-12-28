@@ -1,12 +1,15 @@
 """The AutoGluon baseline: the agent picks settings, and mlteam's own code trains with them."""
 
 import json
+import os
 import shutil
+import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -24,6 +27,7 @@ from agentic_ml_team.spec import Column, Data, Evaluation, ModelSpec, Problem, T
 from agentic_ml_team.worker import Limits
 from fake_claude import FakeClaude, Reply
 
+WINDOWS = os.name == "nt"
 OPTIONS = Options(("medium_quality",), 10)
 CHOICE: dict[str, Any] = {
     "preset": "medium_quality",
@@ -102,6 +106,38 @@ def test_job_gets_the_frozen_rules_and_the_chosen_settings() -> None:
     pinned = [line for line in files["requirements.txt"].splitlines() if line[0] != "#"]
     assert pinned
     assert all("==" in line for line in pinned)
+
+
+def test_catboost_is_not_in_the_environment() -> None:
+    names = {line.split("==")[0] for line in baseline.requirements().splitlines()}
+    assert "catboost" not in names
+    assert {"lightgbm", "scikit-learn", "autogluon-tabular"} <= names
+
+
+@pytest.mark.parametrize(
+    ("metrics", "train_s", "cut_off"),
+    [
+        ('{"models_trained": 3, "hit_time_limit": 0}', 70, False),  # The job's time has overhead.
+        ('{"models_trained": 3, "hit_time_limit": 1}', 20, True),
+        # An agent's script may report nothing usable: then the job's time decides.
+        ('{"models_trained": 3}', 59, False),
+        ('{"models_trained": 3}', 60, True),
+        ('{"hit_time_limit": false}', 60, True),
+        ("not JSON", 60, True),
+        (None, 59, False),
+        (None, 60, True),
+    ],
+)
+def test_cut_off_fits_are_recognised(
+    tmp_path: Path, metrics: str | None, train_s: float, cut_off: bool
+) -> None:
+    if metrics is not None:
+        (tmp_path / "metrics.json").write_text(metrics)
+    assert baseline.hit_time_limit(tmp_path, train_s, 60) is cut_off
+
+
+def test_builder_is_told_that_the_limit_is_a_safety_cap(spec: ModelSpec) -> None:
+    assert "a safety cap, not a budget" in training_prompt(spec, OPTIONS)
 
 
 def test_other_options_make_another_run() -> None:
@@ -240,6 +276,31 @@ def check_beats_constant(db: Engine, data: Path, runs_root: Path, claude: FakeCl
     package = runs_root / str(row["id"]) / "outputs" / "attempt-1" / "package"
     assert not list(package.rglob("*.parquet"))
     assert "Training on 120 rows" in mlteam("logs", row["run_key"]).output
+    # LightGBM trains in Docker too, and CatBoost nowhere.
+    board = pd.read_csv(package.parent / "artifacts" / "leaderboard.csv")
+    assert any(name.startswith("LightGBM") for name in board["model"])
+    assert not any("CatBoost" in name for name in board["model"])
+
+
+def report_of(python: str, folder: Path, rows: int, limit_s: int) -> dict[str, Any]:
+    """What the real training script reports of a fit with this time limit."""
+    settings = TrainingSettings.model_validate(CHOICE | {"time_limit_s": limit_s})
+    files = baseline.job_files(
+        settings, target="survived", metric="log_loss", limits=Limits(2048, 2, 600)
+    )
+    code, data, output = (folder / name for name in ("code", "data", "output"))
+    for made in (code, data, output):
+        made.mkdir(parents=True)
+    for name, content in files.items():
+        (code / name).write_text(content, encoding="utf-8")
+    rng = np.random.default_rng(0)
+    table = {f"x{n}": rng.normal(size=rows) for n in range(20)}
+    y = (table["x0"] + rng.normal(size=rows) > 0).astype(int)
+    pq.write_table(pa.table({"id": np.arange(rows), **table, "survived": y}), data / "t.parquet")
+    env = os.environ | {"MLTEAM_JOB_OUTPUT": str(output), "MLTEAM_JOB_DATA": str(data)}
+    subprocess.run([python, str(code / "train.py")], env=env, check=True, capture_output=True)
+    found: dict[str, Any] = json.loads((output / "metrics.json").read_text())
+    return found
 
 
 @pytest.mark.slow  # installs AutoGluon from PyPI
@@ -264,6 +325,14 @@ def test_local_run(
     row = one(db, LATEST)
     assert row["metric"] == "roc_auc"
     assert row["value"] > 0.7
+
+    # AutoGluon's own words for a lack of time are recognised, and a fit that finishes is not cut
+    # off.
+    [python] = (local_root / ".local" / "envs").glob(
+        "*/Scripts/python.exe" if WINDOWS else "*/bin/python"
+    )
+    assert report_of(str(python), tmp_path / "done", 200, 300)["hit_time_limit"] == 0
+    assert report_of(str(python), tmp_path / "cut", 50_000, 6)["hit_time_limit"] == 1
 
 
 @pytest.mark.slow  # installs AutoGluon from PyPI

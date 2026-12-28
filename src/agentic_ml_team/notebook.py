@@ -159,6 +159,35 @@ def record(
         session.add(entry)  # Written by the caller's commit, with what it describes.
 
 
+def record_cut_off(
+    session: Session, attempt: Attempt, step: str, fit: str, time_limit_s: int
+) -> None:
+    """Note that an attempt's training was cut off by AutoGluon's time limit (#113)."""
+    job = session.get_one(LogicalJob, attempt.logical_job_id)
+    record(
+        session,
+        job.experiment_id,
+        EntryKind.RESULT,
+        step,
+        f"{fit}: training was cut off by the time limit of {time_limit_s} s, so its score does "
+        "not count as complete",
+        details={"cut_off_attempt": str(attempt.id)},
+    )
+
+
+def cut_off_attempts(session: Session, run_id: UUID) -> set[UUID]:
+    """The run's attempts whose training the time limit cut off, retried ones included. Attempts
+    from before #113 were not checked.
+    """
+    named = NotebookEntry.details["cut_off_attempt"].astext
+    found = session.scalars(
+        select(named)
+        .join(Experiment, Experiment.id == NotebookEntry.experiment_id)
+        .where(Experiment.run_id == run_id, named.is_not(None))
+    )
+    return {UUID(attempt) for attempt in found}
+
+
 @dataclass(frozen=True)
 class CompactEntry:
     """One experiment, as agents see it."""

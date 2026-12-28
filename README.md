@@ -120,8 +120,8 @@ Then the supervisor graph runs its steps in a fixed order:
    time, and records the baseline as the run's champion 1. See [Noise](#cross-validation-and-noise).
 
 The agent picks from what `MLTEAM_BASELINE_PRESETS` and `MLTEAM_BASELINE_TIME_LIMIT_S` allow: by
-default a fast preset for at most two minutes. For a better, slower model, allow bigger presets
-and more time; that starts a new run. `mlteam status` shows what was chosen, why, and how long
+default a fast preset for at most two minutes. CatBoost is left out, as it takes most of the time
+for almost no gain. For a better, slower model, allow bigger presets and more time; that starts a new run. `mlteam status` shows what was chosen, why, and how long
 training took. The first run also installs AutoGluon (about 800 MB), which takes a few minutes.
 With `MLTEAM_BASELINE=constant` the baseline is one constant prediction instead: the score to beat.
 
@@ -171,8 +171,11 @@ It shows row noise, seed noise and the standard error of each mean, as defined i
 primary metric and `min_gain`. "Reseed gain" is how far the mean moves when only the seeds change; a
 gain much smaller than that says nothing. With only 2 seeds, both it and seed noise are rough guesses.
 
-Allow (time limit + about 20 s) x folds x seeds. AutoGluon often uses its whole time limit, so for a
-quick run set `MLTEAM_BASELINE_TIME_LIMIT_S=30`. Ctrl+C stops the fit in progress, and so
+The time limit is a safety cap: a normal fit ends well before it. One that reaches it is cut off, and
+its score depends on how busy the machine was. `mlteam run`, `status`, `noise` and the debug page flag
+such fits, and their scores are never compared as complete: `mlteam improve` does not start from a
+baseline that has any, and a proposal ends as untested at its first one. If your baseline has some,
+raise `MLTEAM_BASELINE_TIME_LIMIT_S`. Ctrl+C stops the fit in progress, and so
 does `mlteam cancel` from another terminal, also after the command itself was killed. Between two fits
 there is nothing for `cancel` to stop; repeat it. Repeating the run command goes on with the folds that
 are missing, and so does repeating it after a fold failed. Hand-built packages, constant baselines and
@@ -314,7 +317,7 @@ Git; never commit credentials.
 | `MLTEAM_ACCEPT_POLICY`, `MLTEAM_PRIMARY_METRIC`, `MLTEAM_SCREEN_SEEDS`, `MLTEAM_FAMILY_ALPHA`, `MLTEAM_GUARD_METRICS`, `MLTEAM_GUARD_T` | The rest of the [acceptance rule](docs/adr/0007-acceptance-and-caps.md). See `.env.example` |
 | `MLTEAM_BASELINE` | `autogluon` (default) or `constant` |
 | `MLTEAM_BASELINE_PRESETS` | The AutoGluon presets the agent may choose, separated by commas: `medium_quality` (default), `good_quality`, `high_quality`, `best_quality` |
-| `MLTEAM_BASELINE_TIME_LIMIT_S` | The longest AutoGluon may train, in seconds. Default: 120 |
+| `MLTEAM_BASELINE_TIME_LIMIT_S` | The longest AutoGluon may train, in seconds: a [safety cap](#cross-validation-and-noise). Default: 120 |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
 | `MLTEAM_BUDGET_REQUEST_EXPIRY_H` | Hours a run's request for more budget waits for you. Default: 24 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |

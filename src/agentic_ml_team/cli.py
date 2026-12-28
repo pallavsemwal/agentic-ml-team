@@ -416,6 +416,8 @@ def noise(run: RunName) -> None:
         f"{found.total} fits. The sealed test set was not used"
     )
     typer.echo(f"Seeds used: {found.n_seeds} of the {found.frozen_seeds} frozen with the data")
+    if found.cut_off:
+        typer.echo(f"Warning: {found.warning}. Do not compare its score")
     for line in _noise_table(found):
         typer.echo(line)
     typer.echo("")
@@ -886,10 +888,13 @@ def _report_training(engine: Engine, record: Run) -> None:
     """Say what AutoGluon trained with, and why, if the run's latest attempt got that far."""
     with Session(engine) as session:
         training = session.get(Training, current(session, record.id).attempt.id)
-    if training is None:
-        return
+        if training is None:
+            return
+        cut_off = training.attempt_id in notebook.cut_off_attempts(session, record.id)
     took = "" if training.train_s is None else f", trained in {training.train_s:.0f} s"
     typer.echo(f"Baseline: AutoGluon {training.preset}, limit {training.time_limit_s} s{took}")
+    if cut_off:
+        typer.echo("  CUT OFF by the time limit: its validation score is not complete")
     typer.echo(f"  Why: {training.reason}")
     for column in training.dropped_columns:
         typer.echo(f"  Dropped {column['name']}: {column['reason']}")
@@ -928,6 +933,8 @@ def _report_folds(engine: Engine, record: Run) -> None:
     shape = f"{found.n_folds} folds x {found.n_seeds} seeds"
     typer.echo(f"Cross-validation: log loss {_with_se(loss.mean, loss.se)}, {done} ({shape})")
     typer.echo(f"  Accuracy: {_with_se(1 - error.mean, error.se)}")
+    if found.cut_off:
+        typer.echo(f"  Warning: {found.warning}. mlteam improve will not start from it")
     if found.champion is not None:
         typer.echo(f"  Champion {found.champion} of this run")
     typer.echo(f"  Noise, next to Brier's: mlteam noise {record.run_key}")
