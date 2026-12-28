@@ -56,6 +56,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | Module | What it does |
 | --- | --- |
 | `loop.py` | `mlteam improve`: the loop's steps, their order, pausing and resuming |
+| `audit.py` | The leakage audit before round 1: a script that scores each column alone, and an agent that asks whether each is known when a prediction is made |
 | `proposals.py` | What an agent may propose; finds exact repeats, refuses and counts them |
 | `diagnostics.py` | Scripts that find where the champion fails. Reports aggregates only; `mlteam diagnose` shows them |
 | `diagnostician.py` | The agent that reads their report and names likely causes |

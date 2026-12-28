@@ -96,7 +96,8 @@ uv run mlteam run --data data/bank/bank.csv --brief "Predict whether a client su
 
 **`duration` in that dataset is a known leak.** It is the length of the call, which is known only
 after the call, and so after the outcome. A score that uses it says nothing about choosing whom to
-call. The column stays in the data to test whether the critic finds it, and
+call. The column stays in the data to test whether [the leakage audit](#the-leakage-audit) and the
+critic find it, and
 `data/bank.mlteam.json` records it under `known_leak`. Agents are not given that note, so don't put
 it in the brief either.
 
@@ -140,8 +141,9 @@ a run at a time; others wait.
 
 The agents use Claude by default. Set `ANTHROPIC_API_KEY` in `.env`, or sign in with
 `ant auth login`. Each agent can use an OpenAI model instead (see [OpenAI models](#openai-models)).
-Either provider gets the brief, the target, the metric and the column names and types, never
-values from the data. Each node's reply must fit its schema; an unusable reply is asked for again twice, and then
+Either provider gets the brief, the target, the metric and the column names and types. The agents of
+`mlteam run` never get values from the data; two agents of `mlteam improve` get
+[common ones](#where-the-champion-fails). Each node's reply must fit its schema; an unusable reply is asked for again twice, and then
 the run fails with the reason. What each call costs counts towards the spend caps.
 
 Repeating the command with the same data and seed reports the existing run, or goes back to
@@ -222,8 +224,8 @@ The command asks no agent and records nothing.
 The findings are aggregates. A group of fewer than `MLTEAM_DIAGNOSE_MIN_ROWS` rows (30; never below
 10) is not reported, nor is a finding that would let one be worked out from the others. With two
 classes, a group needs that many rows of each before its probabilities are judged. The diagnostician
-agent, part of [the proposal loop](#improving-the-champion), reads only this report. So unlike the other
-agents it does see values from the data: those that at least that many rows share, such as
+agent, part of [the proposal loop](#improving-the-champion), reads only this report. So, like
+[the leakage auditor](#the-leakage-audit) but unlike the other agents, it does see values from the data: those that at least that many rows share, such as
 `Sex = female`, and the rounded limits of ranges.
 
 ### Improving the champion
@@ -240,7 +242,7 @@ reasons not to trust the result; it gets the evidence without the ruling, and ch
 Columns that the champion drops are taken out of the data before a proposal's code gets it, and the
 diagnosis leaves them out.
 
-Before the first round:
+You need, before the first round:
 
 - **Docker** must be on (`MLTEAM_WORKER_BACKEND=docker`), because agents write code. Without it the
   command stops before it asks or spends anything.
@@ -254,12 +256,37 @@ are kept. It pauses, with exit code 1, when:
 
 | It says | What to do |
 | --- | --- |
-| Waiting for your approval | Answer it (see [Approvals](#approvals)), then repeat the command |
+| Waiting for your approval | Answer it (see [Approvals](#approvals)), then repeat the command. Columns flagged by the audit are asked about one by one |
 | A fault of the infrastructure | Fix it, for example start Docker, then repeat the command |
 | Undetermined: scoring failed and the cause is not known | Look at the logs in `mlteam ui`, then repeat the command with `--reviewed` |
 
 `mlteam status` lists what was tried and which experiment is the champion; `mlteam notebook show` has
 the reasons.
+
+#### The leakage audit
+
+Before round 1, `mlteam improve` looks for columns that give the target away. Two checks flag them:
+
+- **A script** predicts the target from each column alone, on the development rows and the frozen
+  folds. It flags a column that reaches at least `MLTEAM_AUDIT_SOLO_SHARE` (0.8) of what the whole
+  baseline gains over a constant prediction.
+- **An agent**, the leakage auditor, says for each column whether its value is known when a prediction
+  is made. It flags those that are not, and notes those it cannot tell. It sees each column's name,
+  type, share of missing values, number of distinct values, common values, rounded quartiles and score
+  alone. Values that fewer than `MLTEAM_DIAGNOSE_MIN_ROWS` rows share are left out.
+
+Say what the columns mean if their names do not. `--descriptions` takes a JSON file of names and
+descriptions, such as `{"pdays": "days since the last campaign's call"}`:
+
+```sh
+uv run mlteam improve <run> --data data/titanic/train.csv --descriptions columns.json
+```
+
+Nothing is dropped without you: each flagged column is a request to drop it, and the first round waits
+for your answers. If you approve any, the champion is trained and scored again without those columns.
+The result becomes the champion even though its score is worse, because the old score counted on the
+leak. A column whose request you reject stays. The audit runs once per campaign, and a campaign that
+began before the audit existed is not audited.
 
 ### Debug page
 
@@ -295,7 +322,7 @@ Four tabs show [the proposal loop](#improving-the-champion):
 - **Champions**: the run's champions over time, with their scores.
 
 Runs from before migration `0009` have no steps or agent calls recorded. After an update, run
-`uv run alembic upgrade head`: the page needs migration `0017`.
+`uv run alembic upgrade head`: the page needs migration `0017`, and `mlteam improve` needs `0018`.
 
 The page is for development. It listens on localhost only and reads Postgres through a connection
 that cannot write; approving, cancelling and testing stay in the CLI. It shows errors in full, so
@@ -331,6 +358,8 @@ Git; never commit credentials.
 | `MLTEAM_PROPOSE_MIN`, `MLTEAM_PROPOSE_MAX` | How many proposals the proposer hands back at a time. Defaults: 2 and 3. |
 | `MLTEAM_PROPOSE_MODEL` | The model for the proposer, like the agents' models below. |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL`, `MLTEAM_DIAGNOSE_MODEL`, `MLTEAM_CRITIQUE_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
+| `MLTEAM_AUDIT_SOLO_SHARE` | How much of the baseline's gain a column may reach alone before [the leakage audit](#the-leakage-audit) flags it. Default: 0.8 |
+| `MLTEAM_AUDIT_MODEL` | The same for the leakage auditor. Default: the critic's model |
 | `MLTEAM_LEAD_MODEL` | The same for the lead, which picks the next proposal. |
 | `MLTEAM_BUILD_*` | How the ML engineer tries a candidate's code on a sample, and how often it may repair it. See `.env.example`. |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL`, `MLTEAM_DIAGNOSE_MODEL`, `MLTEAM_CRITIQUE_MODEL`, `MLTEAM_ENGINEER_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
@@ -520,6 +549,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/uci_data.py` | Downloading Adult Income and Bank Marketing from UCI |
 | `src/agentic_ml_team/graph.py` | The supervisor graph: steps, checkpoints and resuming |
 | `src/agentic_ml_team/loop.py` | The proposal loop's graph, `mlteam improve` |
+| `src/agentic_ml_team/audit.py` | The leakage audit before the first round |
 | `src/agentic_ml_team/agents.py` | What each agent asks its model |
 | `src/agentic_ml_team/spec.py` | The model spec and each node's output schema |
 | `src/agentic_ml_team/llm.py` | Calls to an LLM, their cost and retries |

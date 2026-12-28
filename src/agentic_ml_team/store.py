@@ -59,6 +59,9 @@ STEPS = ("detect", "baseline", "run", "evaluate", "cross_validate")
 # The steps of one round of the proposal loop (``loop``), in order.
 LOOP_STEPS = ("diagnose", "propose", "lead", "build", "score", "decide", "critique")
 
+# What the loop does once, before its first round. Their round is 0.
+AUDIT_STEPS = ("audit", "rescore")
+
 
 class Outcome(StrEnum):
     """Where an experiment or a logical job stands, and why it ended (planning doc 8.3).
@@ -371,7 +374,7 @@ class ProposalRecord(Base):
     __table_args__ = (
         UniqueConstraint("run_id", "number", name="uq_proposals_number"),
         UniqueConstraint("experiment_id", name="uq_proposals_experiment_id"),
-        CheckConstraint("number >= 1 AND round >= 1 AND turn >= 1", name="ck_proposals_counted"),
+        CheckConstraint("number >= 1 AND round >= 0 AND turn >= 1", name="ck_proposals_counted"),
         CheckConstraint("cost_usd >= 0", name="ck_proposals_cost_usd"),
         # Only a proposal with a fingerprint can be a repeat, and a repeat never runs.
         CheckConstraint(
@@ -384,7 +387,8 @@ class ProposalRecord(Base):
     run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", name="fk_proposals_run_id"))
     # Counts the run's proposals from 1, refused ones included.
     number: Mapped[int]
-    # The campaign's round, and which request for proposals in it this answered.
+    # The campaign's round, and which request for proposals in it this answered. Round 0: the
+    # columns that the leakage audit found, before the first round.
     round: Mapped[int]
     turn: Mapped[int]
     # The champion it changes.
@@ -704,8 +708,8 @@ class Decision(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", name="fk_decisions_run_id"))
     gate: Mapped[str] = mapped_column(Text)
-    # What it is about: a proposal, such as P1; "baseline"; or, for the test set, the image ID of
-    # the model package.
+    # What it is about: a proposal, such as P1; "baseline"; "column: <name>", for one that the
+    # leakage audit flagged; or, for the test set, the image ID of the model package.
     subject: Mapped[str] = mapped_column(Text)
     # A hash of exactly what would be done. An approval counts only while it is the same.
     artifact_hash: Mapped[str] = mapped_column(Text)

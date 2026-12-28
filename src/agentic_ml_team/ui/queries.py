@@ -17,6 +17,7 @@ from agentic_ml_team.records import now
 from agentic_ml_team.store import (
     ACTIVE,
     ATTEMPT_ACTIVE,
+    AUDIT_STEPS,
     LOOP_STEPS,
     STEPS,
     Attempt,
@@ -379,11 +380,13 @@ def step_rows(steps: Sequence[Step], *, driven: bool) -> list[StepRow]:
 
 
 def loop_rows(steps: Sequence[Step], *, driven: bool) -> list[StepRow]:
-    """The proposal loop's steps in the order they ran, since each round repeats them."""
+    """The proposal loop's steps in the order they ran, since each round repeats them. Those of the
+    leakage audit come first.
+    """
     return [
         StepRow(step.name, _status(step, driven=driven), step.started_at, step.ended_at, 1)
         for step in steps
-        if step.name in LOOP_STEPS
+        if step.name in (*AUDIT_STEPS, *LOOP_STEPS)
     ]
 
 

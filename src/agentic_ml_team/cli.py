@@ -271,8 +271,21 @@ def improve(
             "the campaign may go on without it.",
         ),
     ] = False,
+    descriptions: Annotated[
+        Path | None,
+        typer.Option(
+            exists=True,
+            dir_okay=False,
+            resolve_path=True,
+            help="What the columns are, for the leakage audit: a JSON file with a text for each "
+            "column's name.",
+        ),
+    ] = None,
 ) -> None:
     """Try to improve a run's champion: diagnose, propose, pick, build, score and decide.
+
+    Before the first round, an audit looks for columns that leak the target, and asks you about
+    each one that it flags.
 
     Rounds go on until a limit, the lead or the budget ends them. Needs Docker, as agents write
     code. Set MLTEAM_MIN_GAIN and MLTEAM_GUARD_HARD_LIMITS first, from what mlteam noise shows. To
@@ -280,7 +293,7 @@ def improve(
     """
     with _explain_errors():
         # Imported late because LangGraph and the numeric libraries are slow to load.
-        from agentic_ml_team import loop
+        from agentic_ml_team import audit, loop
         from agentic_ml_team.worker import docker_problem
 
         settings = load_settings()
@@ -304,6 +317,7 @@ def improve(
             diagnostics=_diagnostics_options(settings),
             options=_training_options(settings),
             reviewed=reviewed,
+            descriptions={} if descriptions is None else audit.read_descriptions(descriptions),
             say=typer.echo,
         )
         url = settings.database_url.get_secret_value()

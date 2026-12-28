@@ -85,6 +85,11 @@ class Settings(BaseSettings):
     diagnose_max_overlap: float = Field(default=0.5, ge=0, le=1)
     diagnose_max_findings: int = Field(default=5, ge=1)
 
+    # The leakage audit (`audit`), before the first round. A column is flagged if it reaches this
+    # part of the baseline's gain over a constant prediction all by itself. 1: as good as the
+    # baseline.
+    audit_solo_share: float = Field(default=0.8, gt=0, allow_inf_nan=False)
+
     # How many proposals the proposer (`proposer`) hands back at a time.
     propose_min: int = Field(default=2, ge=1)
     propose_max: int = Field(default=3, ge=1, validate_default=True)
@@ -138,6 +143,8 @@ class Settings(BaseSettings):
     propose_model: str = "claude-sonnet-5-5"
     critique_model: str = "claude-sonnet-5-5"
     engineer_model: str = "claude-sonnet-5-5"
+    # The leakage auditor's. Unset: the critic's, which looks for leaks too.
+    audit_model: str | None = None
     # Prices by model name, as JSON. They add to the built-in ones, or replace them.
     model_prices: dict[str, Price] = {}
 
