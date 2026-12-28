@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 from agentic_ml_team import baseline, jobs, notebook
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
-from agentic_ml_team.execution import Executor, Fit, StaleAttempt
+from agentic_ml_team.execution import Executor, Fit, FitError, StaleAttempt
 from agentic_ml_team.frozen import development_folds, require_rules
 from agentic_ml_team.metrics import ROW_LOSSES
 from agentic_ml_team.noise import Noise, measure
@@ -166,7 +166,8 @@ def _score_fold(
 ) -> tuple[dict[str, np.ndarray], float, bool]:
     """Train on the other folds, and record this fold's probabilities and losses. Without
     ``experiment_id``, they are those of the run's own experiment. Returns the losses, how long
-    training took and whether the time limit cut it off.
+    training took and whether the time limit cut it off. A proposal's fit whose code changed the
+    time limit is invalid: that raises ``FitError``, and nothing is scored.
     """
     held_out = folds.rows_in(fold)
     labels = table.column(rules.target)
@@ -182,6 +183,11 @@ def _score_fold(
             run.id, fold, seed, path, files, limits, training, config_hash,
             experiment_id=experiment_id,
         )  # fmt: skip
+    limit_s, by_agent = training.time_limit_s, experiment_id is not None
+    if by_agent and (problem := baseline.limit_problem(fit.output, limit_s)):
+        why = f"was invalid, so it was not scored: {problem}"
+        _record_failure(engine, run, fit, Outcome.IMPLEMENTATION_FAILED, why, "its training " + why)
+        raise FitError(f"training on fold {fold + 1} with seed {seed} {why}")
     artifacts = fit.output / "package"
     try:
         probabilities = evaluator.probabilities(
@@ -197,8 +203,7 @@ def _score_fold(
     names = {name: index for index, name in enumerate(classes)}
     truth = np.array([names[str(label)] for label in labels.take(pa.array(held_out)).to_pylist()])
     losses = {name: loss(probabilities, truth) for name, loss in ROW_LOSSES.items()}
-    limit_s = training.time_limit_s
-    cut_off = baseline.hit_time_limit(fit.output, fit.train_s, limit_s)
+    cut_off = baseline.hit_time_limit(fit.output, fit.train_s, limit_s, by_agent=by_agent)
     _record(
         engine, run, fit, package, held_out, classes, probabilities, losses,
         limit_s if cut_off else None,
@@ -387,7 +392,12 @@ def _record(
             notebook.record_cut_off(session, attempt, "cross_validate", name, cut_off_at_s)
 
 
-def _record_failure(engine: Engine, run: Run, fit: Fit, cause: Outcome, reason: str) -> None:
+def _record_failure(
+    engine: Engine, run: Run, fit: Fit, cause: Outcome, reason: str, said: str | None = None
+) -> None:
+    """``said`` is what agents may read of it. Without it, ``reason`` is the evaluator's, which they
+    never see.
+    """
     with Session(engine) as session, session.begin():
         lock_run(session, run.id)
         attempt = _current_attempt(session, run, fit)
@@ -398,9 +408,10 @@ def _record_failure(engine: Engine, run: Run, fit: Fit, cause: Outcome, reason: 
             job.experiment_id,
             notebook.EntryKind.RESULT,
             "cross_validate",
-            f"Fold {job.fold + 1}, seed {job.seed}, try {attempt.number}: scoring its model failed",
+            f"Fold {job.fold + 1}, seed {job.seed}, try {attempt.number}: "
+            f"{said or 'scoring its model failed'}",
             status=cause,
-            private_note=reason,
+            private_note=None if said else reason,
         )
 
 

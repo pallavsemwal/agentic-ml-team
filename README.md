@@ -175,7 +175,8 @@ The time limit is a safety cap: a normal fit ends well before it. One that reach
 its score depends on how busy the machine was. `mlteam run`, `status`, `noise` and the debug page flag
 such fits, and their scores are never compared as complete: `mlteam improve` does not start from a
 baseline that has any, and a proposal ends as untested at its first one. If your baseline has some,
-raise `MLTEAM_BASELINE_TIME_LIMIT_S`. Ctrl+C stops the fit in progress, and so
+raise `MLTEAM_BASELINE_TIME_LIMIT_S`. mlteam times each fit from outside the training code, and a
+proposal whose code changes the limit or switches it off is invalid and is not scored. Ctrl+C stops the fit in progress, and so
 does `mlteam cancel` from another terminal, also after the command itself was killed. Between two fits
 there is nothing for `cancel` to stop; repeat it. Repeating the run command goes on with the folds that
 are missing, and so does repeating it after a fold failed. Hand-built packages, constant baselines and

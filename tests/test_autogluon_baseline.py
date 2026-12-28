@@ -282,12 +282,21 @@ def check_beats_constant(db: Engine, data: Path, runs_root: Path, claude: FakeCl
     assert not any("CatBoost" in name for name in board["model"])
 
 
-def report_of(python: str, folder: Path, rows: int, limit_s: int) -> dict[str, Any]:
-    """What the real training script reports of a fit with this time limit."""
+def report_of(
+    python: str, folder: Path, rows: int, limit_s: int, silent: bool = False
+) -> dict[str, Any]:
+    """What the real training script reports of a fit with this time limit, run as in a job.
+    ``silent`` turns AutoGluon's messages off, as a candidate's code did (#120).
+    """
     settings = TrainingSettings.model_validate(CHOICE | {"time_limit_s": limit_s})
     files = baseline.job_files(
         settings, target="survived", metric="log_loss", limits=Limits(2048, 2, 600)
     )
+    if silent:
+        start = "        label=target,\n"
+        assert start in files["train.py"]
+        files["train.py"] = files["train.py"].replace(start, start + "        verbosity=0,\n")
+    files = baseline.with_runner(files)
     code, data, output = (folder / name for name in ("code", "data", "output"))
     for made in (code, data, output):
         made.mkdir(parents=True)
@@ -298,7 +307,7 @@ def report_of(python: str, folder: Path, rows: int, limit_s: int) -> dict[str, A
     y = (table["x0"] + rng.normal(size=rows) > 0).astype(int)
     pq.write_table(pa.table({"id": np.arange(rows), **table, "survived": y}), data / "t.parquet")
     env = os.environ | {"MLTEAM_JOB_OUTPUT": str(output), "MLTEAM_JOB_DATA": str(data)}
-    subprocess.run([python, str(code / "train.py")], env=env, check=True, capture_output=True)
+    subprocess.run([python, str(code / baseline.RUNNER)], env=env, check=True, capture_output=True)
     found: dict[str, Any] = json.loads((output / "metrics.json").read_text())
     return found
 
@@ -333,6 +342,14 @@ def test_local_run(
     )
     assert report_of(str(python), tmp_path / "done", 200, 300)["hit_time_limit"] == 0
     assert report_of(str(python), tmp_path / "cut", 50_000, 6)["hit_time_limit"] == 1
+    # The runner hears them too, also from code that turned them off.
+    report_of(str(python), tmp_path / "silent", 50_000, 6, silent=True)
+    for name, limit_s, cut_off in (("done", 300, False), ("cut", 6, True), ("silent", 6, True)):
+        output = tmp_path / name / "output"
+        assert baseline.hit_time_limit(output, 0, limit_s, by_agent=True) is cut_off
+        assert baseline.limit_problem(output, limit_s) is None
+    [fit] = json.loads((tmp_path / "silent" / "output" / "mlteam_fits.json").read_text())
+    assert fit["out_of_time"]
 
 
 @pytest.mark.slow  # installs AutoGluon from PyPI

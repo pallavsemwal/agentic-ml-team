@@ -154,6 +154,8 @@ def check_reply(code: Mapping[str, str]) -> Callable[[EngineerReply], None]:
                     f"files may not have {file.name}: only Python files next to train.py, named "
                     "in lower case"
                 )
+            if file.name == baseline.RUNNER:
+                raise ValueError(f"files may not have {file.name}: mlteam has a file of that name")
             if names.count(file.name) > 1:
                 raise ValueError(f"files has {file.name} twice")
             try:
@@ -320,6 +322,9 @@ def prompt(
         "- Expect missing values, and values in predict.py that train.py never saw.\n"
         "- Take the settings from settings.json as the code does now. Do not override them, and do "
         "not change the metric or which rows are used.\n"
+        '- Give every AutoGluon fit time_limit=settings["time_limit_s"], as it is, and set no '
+        "time limit for single models. We check what each fit got: if it was changed or left out, "
+        "the run is invalid and is not scored.\n"
         "- Use only the packages in requirements.txt. There is no network.\n"
         "- Do not print rows or values of the data.\n"
         "- If the change lists steps, do them in order and give new features the names it gives.\n"
@@ -682,6 +687,9 @@ def _try(
         error = safe_error(tried.log, seen, code.files)
         problem = f"training {tried.status.reason}\n{error}"
         _record_problem(engine, work, code, tried, problem)
+        return
+    if changed := baseline.limit_problem(tried.output, settings["time_limit_s"]):
+        _record_problem(engine, work, code, tried, f"the run is invalid: {changed}")
         return
     artifacts = tried.output / "package"
     tag = f"mlteam-package:{work.run.id}-x{work.experiment.number}-{tried.number}"
