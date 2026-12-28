@@ -9,7 +9,7 @@ Status: accepted (Dec 24, 2026, requested by Pallav in #63)
 ## The contract every provider must meet
 
 1. **Validated schema.** The provider is asked for JSON that fits the node's schema, and the reply is validated against that schema here too.
-2. **Two retries, then fail.** An invalid, refused or cut-off reply is asked for again twice with the reason, then the run fails with it.
+2. **Two retries, then fail.** An invalid, refused or cut-off reply is asked for again twice with the reason, then the run fails with it. One exception: the complete proposals in a cut-off reply of the proposer are kept if they pass the same checks (#119).
 3. **Every reply's cost is recorded** before the reply is used, and counts towards the run and monthly caps ([ADR 0007](0007-acceptance-and-caps.md)). A reply without a token count stops the command.
 4. **No price, no run.** A model without a known price is refused before the run starts. An OpenAI price must include cache writes, which OpenAI makes by itself and can charge above the input price. Where a cost is uncertain it is counted high: cached input is charged at the full input price.
 5. **No data values.** A provider sees only the brief, target, metric, and column names and types, plus counts of rows and missing values.

@@ -397,7 +397,7 @@ def call_status(call: LlmCall, *, driven: bool) -> str:
     if call.error is not None:
         return "failed"
     if call.problem:
-        return "refused"
+        return "partly used" if call.partly_used else "refused"
     if call.ended_at is None:
         return "waiting for the reply" if driven else "interrupted"
     return "accepted"
@@ -420,7 +420,10 @@ def find_problems(attempts: Sequence[AttemptView], steps: Sequence[Step]) -> lis
             detail = call.error or call.problem or ""
             if detail:
                 what = f"{call.agent}, try {call.number}: "
-                what += "the call failed" if call.error else "the reply was refused"
+                if call.error:
+                    what += "the call failed"
+                else:
+                    what += f"the reply was {call_status(call, driven=False)}"
                 at = call.ended_at or call.started_at
                 problems.append(Problem(at, call.attempt, what, detail))
     return sorted(problems, key=lambda problem: problem.at)

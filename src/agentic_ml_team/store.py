@@ -607,11 +607,16 @@ class Step(Base):
     error: Mapped[str | None] = mapped_column(Text)
 
 
+# How the problem of a cut-off reply begins if the complete part of it was used.
+PARTLY_USED = "partly used"
+
+
 class LlmCall(Base):
     """One call to a model: what an agent was given, and what came back.
 
-    A reply that could not be used has a ``problem``, and the agent is asked again. A call that
-    got no usable answer from the provider at all has an ``error``.
+    A reply that could not be used has a ``problem``, and the agent is asked again, unless a part
+    of it was used (``partly_used``). A call that got no usable answer from the provider at all has
+    an ``error``.
 
     The texts are copies for a person to read, with secrets taken out and long ones cut
     (``records.save_call``). Nothing that decides reads them.
@@ -644,6 +649,10 @@ class LlmCall(Base):
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def partly_used(self) -> bool:
+        return (self.problem or "").startswith(PARTLY_USED)
 
 
 class Decision(Base):

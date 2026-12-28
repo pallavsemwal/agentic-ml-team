@@ -140,6 +140,11 @@ def test_refused_replies_are_saved_with_the_reason(
     assert "Claude declined to answer" in second["prompt"]  # What the agent was told.
 
 
+def test_a_partly_used_reply_is_not_shown_as_refused() -> None:
+    for problem, status in (("partly used: cut off", "partly used"), ("cut off", "refused")):
+        assert queries.call_status(LlmCall(problem=problem), driven=False) == status
+
+
 def test_failed_call_is_saved_with_its_error(
     openai_api: FakeOpenAi, saved: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

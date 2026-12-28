@@ -18,6 +18,7 @@ from agentic_ml_team.baseline import Options
 from agentic_ml_team.cli import app
 from agentic_ml_team.policy import Action, Campaign, Limits, after_review, before_round, review
 from agentic_ml_team.proposals import (
+    OPERATIONS,
     Config,
     GatedAction,
     Parent,
@@ -112,6 +113,33 @@ def test_both_providers_accept_the_schema() -> None:
     ):
         assert "oneOf" not in json.dumps(schema)
         assert "discriminator" not in json.dumps(schema)
+
+
+def test_models_are_asked_only_for_what_an_operation_takes() -> None:
+    """Having to write out unused fields made models run on until they were cut off (#119)."""
+    schema: Any
+    for schema in (
+        anthropic.transform_schema(ProposalDraft),
+        openai.pydantic_function_tool(ProposalDraft)["function"]["parameters"],
+    ):
+        asked = {}
+        for form in schema["$defs"]["AddFeature"]["anyOf"]:
+            assert form["additionalProperties"] is False
+            assert form["required"] == list(form["properties"])
+            assert "null" not in json.dumps(form)
+            for operation in form["properties"]["operation"]["enum"]:
+                assert operation not in asked
+                asked[operation] = set(form["required"]) - {"kind", "name", "operation", "columns"}
+        assert asked == {name: set(takes.options) for name, takes in OPERATIONS.items()}
+        assert asked["sum"] == set() and asked["bin"] == {"bins"}
+
+
+def test_the_short_form_of_a_feature_is_the_same_as_the_recorded_one() -> None:
+    recorded = add("both", "sum", "sibsp", "parch")
+    short = {name: value for name, value in recorded.items() if value not in ([], None)}
+    assert "bins" not in short
+    assert draft(features(short)).model_dump() == draft(features(recorded)).model_dump()
+    assert key(features(short)) == key(features(recorded))
 
 
 @pytest.mark.parametrize("name", ["hypothesis", "competing_explanation", "disproof"])

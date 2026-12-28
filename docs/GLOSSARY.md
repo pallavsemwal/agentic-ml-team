@@ -48,7 +48,7 @@
 
 **Proposal** — One change to the champion, as data that code can check: a hypothesis, the change, a competing explanation and a way to disprove it. Its approvals, effective configuration and fingerprint are worked out in code. Numbered P1, P2 and so on within a run.
 
-**Proposer** — The agent that turns the diagnosis into two to four proposals (config), each aimed at a finding. It sees aggregates, the compact notebook and every earlier proposal with what came of it, never rows. Repeats are refused by their fingerprint, not by the proposer.
+**Proposer** — The agent that turns the diagnosis into two or three proposals (config), each aimed at a finding. It sees aggregates, the compact notebook and every earlier proposal with what came of it, never rows. Repeats are refused by their fingerprint, not by the proposer.
 
 **Competing explanation** — What else could explain a proposal's gain. Its kind is a leak, luck or something else, and only a possible leak counts as still open for the lead's shadow rule: the acceptance rule deals with luck.
 

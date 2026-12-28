@@ -5,7 +5,7 @@ import os
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -17,6 +17,7 @@ from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
 from agentic_ml_team.models import Price, find_price, parse_model
 from agentic_ml_team.providers import LlmError
 from agentic_ml_team.spec import BaselineResult
+from agentic_ml_team.store import LlmCall
 from fake_claude import FakeClaude, Reply
 from fake_openai import FakeOpenAi, OpenAiReply
 
@@ -85,6 +86,37 @@ def test_every_provider_is_asked_again_twice_and_each_call_is_charged(
     assert reason in str(e.value)
     assert server.nodes() == ["baseline"] * 6
     assert len(costs) == 6
+
+
+@pytest.mark.parametrize("usable", [True, False])
+def test_the_usable_part_of_a_cut_off_reply_is_used(
+    provider: tuple[str, FakeClaude | FakeOpenAi], costs: list[Decimal], usable: bool
+) -> None:
+    model, server = provider
+    server.script("baseline", Reply('{"strategy": "me', stop_reason="max_tokens"), Reply(GOOD))
+    part = BaselineResult(strategy="median", reason="r")
+    texts: list[str] = []
+
+    def partial(text: str) -> BaselineResult | None:
+        texts.append(text)
+        return part if usable else None
+
+    calls: dict[UUID, LlmCall] = {}
+    engine: Any = None
+    access = LlmAccess(SecretStr("test-key"), SecretStr(KEY), PRICES)
+    result = Llm(engine, access, lambda: None, lambda call: calls.update({call.id: call})).ask(
+        uuid4(), "a node", model, "Choose.", BaselineResult, max_tokens=1234, partial=partial
+    )
+
+    assert texts == ['{"strategy": "me']  # Not asked about the reply that was complete.
+    assert (result is part) is usable
+    asked = 1 if usable else 2
+    assert len(costs) == len(server.requests) == asked
+    for _, body in server.requests:
+        assert body.get("max_tokens", body.get("max_output_tokens")) == 1234
+    first = next(iter(calls.values()))
+    assert "cut off at 1234 tokens" in (first.problem or "")
+    assert first.partly_used is usable
 
 
 def test_openai_request(openai_api: FakeOpenAi, costs: list[Decimal]) -> None:

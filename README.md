@@ -232,7 +232,7 @@ uv run mlteam improve <run> --data data/titanic/train.csv
 ```
 
 This runs the proposal loop on a run that has finished. In each round an agent reads where the
-champion fails, another proposes two to four changes, and the lead picks one from those the policy
+champion fails, another proposes two or three changes, and the lead picks one from those the policy
 allows. The ML engineer builds it and tries it on a sample. It is then scored on the champion's folds
 and seeds, and the acceptance rule decides whether it becomes the champion. Last, the critic looks for
 reasons not to trust the result; it gets the evidence without the ruling, and changes nothing.
@@ -325,7 +325,7 @@ Git; never commit credentials.
 | `MLTEAM_BUDGET_REQUEST_EXPIRY_H` | Hours a run's request for more budget waits for you. Default: 24 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DIAGNOSE_*` | What `mlteam diagnose` looks for and reports. See `.env.example` |
-| `MLTEAM_PROPOSE_MIN`, `MLTEAM_PROPOSE_MAX` | How many proposals the proposer hands back at a time. Defaults: 2 and 4. |
+| `MLTEAM_PROPOSE_MIN`, `MLTEAM_PROPOSE_MAX` | How many proposals the proposer hands back at a time. Defaults: 2 and 3. |
 | `MLTEAM_PROPOSE_MODEL` | The model for the proposer, like the agents' models below. |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL`, `MLTEAM_DIAGNOSE_MODEL`, `MLTEAM_CRITIQUE_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
 | `MLTEAM_LEAD_MODEL` | The same for the lead, which picks the next proposal. |

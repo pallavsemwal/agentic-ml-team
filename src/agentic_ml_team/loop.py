@@ -7,7 +7,7 @@ One round is a fixed path::
 - ``begin``: the policy says whether there is another round.
 - ``diagnose``: scripts find where the champion fails, and an agent reads their report. Once for
   each champion.
-- ``propose``: two to four typed changes, each aimed at a finding.
+- ``propose``: two or three typed changes, each aimed at a finding.
 - ``lead``: requests for approval are filed, then the lead picks from what the policy allows. If
   everything was a repeat, back to ``propose``. If only a request could let something run: ``wait``.
 - ``build``: the ML engineer makes the package, tried on a sample.

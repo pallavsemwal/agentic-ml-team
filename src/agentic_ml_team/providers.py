@@ -28,6 +28,9 @@ class Chat(Protocol):
 
     label: str
 
+    def cut_off(self, reply: AIMessage) -> bool:
+        """Whether the reply stopped at the limit on output tokens."""
+
     def send(self, prompt: str) -> AIMessage:
         """Raises LlmError, without the key in its message."""
 
@@ -38,10 +41,17 @@ class Chat(Protocol):
 class Claude:
     label = "Claude"
 
-    def __init__(self, model: str, key: SecretStr | None, schema: type[BaseModel]) -> None:
+    def __init__(
+        self,
+        model: str,
+        key: SecretStr | None,
+        schema: type[BaseModel],
+        max_tokens: int = MAX_TOKENS,
+    ) -> None:
+        self._max_tokens = max_tokens
         self._chat = ChatAnthropic(
             model=model,
-            max_tokens=MAX_TOKENS,
+            max_tokens=max_tokens,
             timeout=TIMEOUT_S,
             stop=None,
             # Unset, the client finds an `ant auth login` sign-in itself.
@@ -73,25 +83,34 @@ class Claude:
         except anthropic.APIError as error:
             raise LlmError(f"could not get a reply from Claude: {error}") from error
 
+    def cut_off(self, reply: AIMessage) -> bool:
+        return bool(reply.response_metadata.get("stop_reason") == "max_tokens")
+
     def problem(self, reply: AIMessage) -> str:
-        stop = reply.response_metadata.get("stop_reason")
-        if stop == "refusal":
+        if reply.response_metadata.get("stop_reason") == "refusal":
             return "Claude declined to answer"
-        if stop == "max_tokens":
-            return f"the reply was cut off at {MAX_TOKENS} tokens"
+        if self.cut_off(reply):
+            return f"the reply was cut off at {self._max_tokens} tokens"
         return ""
 
 
 class OpenAi:
     label = "OpenAI"
 
-    def __init__(self, model: str, key: SecretStr | None, schema: type[BaseModel]) -> None:
+    def __init__(
+        self,
+        model: str,
+        key: SecretStr | None,
+        schema: type[BaseModel],
+        max_tokens: int = MAX_TOKENS,
+    ) -> None:
         require_openai_key(key)
+        self._max_tokens = max_tokens
         # The SDK's public way to turn a Pydantic model into the schema that strict mode accepts.
         strict = openai.pydantic_function_tool(schema)["function"]["parameters"]
         self._chat = ChatOpenAI(
             model=model,
-            max_completion_tokens=MAX_TOKENS,
+            max_completion_tokens=max_tokens,
             timeout=TIMEOUT_S,
             api_key=key,
             use_responses_api=True,
@@ -123,15 +142,19 @@ class OpenAi:
             # langchain-openai raises ValueError when OpenAI reports that the reply failed.
             raise LlmError(f"could not get a reply from OpenAI: {error}") from error
 
+    def cut_off(self, reply: AIMessage) -> bool:
+        details = reply.response_metadata.get("incomplete_details") or {}
+        return bool(details.get("reason") == "max_output_tokens")
+
     def problem(self, reply: AIMessage) -> str:
         blocks = reply.content if isinstance(reply.content, list) else []
         if any(isinstance(block, dict) and block.get("type") == "refusal" for block in blocks):
             return "OpenAI declined to answer"
         if reply.response_metadata.get("status") == "completed":
             return ""
+        if self.cut_off(reply):
+            return f"the reply was cut off at {self._max_tokens} tokens"
         details = reply.response_metadata.get("incomplete_details") or {}
-        if details.get("reason") == "max_output_tokens":
-            return f"the reply was cut off at {MAX_TOKENS} tokens"
         return f"OpenAI did not finish the reply ({details.get('reason', 'no reason given')})"
 
 

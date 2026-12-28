@@ -29,7 +29,7 @@ from enum import StrEnum
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import AfterValidator, Field, model_validator
+from pydantic import AfterValidator, ConfigDict, Field, model_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -69,6 +69,7 @@ class GatedAction(StrEnum):
 
 
 # What an agent proposes. Every field is required, as strict replies need; None means "not used".
+# ``AddFeature`` alone has optional fields: models get a schema without those they would not use.
 
 
 def _text(value: str) -> str:
@@ -113,6 +114,14 @@ class _Operation:
     bins: bool = False
     pattern: bool = False
 
+    @property
+    def options(self) -> tuple[str, ...]:
+        """The fields that it needs besides its columns."""
+        return tuple(option for option in OPTIONS if getattr(self, option))
+
+
+OPTIONS = ("group_by", "bins", "pattern")
+
 
 OPERATIONS = {
     "sum": _Operation(2, or_more=True, commutes=True),
@@ -130,8 +139,38 @@ OPERATIONS = {
 }
 
 
+def _only_what_each_takes(schema: dict[str, Any]) -> None:
+    """Show models a form of ``AddFeature`` per set of options, without those it does not take.
+
+    Strict schemas require every field. When a model had to write out unused ones, it sometimes
+    tried to end the object before them. All that the schema then let it write was whitespace, and
+    it did so up to the limit on its reply (#119).
+    """
+    forms: dict[tuple[str, ...], list[str]] = {}
+    for name, takes in OPERATIONS.items():
+        forms.setdefault(takes.options, []).append(name)
+    whole = dict(schema)
+    schema.clear()
+    schema["anyOf"] = []
+    for options, names in forms.items():
+        fields = {
+            field: {key: value for key, value in form.items() if key != "default"}
+            for field, form in whole["properties"].items()
+            if field not in OPTIONS or field in options
+        }
+        fields["operation"] = {"type": "string", "enum": names}
+        for option in options:  # Required here, so never null.
+            if "anyOf" in fields[option]:
+                [fields[option]] = [
+                    form for form in fields[option]["anyOf"] if form != {"type": "null"}
+                ]
+        schema["anyOf"].append(whole | {"properties": fields, "required": list(fields)})
+
+
 class AddFeature(Strict):
     """A new column, computed from others."""
+
+    model_config = ConfigDict(json_schema_extra=_only_what_each_takes)
 
     kind: Literal["add_feature"]
     name: Text
@@ -141,11 +180,11 @@ class AddFeature(Strict):
     ]  # fmt: skip
     columns: list[str]
     # For the group operations: rows with the same values here are a group.
-    group_by: list[str]
+    group_by: list[str] = Field(default_factory=list)
     # For bin: into how many ranges.
-    bins: int | None
+    bins: int | None = None
     # For extract: a regular expression. The feature is its first group, or the whole match.
-    pattern: str | None
+    pattern: str | None = None
 
     @model_validator(mode="after")
     def _fits_the_operation(self) -> "AddFeature":
