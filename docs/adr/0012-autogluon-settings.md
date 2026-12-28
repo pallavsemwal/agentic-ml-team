@@ -34,3 +34,15 @@ Trade-off: a model that is stopped by the time limit depends on how fast the mac
 - The flag is a notebook entry that names the attempt, so it needed no new column.
 
 Trade-off: the training code and environment changed, so runs from before cannot be improved further, and need a new baseline. AutoGluon's messages are recognised by their text, which its pinned version keeps stable; a test checks it on a real fit.
+
+## The time limit is checked from outside the candidate's code (added Dec 28, 2026, #120)
+
+An agent may rewrite `train.py`, and one candidate turned AutoGluon's messages off, which silenced the flag above. So the candidate's code is no longer relied on for it.
+
+- Every training job starts with mlteam's own `mlteam_runner.py`, which runs `train.py` and watches each AutoGluon fit: how long it took, the time limit it got, and what AutoGluon said about running out of time, even if the code turned that off. An agent cannot replace this file.
+- After the code has run, mlteam compares each fit's limit with the settings. If a candidate changed it, left it out or gave single models one of their own, the run is invalid: it is not scored, and the experiment ends as `implementation_failed`, which means untested. A job without the runner's report is invalid too.
+- The same check runs on the sample first, where the engineer can still repair its code.
+- A script is believed if it says that it was cut off, but not if an agent wrote it and it denies that.
+- The runner is added when a job starts and is not part of the configuration hash, as it changes how a fit is checked and not the fit. So a baseline from before can still be improved.
+
+Trade-off: the runner watches from the same process, so it catches careless code, not an attack. Code that trains without AutoGluon has no such limit to check; there a job that took as long as the limit counts as cut off.

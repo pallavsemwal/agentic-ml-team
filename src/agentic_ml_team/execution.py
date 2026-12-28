@@ -199,7 +199,10 @@ class Executor:
             attempt = records.attempt
             jobs.reserve(session, run, attempt, self._cost(allowed.timeout_s))
             command = (*step, *arguments)
-            staged = None if package is None else self._stage(run, package)
+            files = package
+            if package is not None and training is not None:
+                files = baseline.with_runner(package)
+            staged = None if files is None else self._stage(run, files)
             job = Job(
                 attempt.submission_id,
                 image,
@@ -505,7 +508,7 @@ class Executor:
             data,
             output,
             allowed,
-            package=self._stage(run, files, name),
+            package=self._stage(run, baseline.with_runner(files), name),
         )
         try:
             attempt.backend_id = self._worker.submit(job)

@@ -73,6 +73,8 @@ class StubWorker:
         self.removed: list[str] = []
         self.fault: Callable[[Job], JobStatus | None] = lambda job: None
         self.cut_off: Callable[[str], bool] = lambda name: False  # By the time limit.
+        # The limit that a job's code gives AutoGluon, from that of its settings.
+        self.limit: Callable[[str, int], float | None] = lambda name, limit_s: limit_s
 
     def submit(self, job: Job) -> str:
         if job.name in self._ended:
@@ -131,6 +133,11 @@ class StubWorker:
                 rates[f"{x}{z}"] = (ones.sum() + 1) / (len(ones) + 2) * (1 - seed / 10_000)
         report = {"hit_time_limit": int(self.cut_off(job.output.name))}
         (job.output / "metrics.json").write_text(json.dumps(report))
+        # As mlteam's runner leaves it.
+        limit_s = self.limit(job.output.name, settings["time_limit_s"])
+        fit = {"method": "fit", "time_limit_s": limit_s, "seconds": 1}
+        fits: list[dict[str, Any]] = [{**fit, "other_limits": [], "out_of_time": []}]
+        (job.output / "mlteam_fits.json").write_text(json.dumps(fits))
         package = job.output / "package"
         package.mkdir()
         (package / "model.json").write_text(json.dumps(rates))
@@ -525,6 +532,39 @@ def test_candidate_cut_off_by_the_time_limit_is_untested(
     assert "cut off by the time limit" in note["summary"]
     assert "P1 is untested" in result.output
     assert "1 rounds without progress" in result.output
+
+
+def test_fold_whose_code_switched_the_time_limit_off_is_not_scored(bench: Bench) -> None:
+    bench.claude.script("engineer", BETTER)
+    bench.stub.limit = lambda name, limit_s: None if name.startswith("cv-x2-f1") else limit_s
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    assert bench.outcomes() == ["implementation_failed"]
+    assert bench.champions() == 1
+    # The fold before it has a score. This one has none, and ends the proposal.
+    scored = bench.query(
+        "SELECT j.fold FROM results r JOIN logical_jobs j ON j.id = r.logical_job_id "
+        "JOIN experiments e ON e.id = j.experiment_id WHERE e.number = 2 AND j.split = 'cv'"
+    )
+    assert [row["fold"] for row in scored] == [0]
+    assert not bench.notes("decide")
+    [note] = bench.notes("score")
+    assert note["status"] == "implementation_failed"
+    assert "invalid, so it was not scored" in note["summary"]
+    assert "without the time limit of 60 s" in note["summary"]
+
+
+def test_time_limit_changed_on_the_sample_goes_back_to_the_engineer(bench: Bench) -> None:
+    bench.claude.script("engineer", BETTER, code('return ["x", "z"][:2]'))
+    bench.stub.limit = lambda name, limit_s: 3600 if name.startswith("build-x2-a1") else limit_s
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    assert bench.outcomes() == ["accepted"]
+    assert "the run is invalid: the code called fit with a time limit of 3600 s" in " ".join(
+        bench.prompts("engineer")[1].split()
+    )
 
 
 def test_champion_cut_off_by_the_time_limit_is_not_improved(bench: Bench) -> None:
