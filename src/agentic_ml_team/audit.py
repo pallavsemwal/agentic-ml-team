@@ -120,7 +120,8 @@ class Audit(Strict):
             if column.name in self.scan.suspicious:
                 why.append(f"solo score: {self._solo(column)}")
             if (answer := answers[column.name]).known_at_prediction == "no":
-                why.append(f"review: not known at prediction time. {answer.reason}")
+                reason = answer.reason.strip().rstrip(".")
+                why.append(f"review: not known at prediction time. {reason}")
                 if column.name not in self.scan.suspicious:
                     why.append(f"for comparison, {self._solo(column)}")
             if why:

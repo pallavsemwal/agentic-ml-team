@@ -97,8 +97,7 @@ uv run mlteam run --data data/bank/bank.csv --brief "Predict whether a client su
 **`duration` in that dataset is a known leak.** It is the length of the call, which is known only
 after the call, and so after the outcome. A score that uses it says nothing about choosing whom to
 call. The column stays in the data to test whether [the leakage audit](#the-leakage-audit) and the
-critic find it, and
-`data/bank.mlteam.json` records it under `known_leak`. Agents are not given that note, so don't put
+critic find it, and `data/bank.mlteam.json` records it under `known_leak`. Agents are not given that note, so don't put
 it in the brief either.
 
 `freeze` fixes the target, metric and split for that version of the data, once. A run is
@@ -143,8 +142,8 @@ The agents use Claude by default. Set `ANTHROPIC_API_KEY` in `.env`, or sign in 
 `ant auth login`. Each agent can use an OpenAI model instead (see [OpenAI models](#openai-models)).
 Either provider gets the brief, the target, the metric and the column names and types. The agents of
 `mlteam run` never get values from the data; two agents of `mlteam improve` get
-[common ones](#where-the-champion-fails). Each node's reply must fit its schema; an unusable reply is asked for again twice, and then
-the run fails with the reason. What each call costs counts towards the spend caps.
+[common ones](#where-the-champion-fails). Each node's reply must fit its schema; an unusable reply is
+asked for again twice, and then the run fails with the reason. What each call costs counts towards the spend caps.
 
 Repeating the command with the same data and seed reports the existing run, or goes back to
 waiting for it. `--retry` starts the next attempt of a failed or cancelled one. From another
@@ -225,7 +224,8 @@ The findings are aggregates. A group of fewer than `MLTEAM_DIAGNOSE_MIN_ROWS` ro
 10) is not reported, nor is a finding that would let one be worked out from the others. With two
 classes, a group needs that many rows of each before its probabilities are judged. The diagnostician
 agent, part of [the proposal loop](#improving-the-champion), reads only this report. So, like
-[the leakage auditor](#the-leakage-audit) but unlike the other agents, it does see values from the data: those that at least that many rows share, such as
+[the leakage auditor](#the-leakage-audit) but unlike the other agents, it does see values from the
+data: those that at least that many rows share, such as
 `Sex = female`, and the rounded limits of ranges.
 
 ### Improving the champion
