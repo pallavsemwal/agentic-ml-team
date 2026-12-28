@@ -43,7 +43,11 @@ RULE = StatisticalRule(
 METHOD = Method(
     brief='Predict who "survived"',
     target="survived",
-    columns=[Column(name="fare", type="double", missing=3)],
+    columns=[
+        Column(name="fare", type="double", missing=3),
+        Column(name="lifeboat", type="string", missing=1),
+    ],
+    dropped_columns=["lifeboat"],
     primary_metric="log_loss",
     rows=4,
     n_folds=2,
@@ -296,6 +300,12 @@ def test_prompt_says_that_train_py_never_gets_held_out_rows() -> None:
     assert "only the rows of the other folds" in prompt
     assert "the held-out rows are not in it" in prompt
     assert "all rows before they are split" not in prompt  # It suggested the false alarm.
+
+
+def test_prompt_says_which_columns_no_code_could_read() -> None:
+    prompt = critic.prompt(build())
+    assert '"dropped_columns": [\n      "lifeboat"\n    ]' in prompt
+    assert "taken out of the data before either script got it" in prompt
 
 
 @pytest.mark.parametrize("field", ["what", "quote"])

@@ -71,6 +71,7 @@ class StubWorker:
         self.trained: list[str] = []
         self.fits: dict[str, tuple[int, int]] = {}  # The rows and the seed of each.
         self.removed: list[str] = []
+        self.seen: list[tuple[str, list[str]]] = []  # Each job's columns: to train, to predict.
         self.fault: Callable[[Job], JobStatus | None] = lambda job: None
         self.cut_off: Callable[[str], bool] = lambda name: False  # By the time limit.
         # The limit that a job's code gives AutoGluon, from that of its settings.
@@ -113,6 +114,7 @@ class StubWorker:
         settings = json.loads((job.package / "settings.json").read_text())
         [data] = [job.data] if job.data.is_file() else job.data.iterdir()
         table = pq.read_table(data).to_pandas()
+        self.seen.append((job.output.name, list(table.columns)))
         seed = settings.get("seed", 0)
         self.fits[job.output.name] = len(table), seed
         code: dict[str, Any] = {}
@@ -149,7 +151,10 @@ class StubWorker:
         rates = json.loads((source / "model.json").read_text())
         table = pq.read_table(job.data)
         assert "survived" not in table.column_names
-        rows = zip(table["x"].to_pylist(), table["z"].to_pylist(), strict=True)
+        self.seen.append(("predict", table.column_names))
+        # A model that was trained without z gives the same for any z.
+        z = table["z"].to_pylist() if "z" in table.column_names else [0] * len(table)
+        rows = zip(table["x"].to_pylist(), z, strict=True)
         ones = np.array([rates[f"{x}{z}"] for x, z in rows])
         out: dict[str, Any] = {"mlteam_row_id": table["mlteam_row_id"]}
         if "--artifacts" not in job.command:
@@ -211,11 +216,16 @@ class Bench:
     def __init__(self, db: Engine, stub: StubWorker, claude: FakeClaude, data: Path) -> None:
         self.db, self.stub, self.claude, self.data = db, stub, claude, data
         result = mlteam("run", "--data", str(data), "--brief", "Predict survival")
+        if "Waiting for your approval to drop column" in result.output:
+            [asked] = self.query("SELECT * FROM runs")
+            assert mlteam("approve", asked["run_key"]).exit_code == 0
+            result = mlteam("run", "--data", str(data), "--brief", "Predict survival")
         assert result.exit_code == 0, result.output
         [run] = self.query("SELECT * FROM runs")
         self.run_id, self.key = str(run["id"]), run["run_key"]
         claude.requests.clear()
         stub.trained.clear()
+        stub.seen.clear()
 
     def improve(self, *extra: str) -> Result:
         return mlteam("improve", self.key, "--data", str(self.data), *extra)
@@ -277,7 +287,8 @@ def bench(
     backend = cli._Backend(stub, packages.build, packages.resolve, packages.prepare)
     monkeypatch.setattr(cli, "_backend", lambda settings: backend)
     monkeypatch.setattr(worker, "docker_problem", lambda: None)
-    folds, mixed = getattr(request, "param", (FOLDS, 0.5))
+    # With a third value, the baseline drops that column.
+    folds, mixed, *dropped = getattr(request, "param", (FOLDS, 0.5))
     nodes = ("DETECT", "BASELINE", "DIAGNOSE", "PROPOSE", "LEAD", "ENGINEER", "CRITIQUE")
     settings = {f"{node}_MODEL": "claude-sonnet-5-5" for node in nodes} | {
         "BASELINE": "autogluon", "N_FOLDS": str(folds), "N_SEEDS": str(SEEDS),
@@ -295,9 +306,11 @@ def bench(
     x, z = rng.integers(0, 2, ROWS), rng.integers(0, 2, ROWS)
     y = (rng.random(ROWS) < np.array([[0.1, mixed], [1 - mixed, 0.9]])[x, z]).astype(int)
     data = tmp_path / "titanic.parquet"
-    pq.write_table(pa.table({"x": x, "z": z, "survived": y}), data)
+    columns = {"x": x, "z": z} | ({"duration": y * 100} if "duration" in dropped else {})
+    pq.write_table(pa.table({**columns, "survived": y}), data)
     freeze(data, "survived")
     choice = {"preset": "medium_quality", "time_limit_s": 60, "drop_columns": [], "reason": "r"}
+    choice |= {"drop_columns": [{"name": name, "reason": "known afterwards"} for name in dropped]}
     claude.script("baseline", Reply(choice))
     return Bench(db, stub, claude, data)
 
@@ -510,6 +523,44 @@ def test_useless_change_is_dropped_and_the_other_idea_comes_next(
     assert (nodes.count("diagnose"), nodes.count("propose"), nodes.count("critique")) == (1, 2, 2)
     assert "P2" in bench.prompts("lead")[1]  # proposed in the round before
     assert "2 rounds without progress" in result.output
+
+
+@pytest.mark.parametrize("bench", [(FOLDS, 0.5, "duration")], indirect=True, ids=["dropped"])
+def test_dropped_column_reaches_no_candidate_and_no_agent_that_could_use_it(bench: Bench) -> None:
+    """``duration`` gives the outcome away, and the baseline dropped it."""
+    bench.claude.script("engineer", BETTER)
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    assert bench.outcomes() == ["accepted"]
+    assert bench.final_test().exit_code == 1
+    assert mlteam("approve", bench.key).exit_code == 0
+    scored = bench.final_test()
+    assert scored.exit_code == 0, scored.output
+
+    # The sample, each fold, the refit and the sealed test set: to train and to predict.
+    kinds = [name.split("-")[0] for name, _ in bench.stub.seen]
+    assert {kind: kinds.count(kind) for kind in kinds} == {
+        "build": 1, "cv": FOLDS * SEEDS, "final": 1, "predict": 1 + FOLDS * SEEDS + 1,
+    }  # fmt: skip
+    for name, columns in bench.stub.seen:
+        assert {"x", "z"} <= set(columns) and "duration" not in columns, name
+
+    [diagnosed] = bench.prompts("diagnose")
+    assert "duration" not in diagnosed
+    [written] = bench.prompts("engineer")
+    assert '\\"name\\": \\"z\\"' in written
+    assert '\\"name\\": \\"duration\\"' not in written
+    [reviewed] = bench.prompts("critique")
+    assert '\\"dropped_columns\\": [\\n      \\"duration\\"' in reviewed
+
+
+@pytest.mark.parametrize("bench", [(FOLDS, 0.5, "z")], indirect=True, ids=["dropped"])
+def test_code_that_reads_a_dropped_column_fails(bench: Bench) -> None:
+    bench.claude.script("engineer", BETTER, code('return ["z", "x"]'))
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    assert bench.outcomes() == ["implementation_failed"]
+    assert "KeyError: 'z'" in bench.prompts("engineer")[1]
 
 
 def test_candidate_cut_off_by_the_time_limit_is_untested(
