@@ -81,6 +81,19 @@ def _text(value: str) -> str:
 
 Text = Annotated[str, AfterValidator(_text), AfterValidator(str.strip)]
 
+# A few sentences. Strict schemas cannot say it, so prompts do.
+LONGEST_REASON = 800
+
+
+def _short(value: str) -> str:
+    if len(value) > LONGEST_REASON:
+        raise ValueError(f"must have at most {LONGEST_REASON} characters, not {len(value)}")
+    return value
+
+
+# Why an agent chose what it did. The lab notebook keeps it, for the user.
+Reason = Annotated[Text, AfterValidator(_short)]
+
 
 def _any_of(schema: dict[str, Any]) -> None:
     """Providers' strict schemas take ``anyOf``, not ``oneOf`` with a discriminator."""
@@ -244,6 +257,15 @@ class ProposalDraft(Strict):
         leaves a real gain.
         """
         return self.explanation_kind == "leak"
+
+
+class ReasonedDraft(ProposalDraft):
+    """A draft as the proposer hands it back. ``record`` puts the reason in the lab notebook and not
+    in the proposal: it is no evidence, so the lead and the critic do not get it.
+    """
+
+    # Why this change, and not another.
+    reason: Reason
 
 
 # What it leads to.
@@ -554,7 +576,7 @@ def record(
             parent_id=parent.experiment_id,
             type=draft.change.type,
             hypothesis=draft.hypothesis,
-            draft=draft.model_dump(),
+            draft=draft.model_dump(include=set(ProposalDraft.model_fields)),
             config=config.model_dump(),
             fingerprint=key,
             cost_usd=price(config).quantize(_USD, ROUND_UP),
@@ -565,7 +587,23 @@ def record(
         session.flush()
         if repeated is not None:
             _note_refusal(session, row, repeated)
-    return recorded(session, run_id, round=round, turn=turn)
+    made = recorded(session, run_id, round=round, turn=turn)
+    reasons = {
+        proposal.id: draft.reason
+        for proposal, draft in zip(made, drafts, strict=True)
+        if isinstance(draft, ReasonedDraft)
+    }
+    if reasons:
+        told = "\n".join(f"{name}: {reason}" for name, reason in reasons.items())
+        notebook.record(
+            session,
+            parent.experiment_id,
+            notebook.EntryKind.DECISION,
+            "propose",
+            f"Round {round}: why the proposer chose these changes\n{told}",
+            details={"round": round, "turn": turn, "reasons": reasons},
+        )
+    return made
 
 
 def recorded(session: Session, run_id: UUID, *, round: int, turn: int) -> list[Proposal]:

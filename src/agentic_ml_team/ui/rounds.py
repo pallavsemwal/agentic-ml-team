@@ -107,6 +107,7 @@ class RoundView:
     shadow: Pick | None = None
     allowed: Sequence[str] = ()
     blocked: Mapping[str, Sequence[str]] = field(default_factory=dict)  # Why, by proposal.
+    reasons: Mapping[str, str] = field(default_factory=dict)  # The proposer's, by proposal.
     proposal: ProposalRecord | None = None  # The one that ran.
     outcome: Outcome | None = None
 
@@ -179,6 +180,12 @@ def _round(
     proposed = [record for record in records.proposals if record.round == number]
     chose = [e for e in entries if e.step == "lead" and e.details.get("round") == number]
     choice = chose[-1].details if chose else {}
+    reasons = {
+        name: reason
+        for entry in entries
+        if entry.step == "propose" and entry.details.get("round") == number
+        for name, reason in entry.details.get("reasons", {}).items()
+    }
     lead, shadow = _pick(choice.get("lead")), _pick(choice.get("shadow"))
     picked = None if lead is None else lead.proposal
     ran = next((r for r in records.proposals if proposal_name(r) == picked), None)
@@ -242,6 +249,7 @@ def _round(
         shadow=shadow,
         allowed=choice.get("allowed", []),
         blocked=choice.get("blocked", {}),
+        reasons=reasons,
         proposal=ran,
         outcome=outcome,
     )

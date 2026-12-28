@@ -158,7 +158,8 @@ class StubWorker:
 def code(body: str) -> Reply:
     """The engineer's reply: this as the body of ``columns``."""
     content = f"def columns(seed, rows):\n    {body}\n"
-    return Reply({"summary": "s", "files": [{"name": "train.py", "content": content}]})
+    files = [{"name": "train.py", "content": content}]
+    return Reply({"summary": "s", "reason": "A reason of the engineer", "files": files})
 
 
 BETTER = code('return ["x", "z"]')
@@ -184,6 +185,7 @@ def proposed(*changes: dict[str, Any]) -> Reply:
                     "explanation_kind": "luck",
                     "disproof": "No gain in the weak slice.",
                     "finding_ids": ["F1"],
+                    "reason": f"A reason of the proposer for idea {number}",
                 }
                 for number, change in enumerate(changes, 1)
             ]
@@ -334,6 +336,7 @@ def test_better_proposal_becomes_the_champion(bench: Bench) -> None:
 
     the_critic_sees_evidence_only(bench)
     the_page_shows_the_loop(bench)
+    the_notebook_says_why(bench)
     status = mlteam("status", bench.key)
     assert status.exit_code == 0, status.output
     assert "Experiment 2 (other): linear model helps" in status.output
@@ -359,6 +362,56 @@ def the_critic_sees_evidence_only(bench: Bench) -> None:
     assert "return [" in evidence  # the change to the code
     for hidden in ("Accepted as champion", "accepted", "It tests the weak slice", "shadow"):
         assert hidden not in evidence
+    for reason in REASONS:  # Those of the other agents would tell it what to think.
+        assert reason not in prompt
+
+
+# Of fake_claude's default replies.
+REASONS = (
+    "A linear model errs in other places.",
+    "It tests the weak slice.",
+    "A file of its own is the smallest change.",
+)
+
+
+def the_notebook_says_why(bench: Bench) -> None:
+    def shown() -> str:
+        result = mlteam("notebook", "show", bench.key)
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    proposer, lead, _ = REASONS
+    lines = shown().splitlines()
+    why = lines[lines.index("Why the agents chose what they did:") + 1 :]
+    assert why[:2] == ["Round 1", f"  Proposer, P1: {proposer}"]
+    assert why[2].startswith("  Proposer, P2: ")
+    assert why[3] == f"  Lead, P1: {lead}"
+    assert why[4].startswith("  ML engineer, P1: ")
+    assert len(why) == 5
+
+    # A round from before the proposer and the engineer gave reasons still has the lead's.
+    kept = bench.query("SELECT id, details FROM notebook_entries WHERE step IN ('propose','build')")
+    with bench.db.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE notebook_entries SET details = details - 'reasons' - 'reason' "
+                "WHERE step IN ('propose', 'build')"
+            )
+        )
+    assert shown().splitlines()[-2:] == ["Round 1", f"  Lead, P1: {lead}"]
+    test = AppTest.from_file(str(Path(page.__file__)), default_timeout=30)
+    test.query_params["run"] = bench.run_id
+    test.run()
+    test.button(key="node-1-propose").click().run()
+    assert not test.exception
+    with bench.db.begin() as connection:
+        for row in kept:
+            connection.execute(
+                text(
+                    "UPDATE notebook_entries SET details = CAST(:details AS jsonb) WHERE id = :id"
+                ),
+                {"id": row["id"], "details": json.dumps(row["details"])},
+            )
 
 
 def the_page_shows_the_loop(bench: Bench) -> None:
@@ -417,6 +470,13 @@ def the_page_shows_the_views_of_the_loop(
         test.button(key=f"node-1-{name}").click().run()
         assert not test.exception
         assert f"Round 1, {name}: done" in [text.value for text in test.text]
+        if name == "propose":
+            why = "Why the proposer chose it"
+            [made] = [t.value for t in test.dataframe if why in t.value.columns]
+            assert made[why][0] == REASONS[0]
+        if name == "build":
+            given = "Why the ML engineer built it this way: "
+            assert any(block.value.startswith(given) for block in test.code)
     test.button(key="node-1-critique").click().run()
     assert "Round 1, critique: done" not in [text.value for text in test.text]
 

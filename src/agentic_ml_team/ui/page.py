@@ -438,6 +438,7 @@ def proposals_table(one: rounds.RoundView, node: rounds.NodeView) -> None:
                     "Proposal": rounds.proposal_name(record),
                     "Kind": record.type,
                     "Hypothesis": record.hypothesis,
+                    "Why the proposer chose it": one.reasons.get(rounds.proposal_name(record), ""),
                     "Most it can cost": dollars(record.cost_usd),
                     "Needs approval for": ", ".join(record.gated_actions),
                     "Refused as a repeat": "yes" if record.repeats_id is not None else "",

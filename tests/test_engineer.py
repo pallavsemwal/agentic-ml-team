@@ -15,6 +15,7 @@ import openai
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
@@ -36,7 +37,7 @@ from agentic_ml_team.execution import Executor
 from agentic_ml_team.llm import Llm, LlmAccess
 from agentic_ml_team.local import LocalPackages, LocalWorker
 from agentic_ml_team.packages import build_package, prepare_environment, resolve_package
-from agentic_ml_team.proposals import GatedAction, ProposalDraft
+from agentic_ml_team.proposals import LONGEST_REASON, GatedAction, ProposalDraft
 from agentic_ml_team.run_key import hash_data
 from agentic_ml_team.spec import Data, Evaluation, ModelSpec, Problem, TrainingSettings
 from agentic_ml_team.spend import CapError, Caps
@@ -106,7 +107,7 @@ def edited(name: str, old: str, new: str) -> dict[str, str]:
 
 
 def reply(*files: dict[str, str], summary: str = "Adds the sum") -> dict[str, Any]:
-    return {"summary": summary, "files": list(files)}
+    return {"summary": summary, "reason": "It is the least code", "files": list(files)}
 
 
 WORKS = reply(
@@ -147,6 +148,13 @@ def test_unusable_code_is_refused(files: list[dict[str, str]], problem: str) -> 
     given = EngineerReply.model_validate(reply(*files))
     with pytest.raises(ValueError, match=problem):
         check_reply(CODE)(given)
+
+
+def test_a_short_reason_is_required() -> None:
+    without = {name: value for name, value in WORKS.items() if name != "reason"}
+    for bad in (without, WORKS | {"reason": " "}, WORKS | {"reason": "x" * (LONGEST_REASON + 1)}):
+        with pytest.raises(ValidationError, match="reason"):
+            EngineerReply.model_validate(bad)
 
 
 def test_changed_and_new_python_files_are_accepted() -> None:
@@ -443,12 +451,16 @@ def test_broken_code_is_repaired_from_a_safe_error(bench: Bench, claude: FakeCla
     entries = bench.query("SELECT kind, step, status, summary FROM notebook_entries ORDER BY id")
     assert [(e["kind"], e["step"], e["status"]) for e in entries] == [
         ("hypothesis", "build", None),
+        ("decision", "build", None),
         ("result", "build", "implementation_failed"),
+        ("decision", "build", None),
         ("result", "build", None),
     ]
     assert entries[0]["summary"] == "Relatives matter"
-    assert entries[1]["summary"].startswith("Try 1 failed on the sample: training exited with")
-    assert "after 1 repair" in entries[2]["summary"]
+    for why in (entries[1], entries[3]):  # One for each time that it wrote code.
+        assert why["summary"] == "Why the ML engineer built it this way: It is the least code"
+    assert entries[2]["summary"].startswith("Try 1 failed on the sample: training exited with")
+    assert "after 1 repair" in entries[4]["summary"]
     builds = bench.query("SELECT * FROM builds b JOIN attempts a ON a.id = b.attempt_id")
     assert sorted((b["number"], b["problem"] is None) for b in builds) == [(1, False), (2, True)]
 

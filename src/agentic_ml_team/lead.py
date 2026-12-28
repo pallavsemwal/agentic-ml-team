@@ -29,7 +29,7 @@ from agentic_ml_team import notebook, policy, proposals
 from agentic_ml_team.diagnostician import Diagnosis
 from agentic_ml_team.llm import Llm
 from agentic_ml_team.policy import Campaign, Limits, Review, Step
-from agentic_ml_team.proposals import Proposal, ProposalDraft, Text
+from agentic_ml_team.proposals import Proposal, ProposalDraft, Reason
 from agentic_ml_team.spec import Strict
 from agentic_ml_team.store import (
     Champion,
@@ -49,7 +49,7 @@ class LeadReply(Strict):
     action: Literal["run", "stop"]
     # The proposal to run. None to stop.
     proposal_id: str | None
-    reason: Text
+    reason: Reason
 
     @model_validator(mode="after")
     def _names_what_it_runs(self) -> "LeadReply":
@@ -135,7 +135,8 @@ def prompt(facts: dict[str, Any], history: str) -> str:
         "Choose what happens next: run one of the allowed proposals, or stop the campaign. Give:\n"
         "- action: run or stop.\n"
         "- proposal_id: the ID of the allowed proposal to run, such as P1. Null to stop.\n"
-        "- reason: why this one and not the others, or why to stop, in one to three sentences.\n\n"
+        "- reason: why this one and not the others, or why to stop, in one to three short "
+        "sentences.\n\n"
         "How to choose:\n"
         "- Prefer a proposal that tests a diagnosed failure directly, and whose result will teach "
         "the team something either way.\n"
@@ -332,7 +333,8 @@ def _recorded(
     for details in entries:
         if {name: details.get(name) for name in same} == same:
             return (
-                LeadReply.model_validate(details["lead"]),
+                # Not checked again: it was, by the rules of its time.
+                LeadReply.model_construct(**details["lead"]),
                 ShadowPick.model_validate(details["shadow"]),
             )
     return None

@@ -227,6 +227,63 @@ def render(entries: Sequence[CompactEntry]) -> str:
 
 
 @dataclass(frozen=True)
+class Chosen:
+    """Why an agent chose what it did."""
+
+    round: int
+    agent: str
+    what: str  # The proposal, or "stop".
+    reason: str
+
+
+def choices(session: Session, run_id: UUID) -> list[Chosen]:
+    """The reasons that the proposer, the lead and the ML engineer gave, by round: for the user.
+
+    An engineer's entry does not name its round, as a proposal may run in a later one than its own.
+    It is that of the lead's pick before it. Rounds from before agents gave reasons have the lead's.
+    """
+    entries = session.execute(
+        select(NotebookEntry.step, NotebookEntry.details)
+        .join(Experiment, Experiment.id == NotebookEntry.experiment_id)
+        .where(
+            Experiment.run_id == run_id,
+            NotebookEntry.kind == EntryKind.DECISION.value,
+            NotebookEntry.step.in_(("propose", "lead", "build")),
+        )
+        .order_by(NotebookEntry.id)
+    )
+    found: list[Chosen] = []
+    current = 1
+    for step, details in entries:
+        if step == "propose" and "reasons" in details:
+            current = details["round"]
+            for name, reason in _in_order(details["reasons"]):
+                found.append(Chosen(current, "Proposer", name, reason))
+        elif step == "lead" and "lead" in details:
+            current, lead = details["round"], details["lead"]
+            found.append(Chosen(current, "Lead", lead["proposal_id"] or "stop", lead["reason"]))
+        elif step == "build" and "reason" in details:
+            found.append(Chosen(current, "ML engineer", details["proposal"], details["reason"]))
+    return found
+
+
+def _in_order(reasons: dict[str, str]) -> list[tuple[str, str]]:
+    """By number: Postgres does not keep the order of a JSON object, and P10 comes after P9."""
+    return sorted(reasons.items(), key=lambda item: int(item[0][1:]))
+
+
+def render_choices(chosen: Sequence[Chosen]) -> str:
+    lines: list[str] = []
+    last = None
+    for one in chosen:
+        if one.round != last:
+            lines.append(f"Round {one.round}")
+            last = one.round
+        lines.append(f"  {one.agent}, {one.what}: {' '.join(one.reason.split())}")
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
 class AgentEntry:
     """One entry, as agents see it."""
 

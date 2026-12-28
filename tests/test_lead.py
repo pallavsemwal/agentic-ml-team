@@ -22,7 +22,7 @@ from agentic_ml_team.diagnostics import Report, SliceFinding
 from agentic_ml_team.lead import Candidate, Choice, LeadReply, shadow_pick
 from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
 from agentic_ml_team.policy import Action, Campaign, Limits, PickRefused
-from agentic_ml_team.proposals import GatedAction, Proposal, ProposalDraft
+from agentic_ml_team.proposals import LONGEST_REASON, GatedAction, Proposal, ProposalDraft
 from agentic_ml_team.store import (
     Attempt,
     AttemptState,
@@ -146,6 +146,7 @@ def test_both_providers_accept_the_schema() -> None:
         (reply("P1", "stop"), "proposal_id"),
         (reply("P1", "request_budget"), "action"),
         (reply("P1", reason=" "), "reason"),
+        (reply("P1", reason="x" * (LONGEST_REASON + 1)), "reason"),
         (reply("P1") | {"override": True}, "override"),
     ],
 )
@@ -442,6 +443,19 @@ def test_a_resumed_step_gets_the_choice_it_recorded(
     assert ask() == first
     assert len(claude.requests) == 1
     assert len(entries(db)) == 1
+    # So does one recorded before reasons had to be short.
+    long = "x" * (LONGEST_REASON + 1)
+    with db.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE notebook_entries SET details = "
+                "jsonb_set(details, '{lead,reason}', to_jsonb(CAST(:long AS text)))"
+            ),
+            {"long": long},
+        )
+    resumed = ask()
+    assert resumed.lead is not None and resumed.lead.reason == long
+    assert len(claude.requests) == 1
     # Another round, or another list to pick from, is another choice.
     assert ask(replace(CAMPAIGN, remaining_usd=Decimal("0.3")), round=2).proposal is not None
     assert len(claude.requests) == 2
