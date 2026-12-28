@@ -28,6 +28,7 @@ from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.local import LocalPackages, LocalWorker
 from agentic_ml_team.store import Run
+from agentic_ml_team.thresholds import NoiseRule
 from agentic_ml_team.ui import page, queries
 from agentic_ml_team.worker import Job, JobState, JobStatus
 from fake_claude import FakeClaude, Reply
@@ -228,6 +229,14 @@ def test_baseline_is_scored_on_every_fold_and_seed(
     assert "over 2 folds x 2 seeds" in written[0]["summary"]
     assert written[0]["details"]["log_loss"]["mean"] == pytest.approx(losses.mean())
     assert written[1]["summary"].startswith("Champion 1 of the run")
+    # Its noise is too small here to count, so the dataset gets the floor.
+    measured = query(db, "SELECT * FROM dataset_thresholds ORDER BY metric")
+    assert [(row["metric"], row["value"]) for row in measured] == [
+        ("accuracy", 0.0005), ("brier", 0.0005), ("log_loss", 0.0005),
+    ]  # fmt: skip
+    assert {(row["experiment_id"], row["seeds"]) for row in measured} == {(experiment["id"], 2)}
+    assert measured[2]["seed_noise"] == pytest.approx(losses.mean(axis=0).std(ddof=1))
+    assert "log loss 0.0005, the floor, as 3 x the seed noise" in written[1]["summary"]
 
     again = run(data)
     assert again.exit_code == 0, again.output
@@ -405,10 +414,10 @@ def test_folds_reset_before_the_end_leave_no_champion(
 ) -> None:
     crown = cross_validation._crown
 
-    def reset_then_crown(engine: Engine, run: Run) -> None:
+    def reset_then_crown(engine: Engine, run: Run, noise_rule: NoiseRule) -> None:
         with Session(engine) as session, session.begin():
             jobs.supersede_folds(session, jobs.current(session, run.id).experiment)
-        crown(engine, run)
+        crown(engine, run, noise_rule)
 
     with monkeypatch.context() as patch:
         patch.setattr(cross_validation, "_crown", reset_then_crown)
@@ -429,8 +438,8 @@ def test_champion_is_removed_when_its_folds_are_reset(
 ) -> None:
     crown = cross_validation._crown
 
-    def crown_then_die(engine: Engine, run: Run) -> None:
-        crown(engine, run)
+    def crown_then_die(engine: Engine, run: Run, noise_rule: NoiseRule) -> None:
+        crown(engine, run, noise_rule)
         raise SystemExit(9)
 
     with monkeypatch.context() as patch:
@@ -832,6 +841,7 @@ def test_fits_cut_off_by_the_time_limit_are_flagged(db: Engine, data: Path, tmp_
     ] * 2
     [found] = query(db, "SELECT id, run_key FROM runs")
     warning = "Not complete: the time limit cut off 2 of 4 fits"
+    assert query(db, "SELECT 1 FROM dataset_thresholds") == []  # Its noise says nothing.
     for command in ("status", "noise"):
         assert warning in mlteam(command, found["run_key"]).output
     assert "CUT OFF by the time limit" not in mlteam("status", found["run_key"]).output

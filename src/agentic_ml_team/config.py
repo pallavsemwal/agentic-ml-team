@@ -56,8 +56,9 @@ class Settings(BaseSettings):
 
     # Whether a proposal becomes the champion (`acceptance`; ADR 0007). `family_alpha` is the
     # campaign's chance of accepting a change that is only noise. `min_gain`, in units of the
-    # primary metric, and a hard limit for each guard have no default: they are set from the
-    # baseline's measured noise, and until then nothing is judged.
+    # primary metric, and a hard limit for each guard come from the dataset's measured seed noise
+    # (`thresholds`): `threshold_multiplier` times that noise, and at least `threshold_floor`.
+    # Setting them here overrides that.
     accept_policy: str = "statistical"
     primary_metric: str = "log_loss"
     screen_seeds: int = Field(default=1, ge=1)
@@ -66,6 +67,8 @@ class Settings(BaseSettings):
     guard_metrics: Annotated[tuple[str, ...], NoDecode] = Field(default=("accuracy",), max_length=3)
     guard_t: float = Field(default=1.645, gt=0, allow_inf_nan=False)
     guard_hard_limits: Annotated[dict[str, Limit], NoDecode] = {}
+    threshold_multiplier: float = Field(default=3, gt=0, allow_inf_nan=False)
+    threshold_floor: float = Field(default=0.0005, ge=0, allow_inf_nan=False)
 
     # The most entries `mlteam notebook search` shows.
     notebook_limit: int = Field(default=50, ge=1)

@@ -981,7 +981,87 @@ def test_docker_that_is_not_running_is_refused_plainly(
     assert bench.claude.requests == []
 
 
+def seed_noise(bench: Bench, metric: str) -> float:
+    """That of the baseline, from its stored losses."""
+    parts = bench.query(
+        "SELECT j.seed, l.losses FROM row_losses l JOIN results r ON r.id = l.result_id "
+        "JOIN logical_jobs j ON j.id = r.logical_job_id JOIN experiments e ON e.id = "
+        f"j.experiment_id WHERE l.metric = '{metric}' AND e.number = 1 AND r.authoritative "
+        f"AND e.run_id = '{bench.run_id}'"
+    )
+    means = [
+        np.mean(np.concatenate([part["losses"] for part in parts if part["seed"] == seed]))
+        for seed in range(SEEDS)
+    ]
+    return float(np.std(means, ddof=1))
+
+
+def test_thresholds_come_from_the_dataset_unless_they_are_set(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As for a baseline from before thresholds were stored.
+    with bench.db.begin() as connection:
+        connection.execute(text("DELETE FROM dataset_thresholds"))
+    monkeypatch.setenv("MLTEAM_MIN_GAIN", "")
+    monkeypatch.setenv("MLTEAM_THRESHOLD_FLOOR", "0")
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    stored = bench.query("SELECT * FROM dataset_thresholds")
+    assert {row["metric"] for row in stored} == {"log_loss", "brier", "accuracy"}
+    for row in stored:
+        assert row["seed_noise"] == pytest.approx(seed_noise(bench, row["metric"]), abs=1e-12)
+        assert row["value"] == pytest.approx(3 * row["seed_noise"], rel=0.005)
+    [derived] = [row["value"] for row in stored if row["metric"] == "log_loss"]
+    assert derived > 0
+    [begun] = bench.notes("begin")
+    assert f"min_gain {derived}," in begun["summary"]
+    # The one that is set wins.
+    assert "guard_hard_limits {'accuracy': 0.05}" in begun["summary"]
+    for output in (result.output, mlteam("status", bench.key).output):
+        assert f"min_gain, log loss: {derived:g}, 3 x the seed noise" in output
+        assert "Guard limit, accuracy: 0.05, set by MLTEAM_GUARD_HARD_LIMITS" in output
+
+
+def test_every_run_on_the_data_uses_the_stored_thresholds(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = bench.query("SELECT * FROM dataset_thresholds ORDER BY metric")
+    assert len(kept) == 3
+    for name in ("MIN_GAIN", "GUARD_HARD_LIMITS"):
+        monkeypatch.setenv(f"MLTEAM_{name}", "")
+    monkeypatch.setenv("MLTEAM_THRESHOLD_MULTIPLIER", "1000")
+    result = second_run(bench)
+    assert result.exit_code == 0, result.output
+
+    values = {row["metric"]: row["value"] for row in kept}
+    assert bench.improve().exit_code == 0
+    [begun] = bench.notes("begin")
+    assert f"min_gain {values['log_loss']}," in begun["summary"]
+    assert f"guard_hard_limits {{'accuracy': {values['accuracy']}}}" in begun["summary"]
+    assert bench.query("SELECT * FROM dataset_thresholds ORDER BY metric") == kept
+    assert "The dataset keeps them" in mlteam("status", bench.key).output
+
+
+def second_run(bench: Bench) -> Result:
+    """Another run on the same data, which ``bench`` improves from then on."""
+    choice = {"preset": "medium_quality", "time_limit_s": 60, "drop_columns": [], "reason": "r"}
+    bench.claude.script("baseline", Reply(choice))
+    args = ("run", "--data", str(bench.data), "--brief", "Predict survival", "--seed", "7")
+    result = mlteam(*args)
+    [run] = bench.query(f"SELECT * FROM runs WHERE id <> '{bench.run_id}'")
+    bench.run_id, bench.key = str(run["id"]), run["run_key"]
+    bench.claude.requests.clear()
+    return result
+
+
 def test_min_gain_is_needed_first(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    # One seed has no seed noise, so nothing can be worked out from it.
+    with bench.db.begin() as connection:
+        connection.execute(text("DELETE FROM dataset_thresholds"))
+    monkeypatch.setenv("MLTEAM_CV_SEEDS", "1")
+    assert second_run(bench).exit_code == 0
+    assert bench.query("SELECT 1 FROM dataset_thresholds") == []
     monkeypatch.setenv("MLTEAM_MIN_GAIN", "")
     result = bench.improve()
     assert result.exit_code == 1

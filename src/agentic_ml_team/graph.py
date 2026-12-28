@@ -17,7 +17,7 @@ import json
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, TypedDict
@@ -60,6 +60,7 @@ from agentic_ml_team.spec import (
 )
 from agentic_ml_team.spend import CapError, Caps, cap_reached
 from agentic_ml_team.store import ACTIVE, STEPS, Outcome, Run, RunStatus
+from agentic_ml_team.thresholds import NoiseRule
 from agentic_ml_team.worker import Limits
 
 _SCHEMA = "mlteam_graph"
@@ -108,6 +109,8 @@ class Team:
     options: baseline.Options | None = None
     # How many of the frozen seeds cross-validation uses.
     cv_seeds: int = 2
+    # What the baseline's noise means for the dataset's smallest gain and guard limits.
+    noise_rule: NoiseRule = field(default_factory=NoiseRule)
     # Tells the user how a long step is getting on.
     say: Callable[[str], None] = lambda message: None
 
@@ -403,6 +406,7 @@ def _cross_validate(team: Team, state: State) -> State:
             training=spec.model.training,
             limits=team.limits,
             n_seeds=team.cv_seeds,
+            noise_rule=team.noise_rule,
             say=team.say,
         )
     except CapError as error:

@@ -29,7 +29,7 @@ import pyarrow.parquet as pq
 from sqlalchemy import Engine, func, select, true
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import baseline, jobs, notebook
+from agentic_ml_team import baseline, jobs, notebook, thresholds
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
 from agentic_ml_team.execution import Executor, Fit, FitError, StaleAttempt
@@ -84,9 +84,11 @@ def cross_validate(
     training: TrainingSettings,
     limits: Limits,
     n_seeds: int,
+    noise_rule: thresholds.NoiseRule,
     say: Callable[[str], None],
 ) -> None:
-    """Do the fits that are still missing, then record the experiment as champion 1.
+    """Do the fits that are still missing, then record the experiment as champion 1, and what
+    ``noise_rule`` makes of its noise for the dataset.
 
     It uses the first ``n_seeds`` frozen seeds, or all of them if fewer are frozen. Once it has
     started, its number of seeds does not change.
@@ -142,7 +144,7 @@ def cross_validate(
                 f"accuracy {1 - losses['accuracy'].mean():.4f} (trained in {train_s:.0f} s)"
                 f"{'. CUT OFF by the time limit' if cut_off else ''}"
             )
-    _crown(engine, run)
+    _crown(engine, run, noise_rule)
 
 
 def _score_fold(
@@ -443,7 +445,7 @@ def _current_attempt(session: Session, run: Run, fit: Fit) -> Attempt:
     return attempt
 
 
-def _crown(engine: Engine, run: Run) -> None:
+def _crown(engine: Engine, run: Run, noise_rule: thresholds.NoiseRule) -> None:
     """Record the run's baseline as its champion 1, unless it already is, and its result.
 
     Refused unless every fold and seed has a result that counts: another command may have reset
@@ -471,16 +473,32 @@ def _crown(engine: Engine, run: Run) -> None:
                 "repeat the mlteam run command"
             )
         _note_result(session, found)
+        keep_thresholds(session, found, noise_rule)
         if session.get(Champion, (run.id, 1)) is None:
             session.add(Champion(run_id=run.id, number=1, experiment_id=experiment.id))
+            measured = thresholds.stored(session, run.data_hash)
+            limits = (
+                f". The smallest gain, or limit as a guard, on this dataset: "
+                f"{thresholds.summary(measured)}"
+                if measured
+                else ""
+            )
             notebook.record(
                 session,
                 experiment.id,
                 notebook.EntryKind.DECISION,
                 "cross_validate",
-                "Champion 1 of the run: it is the baseline, so no rule had to judge it",
+                f"Champion 1 of the run: it is the baseline, so no rule had to judge it{limits}",
                 details={"results": list(counted)},
             )
+
+
+def keep_thresholds(session: Session, found: "Report", rule: thresholds.NoiseRule) -> None:
+    """Store what the baseline's noise means for its dataset, unless that is known. A baseline with
+    fits that the time limit cut off is never compared, so it sets nothing either.
+    """
+    if not found.cut_off:
+        thresholds.keep(session, found.experiment, found.noise, rule)
 
 
 def _note_result(session: Session, found: "Report") -> None:

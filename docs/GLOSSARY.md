@@ -70,7 +70,7 @@
 
 **Decision** — A request for approval or more budget, and the user's answer: who, what and when. Kept in Postgres.
 
-**Accepted change** — A proposal that passes the acceptance rule (ADR 0007): over grouped 5-fold CV × 5 paired seeds, `t = mean gain / SE` is above `accept_t` (SE from row noise plus seed noise), the mean gain is at least `min_gain`, and no guard fails. `accept_t` comes from the run's false-accept budget and the proposal cap. Pallav sets `min_gain` and the guard hard limits from the measured baseline noise. Every number is a config value.
+**Accepted change** — A proposal that passes the acceptance rule (ADR 0007): over grouped 5-fold CV × 5 paired seeds, `t = mean gain / SE` is above `accept_t` (SE from row noise plus seed noise), the mean gain is at least `min_gain`, and no guard fails. `accept_t` comes from the run's false-accept budget and the proposal cap. `min_gain` and the guard hard limits are 3 times the seed noise of the dataset's baseline, unless set by hand. Every number is a config value.
 
 **Primary metric** — The per-row score the acceptance rule tests. Log loss by default, swappable in config to any per-row score, such as Brier.
 
