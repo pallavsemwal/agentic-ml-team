@@ -21,8 +21,9 @@ One round is a fixed path::
 - ``decide``: ``acceptance`` rules, and that alone makes a champion.
 - ``critique``: the critic gets the evidence, without the ruling. What it says changes nothing.
 
-It is a graph of its own because the rule needs ``min_gain`` and the guards' limits, which the user
-sets from the noise of the run's baseline: first ``mlteam run``, then ``mlteam improve``.
+It is a graph of its own because the rule needs ``min_gain`` and the guards' limits, which come from
+the noise of the dataset's baseline (``thresholds``) or from the user: first ``mlteam run``, then
+``mlteam improve``.
 
 **Counters.** The policy's counters are worked out from Postgres each time (``counters``). The graph
 keeps only where the round is, so a resumed command cannot count anything twice.
@@ -67,6 +68,7 @@ from agentic_ml_team import (
     proposals,
     proposer,
     records,
+    thresholds,
 )
 from agentic_ml_team.config import ConfigError, Settings
 from agentic_ml_team.diagnostician import Diagnosis
@@ -340,6 +342,15 @@ def _prepare(team: Team, database_url: str) -> Run:
             )
     team.spec = graph.finished_spec(database_url, run)
     team.n_folds = found.n_folds
+    with Session(team.engine) as session, session.begin():
+        # A baseline from before thresholds were stored has none yet.
+        rule = thresholds.NoiseRule.from_settings(team.settings)
+        cross_validation.keep_thresholds(session, found, rule)
+        measured = thresholds.stored(session, run.data_hash)
+        for line in thresholds.describe(team.settings, measured):
+            team.say(line)
+        # From here on the settings have every limit, so the criteria that are fixed do too.
+        team.settings = thresholds.resolve(team.settings, measured)
     # Those of the baseline, so that every experiment of the run is paired with it.
     team.judge = acceptance.Acceptance.from_settings(team.settings, tuple(range(found.n_seeds)))
     if found.n_seeds != team.settings.cv_seeds:

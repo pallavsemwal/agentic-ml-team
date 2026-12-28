@@ -541,6 +541,38 @@ class EvaluationRules(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class DatasetThreshold(Base):
+    """How much of a change in one metric is worth noticing on a dataset version, from the seed
+    noise of its first complete baseline. Never changed once written. ``thresholds`` explains it.
+    """
+
+    __tablename__ = "dataset_thresholds"
+    __table_args__ = (
+        CheckConstraint("seeds >= 2", name="ck_dataset_thresholds_seeds"),
+        CheckConstraint(
+            "seed_noise >= 0 AND multiplier > 0 AND floor >= 0 AND value >= 0",
+            name="ck_dataset_thresholds_values",
+        ),
+    )
+
+    data_hash: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_rules.data_hash", name="fk_dataset_thresholds_data_hash"),
+        primary_key=True,
+    )
+    metric: Mapped[str] = mapped_column(Text, primary_key=True)
+    # The baseline that was measured, and with how many seeds.
+    experiment_id: Mapped[UUID] = mapped_column(
+        ForeignKey("experiments.id", name="fk_dataset_thresholds_experiment_id")
+    )
+    seeds: Mapped[int]
+    seed_noise: Mapped[float] = mapped_column(Double)
+    # What ``value`` was worked out with.
+    multiplier: Mapped[float] = mapped_column(Double)
+    floor: Mapped[float] = mapped_column(Double)
+    value: Mapped[float] = mapped_column(Double)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Score(Base):
     """A run's score on one split. ``package`` is the image ID of the model package.
 
