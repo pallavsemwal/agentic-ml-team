@@ -373,11 +373,8 @@ class ProposalRecord(Base):
         UniqueConstraint("experiment_id", name="uq_proposals_experiment_id"),
         CheckConstraint("number >= 1 AND round >= 1 AND turn >= 1", name="ck_proposals_counted"),
         CheckConstraint("cost_usd >= 0", name="ck_proposals_cost_usd"),
-        # Only a proposal with a fingerprint can be a repeat, and a repeat never runs.
-        CheckConstraint(
-            "repeats_id IS NULL OR (fingerprint IS NOT NULL AND experiment_id IS NULL)",
-            name="ck_proposals_refused",
-        ),
+        # A repeat never runs.
+        CheckConstraint("repeats_id IS NULL OR experiment_id IS NULL", name="ck_proposals_refused"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -400,7 +397,7 @@ class ProposalRecord(Base):
     fingerprint: Mapped[str | None] = mapped_column(Text)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6))
     gated_actions: Mapped[list[str]] = mapped_column(ARRAY(Text))
-    # The earlier proposal it repeats, if it was refused.
+    # The earlier proposal it repeats, exactly or nearly, if it was refused.
     repeats_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("proposals.id", name="fk_proposals_repeats_id")
     )

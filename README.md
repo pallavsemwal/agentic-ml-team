@@ -301,7 +301,8 @@ Four tabs show [the proposal loop](#improving-the-champion):
 - **Champions**: the run's champions over time, with their scores.
 
 Runs from before migration `0009` have no steps or agent calls recorded. After an update, run
-`uv run alembic upgrade head`: the page needs migration `0017`.
+`uv run alembic upgrade head`: the page needs migration `0017`, and `mlteam run`, `status` and
+`improve` need `0019`.
 
 The page is for development. It listens on localhost only and reads Postgres through a connection
 that cannot write; approving, cancelling and testing stay in the CLI. It shows errors in full, so

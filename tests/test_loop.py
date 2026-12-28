@@ -1094,7 +1094,7 @@ def test_counters_come_from_postgres(bench: Bench) -> None:
     assert bench.improve().exit_code == 0
     after = now()
     assert (after.evaluated, after.rounds_without_progress) == (1, 1)
-    # An idea of free text has no fingerprint, so nothing can be told to repeat it.
+    # An idea of free text has no fingerprint: a near-repeat is refused when it is recorded.
     assert after.judged == frozenset()
 
 

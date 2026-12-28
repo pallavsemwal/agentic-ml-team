@@ -57,7 +57,8 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | Module | What it does |
 | --- | --- |
 | `loop.py` | `mlteam improve`: the loop's steps, their order, pausing and resuming |
-| `proposals.py` | What an agent may propose; finds exact repeats, refuses and counts them |
+| `proposals.py` | What an agent may propose; finds repeats, refuses and counts them |
+| `near_repeats.py` | When two changes are the same idea with another number or in other words |
 | `diagnostics.py` | Scripts that find where the champion fails. Reports aggregates only; `mlteam diagnose` shows them |
 | `diagnostician.py` | The agent that reads their report and names likely causes |
 | `proposer.py` | The agent that turns the diagnosis into two or three proposals, knowing what was tried before |
