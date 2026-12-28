@@ -18,6 +18,7 @@ engineer's ``Candidate``, and ``Change.of`` makes the change from its proposal.
 """
 
 import json
+import re
 from collections.abc import Callable
 from enum import StrEnum
 from typing import Annotated, Literal, Self
@@ -293,8 +294,8 @@ def check_reply(case: Case) -> Callable[[CriticReply], None]:
                     f"{answer.answer}"
                 )
         for concern in reply.concerns:
-            quote = _one_line(concern.quote)
-            if not any(quote in text for text in evidence):
+            quote = _one_line(concern.quote).rstrip(", ")  # A line of JSON may end in a comma.
+            if not quote or not any(quote in text for text in evidence):
                 raise ValueError(
                     f"the quote {concern.quote!r} is not in the evidence; copy one line exactly"
                 )
@@ -303,7 +304,8 @@ def check_reply(case: Case) -> Callable[[CriticReply], None]:
 
 
 def _one_line(text: str) -> str:
-    return " ".join(text.split())
+    """The text without its layout: a list of numbers reads the same on one line or on several."""
+    return re.sub(r"\s*([\[\]{}:,])\s*", r"\1", " ".join(text.split()))
 
 
 def _headline(review: Review) -> str:
