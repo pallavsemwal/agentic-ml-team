@@ -1,4 +1,5 @@
-"""Model packages: Docker images exposing ``predict --input <parquet> --output <parquet>``.
+"""Model packages: Docker images exposing ``predict --input <parquet> --output <parquet>``, or
+``encode`` for encoder packages (``build_encoder``).
 
 Installing requirements can run any code, so that happens in a sandbox that reaches only PyPI.
 It produces wheels, which run nothing when installed. The images are then built without a
@@ -95,6 +96,25 @@ def build_package(folder: Path, tag: str, limits: Limits = BUILD_LIMITS) -> str:
             raise PackageError(f"the model package has no {name}")
     base = _install_requirements(folder / "requirements.txt", limits)
     _build_image(_DOCKERFILES / "Dockerfile", tag, folder, f"--build-arg=BASE={base}")
+    return resolve_package(tag)
+
+
+def build_encoder(folder: Path, tag: str, base: str | None = None) -> str:
+    """Build an encoder package (contract v3) from a folder and return its image ID.
+
+    It adds the folder's files to the neural base image, or to ``base``, and installs nothing.
+    """
+    if not is_plain_folder(folder):
+        raise PackageError("the encoder package is not a regular folder")
+    if not is_plain_file(folder / "encode.py"):
+        raise PackageError("the encoder package has no encode.py")
+    if (folder / "requirements.txt").exists(follow_symlinks=False):
+        raise PackageError(
+            "an encoder package uses the libraries of the neural base image, and may not have a "
+            "requirements.txt"
+        )
+    base = neural_base_image() if base is None else base
+    _build_image(_DOCKERFILES / "encoder.Dockerfile", tag, folder, f"--build-arg=BASE={base}")
     return resolve_package(tag)
 
 
