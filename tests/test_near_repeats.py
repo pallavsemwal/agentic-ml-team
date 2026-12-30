@@ -6,13 +6,6 @@ import pytest
 
 from agentic_ml_team.near_repeats import why_features, why_settings, why_words
 
-# What a change could use there: `duration` was dropped.
-COLUMNS = frozenset(
-    {
-        "age", "job", "marital", "education", "default", "balance", "housing", "loan", "contact",
-        "day", "month", "campaign", "pdays", "previous", "poutcome",
-    }
-)  # fmt: skip
 BANK = {
     "P1": "Fit a regularized sigmoid calibrator on out-of-fold champion predictions from each "
     "outer training fold, then apply it to that fold's held-out predictions. Retain the "
@@ -51,42 +44,76 @@ BANK = {
     "Evaluate on untouched outer folds. Keep duration out of training, blending, and weight "
     "selection; use it only to report F5 and its complement.",
 }
+# The columns that each one is for. The rest are for none in particular.
+FOR = {"P2": ["poutcome"], "P7": ["contact"], "P10": ["day", "month"], "P11": ["poutcome"]}
+
+
+def bank(name: str, extra: str = "") -> tuple[str, list[str]]:
+    return BANK[name] + extra, FOR.get(name, [])
 
 
 def test_the_bank_campaign_has_one_near_repeat() -> None:
     found = {
         pair: why
         for pair in combinations(BANK, 2)
-        if (why := why_words(BANK[pair[0]], BANK[pair[1]], COLUMNS))
+        if (why := why_words(bank(pair[0]), bank(pair[1])))
     }
     assert found == {("P1", "P8"): "both are probability calibration"}
 
 
 @pytest.mark.parametrize(
-    ("one", "other", "why"),
+    "extra",
     [
-        ("Add x times z", "Add x times z", "it says nearly the same"),
-        ("Stack a linear model", "stack the linear model.", "it says nearly the same"),
-        ("Average 5 models over seeds", "Average 10 models over seeds", "it says nearly the same"),
-        ("Bag five models", "Use bootstrap aggregating", "both are bagging"),
-        ("Oversample the rare class", "Use class weights", "both are class rebalancing"),
+        " The previous sigmoid calibrator did not help.",
+        " The earlier sigmoid calibrator did not help.",
+        " Use scikit-learn's default settings.",
+        " This was not tried in this campaign.",
+        " Each job fits one calibrator.",
+        " Each job of the day fits one, whatever the month, age or balance.",
+    ],
+)
+def test_everyday_words_that_name_columns_make_no_other_idea(extra: str) -> None:
+    """`previous`, `default`, `campaign`, `job` and the others are columns there (#140)."""
+    why = "both are probability calibration"
+    assert why_words(bank("P1"), bank("P8", extra)) == why
+    assert why_words(bank("P8", extra), bank("P1")) == why
+    # Calibration for each group of one column is still another idea.
+    assert why_words(bank("P2", extra), bank("P8")) is None
+    assert why_words(bank("P2", extra), bank("P7")) is None
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "columns", "why"),
+    [
+        ("Add x times z", "Add x times z", ["x", "z"], "it says nearly the same"),
+        ("Stack a linear model", "stack the linear model.", [], "it says nearly the same"),
+        (
+            "Average 5 models over seeds",
+            "Average 10 models over seeds",
+            [],
+            "it says nearly the same",
+        ),
+        ("Bag five models", "Use bootstrap aggregating", [], "both are bagging"),
+        ("Oversample the rare class", "Use class weights", [], "both are class rebalancing"),
         (
             "Calibrate by contact",
             "Isotonic fit by contact",
+            ["contact"],
             "both are probability calibration by contact",
         ),
     ],
 )  # fmt: skip
-def test_the_same_idea_in_other_words(one: str, other: str, why: str) -> None:
-    assert why_words(one, other, COLUMNS) == why_words(other, one, COLUMNS) == why
+def test_the_same_idea_in_other_words(one: str, other: str, columns: list[str], why: str) -> None:
+    first, second = (one, columns), (other, columns)
+    assert why_words(first, second) == why_words(second, first) == why
 
 
 @pytest.mark.parametrize(
     ("one", "other"),
     [
         ("Stack a linear model", "Stack a nearest-neighbour model"),
-        ("Calibrate the probabilities", "Calibrate the probabilities by contact"),
-        ("Take the log of balance", "Take the log of age"),
+        ("Calibrate the probabilities", ("Calibrate the probabilities by contact", ["contact"])),
+        (("Take the log of balance", ["balance"]), ("Take the log of age", ["age"])),
         ("Bag five models", "Train one deep network, without bagging"),
         ("Bag and calibrate the models", "Bag the models"),
         (
@@ -97,9 +124,30 @@ def test_the_same_idea_in_other_words(one: str, other: str, why: str) -> None:
         ("a", "b"),
     ],
 )
-def test_another_idea(one: str, other: str) -> None:
-    assert why_words(one, other, COLUMNS) is None
-    assert why_words(other, one, COLUMNS) is None
+def test_another_idea(one: str | tuple[str, list[str]], other: str | tuple[str, list[str]]) -> None:
+    first, second = ((idea, []) if isinstance(idea, str) else idea for idea in (one, other))
+    assert why_words(first, second) is None
+    assert why_words(second, first) is None
+
+
+LONG = "Before training, clip the extreme values of {} at quantiles learned from each training fold"
+
+
+def test_the_columns_decide_unless_the_text_is_the_same() -> None:
+    age, balance = (LONG.format(name) for name in ("age", "balance"))
+    assert why_words((age, ["age"]), (balance, ["balance"])) is None
+    assert why_words((age, ["age", "job"]), (age + " again", ["job", "age"])) is not None
+    # Giving other columns with the same text does not make it another idea.
+    assert why_words((age, ["age"]), (age.upper(), ["job"])) == "it says nearly the same"
+
+
+def test_a_change_recorded_without_its_columns() -> None:
+    old = (LONG.format("age"), None)
+    assert why_words((LONG.format("age"), ["age"]), old) == "it says nearly the same"
+    assert why_words(("Average 5 models", None), ("Average 10 models", [])) is not None
+    # A word that differs may be the column, and one technique may be for other columns.
+    assert why_words((LONG.format("balance"), ["balance"]), old) is None
+    assert why_words(("Calibrate by contact", None), ("Isotonic regression", [])) is None
 
 
 def test_typed_changes_are_near_only_by_their_numbers() -> None:

@@ -8,7 +8,7 @@ one experiment, and a wrong refusal loses an idea.
 **Typed changes** are near-repeats if they differ only in a number: the bins of a feature, or a time
 limit within ``CLOSE_LIMIT``. Columns, operations, methods and patterns make another idea.
 
-**Changes in words** are near-repeats if they name the same columns and either
+**Changes in words** are near-repeats if they are for the same columns and either
 
 - say the same, but for numbers and a word here and there (``SAME_WORDS``), or
 - name the same technique of ``TECHNIQUES``. These are ideas whose variants stand or fall together:
@@ -16,7 +16,15 @@ limit within ``CLOSE_LIMIT``. Columns, operations, methods and patterns make ano
   next. Counting shared words cannot tell those from unrelated ideas, as most words of a proposal
   are about folds and held-out rows. Stacking and blending are left out: what is stacked matters.
 
-Calibration for each group of one column is another idea than calibration of everything.
+Calibration for each group of one column is another idea than calibration of everything. A change
+says which columns it is for in a field of its own (``proposals.OtherChange``). The text is not
+searched for them, as a column can have the name of an everyday word, such as ``previous`` (#140).
+Two exceptions:
+
+- The very same text is a repeat, whatever columns are given with it. Otherwise a proposer could get
+  the same change through by giving others.
+- A change recorded before the field existed has unknown columns. It counts only if all the words
+  are the same, but for numbers and fillers, as then the columns in them are too.
 """
 
 import re
@@ -55,20 +63,26 @@ _FILLER = frozenset(
 _NEGATIONS = frozenset(("no", "not", "never", "without", "except"))
 
 
-def why_words(one: str, other: str, columns: Collection[str]) -> str | None:
+def why_words(
+    one: tuple[str, Collection[str] | None], other: tuple[str, Collection[str] | None]
+) -> str | None:
     """Why two changes in words are nearly the same, or None if they are not.
 
-    ``columns`` are those that a change could use. One that the champion drops is best left out:
-    proposals name it only to say that they do not use it.
+    Each is its description and the columns that it is for: none if it is for no column in
+    particular, and None if that is not known.
     """
-    named = _columns(one, columns)
-    if named != _columns(other, columns):
-        return None
-    if _same_words(one, other):
+    (text, columns), (other_text, other_columns) = one, other
+    if _words(text) == _words(other_text):
         return "it says nearly the same"
-    techniques = _techniques(one)
-    if techniques and techniques == _techniques(other):
-        where = f" by {', '.join(sorted(named))}" if named else ""
+    if columns is None or other_columns is None:
+        return "it says nearly the same" if _same_words(text, other_text, share=1) else None
+    if set(columns) != set(other_columns):
+        return None
+    if _same_words(text, other_text):
+        return "it says nearly the same"
+    techniques = _techniques(text)
+    if techniques and techniques == _techniques(other_text):
+        where = f" by {', '.join(sorted(columns))}" if columns else ""
         return f"both are {' and '.join(sorted(techniques))}{where}"
     return None
 
@@ -88,30 +102,23 @@ def why_settings(one: tuple[str, int], other: tuple[str, int]) -> str | None:
     return None
 
 
-def _columns(description: str, columns: Collection[str]) -> frozenset[str]:
-    return frozenset(
-        name
-        for name in columns
-        if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", description, re.IGNORECASE)
-    )
-
-
 def _techniques(description: str) -> frozenset[str]:
     proposed = _LEFT_OUT.sub(" ", description)
     return frozenset(name for name, pattern in _TECHNIQUES.items() if pattern.search(proposed))
 
 
-def _same_words(one: str, other: str) -> bool:
-    every, others = (re.findall(r"\w+", text.lower()) for text in (one, other))
-    if every == others:
-        return True
+def _words(description: str) -> list[str]:
+    return re.findall(r"\w+", description.lower())
+
+
+def _same_words(one: str, other: str, share: float = SAME_WORDS) -> bool:
     mine, theirs = (
-        {word for word in words if word not in _FILLER and not word.isdigit()}
-        for words in (every, others)
+        {word for word in _words(text) if word not in _FILLER and not word.isdigit()}
+        for text in (one, other)
     )
     if not mine or not theirs or mine & _NEGATIONS != theirs & _NEGATIONS:
         return False
-    return 2 * len(mine & theirs) / (len(mine) + len(theirs)) >= SAME_WORDS
+    return 2 * len(mine & theirs) / (len(mine) + len(theirs)) >= share
 
 
 def _without_numbers(value: Any) -> Any:

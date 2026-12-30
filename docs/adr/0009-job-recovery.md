@@ -40,7 +40,7 @@ Before any retry, the supervisor asks the backend about that attempt (Docker by 
 
 ## Money and manual clearing
 
-- Spend is reserved at submit and settled at the end. If the final charge stays unknown, the full reservation counts until reconciled.
+- Spend is reserved at submit and settled at the end. While a job runs, its charges come out of its reservation, so only the rest of it counts on top of the costs, in the current month. The check of the caps and the reservation happen under one lock for all runs, always taken after the run's own lock. If the final charge stays unknown, the full reservation counts until reconciled.
 - Only the operator can clear a stuck attempt or reservation, through an `mlteam` command agents cannot call. Each correction logs the operator, time, reason, original reservation and final accounted cost.
 
 ## Config values

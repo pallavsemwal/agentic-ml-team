@@ -77,7 +77,7 @@ def drop(*columns: str) -> dict[str, Any]:
 
 
 def other(description: str) -> dict[str, Any]:
-    return {"type": "other", "description": description}
+    return {"type": "other", "columns": [], "description": description}
 
 
 AGE = item(fill("title"))

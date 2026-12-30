@@ -18,6 +18,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
@@ -25,6 +27,7 @@ from typer.testing import CliRunner, Result
 
 from agentic_ml_team import baseline, cli, jobs, loop, notebook, policy, proposals, worker
 from agentic_ml_team.cli import app
+from agentic_ml_team.errors import OLD_SCHEMA
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.local import LocalPackages
 from agentic_ml_team.packages import BUILD_LIMITS
@@ -181,7 +184,7 @@ WORSE = code("return []")
 
 
 def other(description: str) -> dict[str, Any]:
-    return {"type": "other", "description": description}
+    return {"type": "other", "columns": [], "description": description}
 
 
 def drop(*columns: str) -> dict[str, Any]:
@@ -1011,6 +1014,25 @@ def test_campaign_ends_if_nothing_is_left_without_the_leaks(bench: Bench) -> Non
     assert result.exit_code == 0, result.output
     assert "no column is left" in result.output
     assert bench.stub.trained == [] and bench.champions() == 1
+
+
+def test_old_database_stops_improve_before_a_model_is_asked(bench: Bench) -> None:
+    """One migration behind, all went well until Postgres refused the audit's proposal, which was
+    after a model call and the user's approval."""
+    config = Config(Path(__file__).parent.parent / "alembic.ini")
+    before = bench.query("SELECT * FROM decisions")
+    try:
+        command.downgrade(config, "-1")
+        bench.claude.script("audit", unknown(x="no"))
+        result = bench.improve()
+    finally:
+        command.upgrade(config, "head")
+
+    assert result.exit_code == 1
+    assert result.output.strip() == f"Error: {OLD_SCHEMA}"
+    assert bench.claude.nodes() == []
+    assert bench.query("SELECT * FROM decisions") == before
+    assert bench.stub.trained == []
 
 
 def test_auditor_reads_what_the_user_says_the_columns_are(bench: Bench, tmp_path: Path) -> None:

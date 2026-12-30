@@ -41,6 +41,7 @@ from agentic_ml_team.packages import (
 )
 from agentic_ml_team.run_key import BASELINE_HYPOTHESIS, Rung, RunKey, dataset_name, hash_data
 from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_run
+from agentic_ml_team.schema import open_database
 from agentic_ml_team.spend import Caps
 from agentic_ml_team.store import (
     ACTIVE,
@@ -51,7 +52,6 @@ from agentic_ml_team.store import (
     RunStatus,
     Score,
     Training,
-    connect,
     find_run,
 )
 from agentic_ml_team.tracking import MlflowTracker
@@ -203,7 +203,7 @@ def run(
         key = RunKey(dataset_name(data), hash_data(data), hypothesis, seed, Rung.FULL)
         request = RunRequest(key, data, brief, tuple(refs or ()), budget)
         start = retry_failed_run if retry else start_run
-        engine = connect(settings.database_url.get_secret_value())
+        engine = _engine(settings)
         _announce(settings)
         started = start(engine, settings.runs_dir.resolve(), request, _caps(settings))
         record = started.run
@@ -245,7 +245,7 @@ def run(
                         "To continue, repeat this command"
                     )
                 raise typer.Exit(130) from None
-        _report(record)
+        _report(engine, record)
         _report_training(engine, record)
         _report_score(engine, record)
         _report_folds(engine, record)
@@ -298,7 +298,7 @@ def improve(
         from agentic_ml_team.worker import docker_problem
 
         settings = load_settings()
-        engine = connect(settings.database_url.get_secret_value())
+        engine = _engine(settings)
         with Session(engine) as session:
             record = _find_run(session, run)
         executor = _executor(settings, engine)
@@ -356,7 +356,7 @@ def freeze(
         settings = load_settings()
         evaluation_dir = settings.evaluation_dir.resolve()
         rules, created = freeze_rules(
-            connect(settings.database_url.get_secret_value()),
+            _engine(settings),
             evaluation_dir,
             data=data,
             target=target,
@@ -396,13 +396,14 @@ def status(run: RunName) -> None:
     """Show a run's status."""
     with _explain_errors():
         executor, record = _open_run(run)
+        engine = _engine()
         record = executor.refresh(record.id)
-        _report(record)
-        _report_training(_engine(), record)
-        _report_score(_engine(), record)
-        _report_folds(_engine(), record)
-        _report_campaign(_engine(), record.id)
-        _report_requests(_engine(), record)
+        _report(engine, record)
+        _report_training(engine, record)
+        _report_score(engine, record)
+        _report_folds(engine, record)
+        _report_campaign(engine, record.id)
+        _report_requests(engine, record)
 
 
 @app.command()
@@ -485,7 +486,7 @@ def notebook_search(
     with _explain_errors():
         settings = load_settings()
         most = limit or settings.notebook_limit
-        with Session(connect(settings.database_url.get_secret_value())) as session:
+        with Session(_engine(settings)) as session:
             found = notebook.search(
                 session,
                 words=" ".join(words or ()),
@@ -576,7 +577,7 @@ def diagnose(run: RunName, data: DataFile) -> None:
 
         settings = load_settings()
         options = _diagnostics_options(settings)
-        engine = connect(settings.database_url.get_secret_value(), read_only=True)
+        engine = _engine(settings, read_only=True)
         with Session(engine) as session:
             record = find_run(session, run)
             if record is None:
@@ -627,6 +628,7 @@ def cancel(run: RunName) -> None:
     """Stop a run."""
     with _explain_errors():
         executor, record = _open_run(run)
+        engine = _engine()
         ended = executor.refresh(record.id).status not in ACTIVE
         record = executor.cancel(record.id)
         if ended and executor.cancel_folds(record.id):
@@ -636,8 +638,8 @@ def cancel(run: RunName) -> None:
             )
             return
         if not ended and record.status == RunStatus.CANCELLED:
-            withdraw_waiting(_engine(), record.id, "the run was cancelled")
-    _report(record)
+            withdraw_waiting(engine, record.id, "the run was cancelled")
+    _report(engine, record)
     if ended or record.status != RunStatus.CANCELLED:
         raise _fail("the run had already ended")
 
@@ -662,7 +664,7 @@ def evaluate(
         record = executor.refresh(record.id)
         folder = settings.evaluation_dir.resolve()
         outcome = score_run(
-            connect(settings.database_url.get_secret_value()),
+            _engine(settings),
             folder,
             _evaluator(settings),
             run=record,
@@ -785,14 +787,16 @@ def ui(
 
 def _open_run(name: str) -> tuple[Executor, Run]:
     settings = load_settings()
-    engine = connect(settings.database_url.get_secret_value())
+    engine = _engine(settings)
     with Session(engine) as session:
         record = _find_run(session, name)
     return _executor(settings, engine), record
 
 
-def _engine() -> Engine:
-    return connect(load_settings().database_url.get_secret_value())
+def _engine(settings: Settings | None = None, *, read_only: bool = False) -> Engine:
+    """The database, checked. Every command opens it here, before it does anything else with it."""
+    url = (settings or load_settings()).database_url.get_secret_value()
+    return open_database(url, read_only=read_only)
 
 
 def _models(settings: Settings) -> "graph.Models":
@@ -1041,10 +1045,10 @@ def _executor(settings: Settings, engine: Engine) -> Executor:
     )
 
 
-def _report(record: Run) -> None:
+def _report(engine: Engine, record: Run) -> None:
     reason = f": {record.status_reason}" if record.status_reason else ""
     typer.echo(f"Status: {record.status}{reason} (attempt {record.attempt})")
-    with Session(_engine()) as session:
+    with Session(engine) as session:
         experiment = current(session, record.id).experiment
     typer.echo(f"Outcome: {experiment.status}")
     typer.echo(f"Cost: ${record.cost_usd:.2f}")
