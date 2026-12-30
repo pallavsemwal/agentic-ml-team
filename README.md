@@ -158,7 +158,7 @@ uv run mlteam cancel <run>
 ### Cross-validation and noise
 
 After the run's own model is scored, the same settings train once per fold and seed: every frozen
-fold, with the first 2 of the frozen seeds (`MLTEAM_CV_SEEDS`). A run keeps the number of seeds it
+fold, with the first 5 of the frozen seeds (`MLTEAM_CV_SEEDS`), which is all of them by default. A run keeps the number of seeds it
 started with, so use another `--seed` to try more on the same data. Each model gives a probability per class for the rows of its fold, none of which it was trained on, and
 Postgres keeps these with the log loss, Brier score and error of each row. The sealed test rows take
 no part. These models train for log loss, whatever metric the data is frozen with.
@@ -246,14 +246,21 @@ You need, before the first round:
 
 - **Docker** must be on (`MLTEAM_WORKER_BACKEND=docker`), because agents write code. Without it the
   command stops before it asks or spends anything.
-- **The smallest gain and the guards' limits** come from the dataset's noise. When its first complete
+- **The smallest gain and the guards' limits** come from the dataset's noise. When a complete
   baseline is cross-validated, mlteam stores 3 times the seed noise of each metric
   (`MLTEAM_THRESHOLD_MULTIPLIER`), and at least 0.0005 (`MLTEAM_THRESHOLD_FLOOR`), and every campaign on
-  that data uses them. `mlteam status` shows them. This needs at least 2 seeds; with only 2 the noise
-  is a rough guess, so a higher `MLTEAM_CV_SEEDS` gives better ones.
+  that data uses them. `mlteam status` shows them. A later baseline replaces them only if it has more
+  seeds. If [the audit](#the-leakage-audit) leads to a drop, they are measured again without the leak,
+  and no baseline replaces those.
+- **Enough seeds** for that: at least 5 (`MLTEAM_THRESHOLD_MIN_SEEDS`), because fewer often make the
+  noise look far too small. A run with fewer cannot be improved, unless you set the limits by hand;
+  `mlteam run` warns about it before it trains, and `mlteam improve` stops before it asks anything.
+  Both say which settings to change. A baseline from before this rule has 2 seeds by default, so make
+  a new one with another `--seed`.
 - **`MLTEAM_MIN_GAIN` and `MLTEAM_GUARD_HARD_LIMITS`** override them when set, for every dataset. Leave
-  them empty to use the measured ones. These and the other criteria are fixed when the first round
-  starts, and a change is refused later.
+  them empty to use the measured ones. Neither these nor the other criteria can change once the
+  campaign has begun, also while it waits for your answers about the audit. The measured ones are fixed
+  when the first round starts, and that campaign keeps them whatever is stored later.
 
 Rounds go on until the campaign has used its proposals (`MLTEAM_MAX_PROPOSALS`), makes no progress
 (`MLTEAM_NO_PROGRESS_LIMIT`), reaches a spend cap, or the lead stops it. A run has one campaign, and
@@ -291,7 +298,7 @@ uv run mlteam improve <run> --data data/titanic/train.csv --descriptions columns
 Nothing is dropped without you: each flagged column is a request to drop it, and the first round waits
 for your answers. If you approve any, the champion is trained and scored again without those columns.
 The result becomes the champion even though its score is worse, because the old score counted on the
-leak. A column whose request you reject stays. The audit runs once per campaign, and a campaign that
+leak. The smallest gain and the guards' limits are then measured again on it. A column whose request you reject stays. The audit runs once per campaign, and a campaign that
 began before the audit existed is not audited.
 
 ### Debug page
@@ -350,11 +357,12 @@ Git; never commit credentials.
 | `MLTEAM_HAND_BUILT_MAX_BYTES` | Most bytes in a hand-built package. Default: 10000000 |
 | `MLTEAM_EVALUATION_DIR` | Split manifests, training rows and sealed test sets, including labels. Keep it private. Default: `evaluation/` in the current folder |
 | `MLTEAM_N_FOLDS`, `MLTEAM_N_SEEDS`, `MLTEAM_GROUP_COLUMN` | Cross-validation, fixed when data is frozen. Defaults: 5 folds, 5 seeds, no group column (plain k-fold) |
-| `MLTEAM_CV_SEEDS` | How many of the frozen seeds a new run cross-validates with, from the first. Default: 2 |
+| `MLTEAM_CV_SEEDS` | How many of the frozen seeds a new run cross-validates with, from the first. Default: 5 |
 | `MLTEAM_NOTEBOOK_LIMIT` | The most entries `mlteam notebook search` shows, unless `--limit` says otherwise. Default: 50 |
 | `MLTEAM_MAX_PROPOSALS`, `MLTEAM_NO_PROGRESS_LIMIT`, `MLTEAM_MAX_REFUSALS*` | When a campaign of proposals ends. Defaults: 10 proposals, 5 rounds, 3 refused repeats in a row and 10 in all. |
 | `MLTEAM_MIN_GAIN`, `MLTEAM_GUARD_HARD_LIMITS` | The smallest gain worth accepting, and the most each guard metric may get worse (`accuracy=0.01`). Unset: from the [dataset's measured noise](#improving-the-champion). |
 | `MLTEAM_THRESHOLD_MULTIPLIER`, `MLTEAM_THRESHOLD_FLOOR` | How those two are measured: this many times the seed noise, and at least the floor. Defaults: 3 and 0.0005. A dataset keeps the values it was measured with. |
+| `MLTEAM_THRESHOLD_MIN_SEEDS` | The fewest seeds that they are measured from. At least 2. Default: 5 |
 | `MLTEAM_ACCEPT_POLICY`, `MLTEAM_PRIMARY_METRIC`, `MLTEAM_SCREEN_SEEDS`, `MLTEAM_FAMILY_ALPHA`, `MLTEAM_GUARD_METRICS`, `MLTEAM_GUARD_T` | The rest of the [acceptance rule](docs/adr/0007-acceptance-and-caps.md). See `.env.example` |
 | `MLTEAM_BASELINE` | `autogluon` (default) or `constant` |
 | `MLTEAM_BASELINE_PRESETS` | The AutoGluon presets the agent may choose, separated by commas: `medium_quality` (default), `good_quality`, `high_quality`, `best_quality` |

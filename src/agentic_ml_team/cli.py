@@ -228,6 +228,8 @@ def run(
         url = settings.database_url.get_secret_value()
         if graph.needs_driving(engine, url, record):
             typer.echo("Running...")
+            if options is not None and hand_built is None:
+                _warn_of_few_seeds(settings, engine, record)
             team = _team(settings, engine, record, data, tuple(refs or ()), hand_built)
             try:
                 record = graph.drive(team, url, waiting=_say_waiting)
@@ -945,9 +947,12 @@ def _report_folds(engine: Engine, record: Run) -> None:
     from agentic_ml_team import thresholds
     from agentic_ml_team.cross_validation import report
 
+    settings = load_settings()
     with Session(engine, expire_on_commit=False) as session:
         found = report(session, record.id)
-        measured = thresholds.stored(session, record.data_hash)
+        measured = thresholds.stored(
+            session, record.data_hash, thresholds.NoiseRule.from_settings(settings)
+        )
     if found is None:
         return
     done = f"{found.done} of {found.total} fits done"
@@ -963,9 +968,25 @@ def _report_folds(engine: Engine, record: Run) -> None:
         typer.echo(f"  Warning: {found.warning}. mlteam improve will not start from it")
     if found.champion is not None:
         typer.echo(f"  Champion {found.champion} of this run")
-    for line in thresholds.describe(load_settings(), measured):
+    for line in thresholds.describe(settings, measured):
         typer.echo(f"  {line}")
+    if few := thresholds.too_few_seeds(settings, found.n_seeds, found.frozen_seeds):
+        typer.echo(f"  Note: {few}")
     typer.echo(f"  Noise, next to Brier's: mlteam noise {record.run_key}")
+
+
+def _warn_of_few_seeds(settings: Settings, engine: Engine, record: Run) -> None:
+    """Say before the baseline trains that ``mlteam improve`` could not start from it."""
+    from agentic_ml_team.cross_validation import suits
+    from agentic_ml_team.frozen import require_rules
+    from agentic_ml_team.thresholds import too_few_seeds
+
+    with Session(engine) as session:
+        rules = require_rules(session, record.data_hash)
+    if rules.n_seeds is None or not suits(rules.metric):
+        return
+    if few := too_few_seeds(settings, min(settings.cv_seeds, rules.n_seeds), rules.n_seeds):
+        typer.echo(f"Warning: {few}", err=True)
 
 
 def _report_campaign(engine: Engine, run_id: UUID) -> None:

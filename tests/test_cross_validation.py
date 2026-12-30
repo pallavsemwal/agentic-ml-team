@@ -36,7 +36,7 @@ from fake_claude import FakeClaude, Reply
 pytestmark = pytest.mark.slow  # uses Postgres
 
 FOLDS, SEEDS = 2, 2
-FROZEN_SEEDS = 3  # A run uses the first SEEDS of them, the default.
+FROZEN_SEEDS = 3  # A run uses the first SEEDS of them.
 GONE = JobStatus(JobState.FAILED, "it vanished", lost=True)
 CHOICE = {
     "preset": "medium_quality",
@@ -128,7 +128,8 @@ def data(
     monkeypatch.setenv("MLTEAM_BASELINE", "autogluon")
     monkeypatch.setenv("MLTEAM_N_FOLDS", str(FOLDS))
     monkeypatch.setenv("MLTEAM_N_SEEDS", str(FROZEN_SEEDS))
-    monkeypatch.setenv("MLTEAM_CV_SEEDS", "")  # the default, whatever .env says
+    monkeypatch.setenv("MLTEAM_CV_SEEDS", str(SEEDS))
+    monkeypatch.setenv("MLTEAM_THRESHOLD_MIN_SEEDS", str(SEEDS))
     for name in ("DETECT", "BASELINE"):  # whatever .env says
         monkeypatch.setenv(f"MLTEAM_{name}_MODEL", "claude-sonnet-5-5")
     claude.script("baseline", *[Reply(CHOICE)] * 2)

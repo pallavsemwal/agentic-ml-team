@@ -25,6 +25,11 @@ It is a graph of its own because the rule needs ``min_gain`` and the guards' lim
 the noise of the dataset's baseline (``thresholds``) or from the user: first ``mlteam run``, then
 ``mlteam improve``.
 
+**Criteria.** What the user sets cannot change from the campaign's start on, not even while it waits
+for answers about the audit: by then its scores can be seen. The measured part is fixed when round 1
+begins, since a drop makes ``rescore`` measure it again. From then on the campaign goes by the
+criteria in its state, whatever is stored for the dataset later.
+
 **Counters.** The policy's counters are worked out from Postgres each time (``counters``). The graph
 keeps only where the round is, so a resumed command cannot count anything twice.
 
@@ -110,6 +115,9 @@ _FIXED = (
     "guard_t", "guard_hard_limits", "max_proposals", "no_progress_limit",
 )  # fmt: skip
 
+# What else decides them, until they are fixed.
+_MEASURING = ("threshold_multiplier", "threshold_floor", "threshold_min_seeds")
+
 # The notebook step of a round that repeats ended. ``counters`` counts these entries.
 _ROUND_ENDED = "end_round"
 
@@ -120,6 +128,10 @@ _BEFORE = 0
 class State(TypedDict, total=False):
     """Where the round is. Results are in Postgres, except the diagnosis, which is kept here too."""
 
+    # What the user had set when the campaign began. Campaigns from before #135 have none.
+    chosen: dict[str, Any]
+    # With the measured part filled in. They count from round 1 on: before #135 they were set at the
+    # start, from a baseline that could still have a leak.
     criteria: dict[str, Any]
     # The columns that the leakage audit flagged, and why.
     flagged: dict[str, str]
@@ -184,6 +196,8 @@ class Team:
     say: Callable[[str], None] = lambda message: None
     # Set by ``drive``.
     spec: ModelSpec = field(init=False)
+    # The settings with every limit filled in. Before round 1 they are not final.
+    resolved: Settings = field(init=False)
     judge: acceptance.Acceptance = field(init=False)
     n_folds: int = field(init=False)
     # The command began at a pause after a fault: repeating it is what lets it go on.
@@ -297,7 +311,7 @@ def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Stop:
         graph._run_lock(team.engine, team.run_id, waiting),
         graph._checkpointer(database_url) as saver,
     ):
-        run = _prepare(team, database_url)
+        run, found = _prepare(team, database_url)
         loop = _build(team, saver)
         config: Any = {
             "configurable": {"thread_id": f"{run.id}/attempt-{run.attempt}/loop"},
@@ -306,13 +320,17 @@ def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Stop:
         snapshot = loop.get_state(config)
         if snapshot.values and not snapshot.next:
             return Stop(snapshot.values["reason"], paused=False)
-        criteria = _criteria(team)
+        chosen = _chosen(team.settings, found.n_seeds)
         if snapshot.values:
-            _require_same(snapshot.values["criteria"], criteria)
+            _require_same(snapshot.values, chosen)
+        if snapshot.values and snapshot.values["round"] > _BEFORE:
+            _go_by(team, snapshot.values["criteria"])
+        else:
+            _go_by_measured(team, run, found)
         # Only what the user could have seen: a failure in this command pauses it again.
         team.repeated = snapshot.next == ("hold",)
         team.reviewed = team.reviewed and team.repeated
-        start = None if snapshot.values else {"criteria": criteria, "round": 0, "turn": 0}
+        start = None if snapshot.values else {"chosen": chosen, "round": _BEFORE, "turn": 0}
         try:
             final = loop.invoke(start, config, durability="sync")
         except approvals.Paused as pause:
@@ -320,8 +338,8 @@ def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Stop:
         return Stop(final["reason"], paused=False)
 
 
-def _prepare(team: Team, database_url: str) -> Run:
-    """Everything that can be refused is refused here, before a model is asked."""
+def _prepare(team: Team, database_url: str) -> tuple[Run, cross_validation.Report]:
+    """Refuse a run that cannot be improved, before a model is asked."""
     with Session(team.engine, expire_on_commit=False) as session:
         run = session.get_one(Run, team.run_id)
         if run.status != RunStatus.SUCCEEDED:
@@ -342,17 +360,6 @@ def _prepare(team: Team, database_url: str) -> Run:
             )
     team.spec = graph.finished_spec(database_url, run)
     team.n_folds = found.n_folds
-    with Session(team.engine) as session, session.begin():
-        # A baseline from before thresholds were stored has none yet.
-        rule = thresholds.NoiseRule.from_settings(team.settings)
-        cross_validation.keep_thresholds(session, found, rule)
-        measured = thresholds.stored(session, run.data_hash)
-        for line in thresholds.describe(team.settings, measured):
-            team.say(line)
-        # From here on the settings have every limit, so the criteria that are fixed do too.
-        team.settings = thresholds.resolve(team.settings, measured)
-    # Those of the baseline, so that every experiment of the run is paired with it.
-    team.judge = acceptance.Acceptance.from_settings(team.settings, tuple(range(found.n_seeds)))
     if found.n_seeds != team.settings.cv_seeds:
         team.say(
             f"Seeds used: {found.n_seeds}, not the {team.settings.cv_seeds} of MLTEAM_CV_SEEDS: "
@@ -363,23 +370,109 @@ def _prepare(team: Team, database_url: str) -> Run:
             "Note: this run's baseline was trained without Docker. Part of a gain or loss may come "
             "from that, not from the change"
         )
-    return run
+    return run, found
 
 
-def _criteria(team: Team) -> dict[str, Any]:
-    values = team.settings.model_dump(mode="json", include=set(_FIXED))
-    return values | {"seeds": list(team.judge.seeds)}
+def _chosen(settings: Settings, n_seeds: int) -> dict[str, Any]:
+    """What the user decides of the criteria, with what they leave to the measured noise unset."""
+    values = settings.model_dump(mode="json", include={*_FIXED, *_MEASURING})
+    return values | {"seeds": list(range(n_seeds))}
 
 
-def _require_same(fixed: dict[str, Any], now: dict[str, Any]) -> None:
-    changed = [name for name in fixed if fixed[name] != now.get(name)]
+def _require_same(state: dict[str, Any], now: dict[str, Any]) -> None:
+    """Refuse what the user changed since the campaign began. Stored thresholds may have moved."""
+    begun = state["round"] > _BEFORE
+    if "chosen" in state:
+        before = {n: v for n, v in state["chosen"].items() if not (begun and n in _MEASURING)}
+    else:
+        # It kept only the criteria, which do not say if a limit was measured or set. Before round 1
+        # none was used, so any may be set. After it, one that is set now must be the one in use.
+        before = dict(state["criteria"])
+        if not begun or now["min_gain"] is None:
+            before["min_gain"] = now["min_gain"]
+        limits = before["guard_hard_limits"]
+        if not begun or now["guard_hard_limits"].items() <= limits.items():
+            before["guard_hard_limits"] = now["guard_hard_limits"]
+    changed = [name for name in before if before[name] != now[name]]
     if changed:
+
+        def shown(value: Any) -> str:
+            return "not set" if value in (None, {}) else str(value)
+
         details = "; ".join(
-            f"MLTEAM_{name.upper()} was {fixed[name]} and is {now.get(name)}" for name in changed
+            f"MLTEAM_{name.upper()} was {shown(before[name])} and is {shown(now[name])}"
+            for name in changed
         )
         raise ConfigError(
-            f"the criteria were fixed when this campaign began (ADR 0007): {details}. Undo that"
+            f"the criteria cannot change once a campaign has begun (ADR 0007): {details}. Undo that"
         )
+
+
+def _go_by(team: Team, criteria: dict[str, Any]) -> None:
+    """Judge by criteria that are fixed. All but the limits are as in the settings."""
+    limits = {name: criteria[name] for name in ("min_gain", "guard_hard_limits")}
+    team.resolved = team.settings.model_copy(update=limits)
+    team.judge = acceptance.Acceptance.from_settings(team.resolved, tuple(criteria["seeds"]))
+
+
+def _go_by_measured(team: Team, run: Run, found: cross_validation.Report) -> None:
+    """Before round 1: refuse a campaign that would have no limits. Those of now may still change,
+    and nothing is judged by them before ``_fix_criteria``.
+    """
+    if few := thresholds.too_few_seeds(team.settings, found.n_seeds, found.frozen_seeds):
+        raise ConfigError(f"{few}. Nothing was asked of a model or spent")
+    rule = thresholds.NoiseRule.from_settings(team.settings)
+    with Session(team.engine) as session, session.begin():
+        # A baseline from before thresholds were stored has none yet.
+        cross_validation.keep_thresholds(session, found, rule)
+        measured = thresholds.stored(session, run.data_hash, rule)
+        for line in thresholds.describe(team.settings, measured):
+            team.say(line)
+        team.resolved = thresholds.resolve(team.settings, measured)
+    # Those of the baseline, so that every experiment of the run is paired with it.
+    team.judge = acceptance.Acceptance.from_settings(team.resolved, tuple(range(found.n_seeds)))
+
+
+def _fix_criteria(team: Team, state: State) -> dict[str, Any]:
+    """Fix the criteria, write them in the notebook and go by them from now on. If the command was
+    stopped right after that, they are those that it wrote.
+    """
+    with Session(team.engine) as session, session.begin():
+        run = lock_run(session, team.run_id)
+        champion = session.get_one(Experiment, proposals.load_parent(session, run).experiment_id)
+        written = session.scalar(
+            select(NotebookEntry.details).where(
+                NotebookEntry.experiment_id == champion.id, NotebookEntry.step == "begin"
+            )
+        )
+        if written is not None:
+            # Before #135 the entry had only text, of the criteria that the state had.
+            criteria: dict[str, Any] = written.get("criteria") or state["criteria"]
+        else:
+            rule = thresholds.NoiseRule.from_settings(team.settings)
+            if champion.parent_id is not None:
+                # As when it became the champion, unless that was before #135 or another run has
+                # replaced them since.
+                cross_validation.replace_thresholds(session, champion, rule)
+            measured = thresholds.stored(session, run.data_hash, rule)
+            settings = thresholds.resolve(team.settings, measured)
+            criteria = settings.model_dump(mode="json", include=set(_FIXED))
+            criteria |= {"seeds": list(team.judge.seeds)}
+            fixed = ", ".join(f"{name} {value}" for name, value in criteria.items())
+            notebook.record(
+                session,
+                champion.id,
+                notebook.EntryKind.DECISION,
+                "begin",
+                f"The criteria are fixed: {fixed}",
+                details={"criteria": criteria},
+            )
+            if champion.parent_id is not None:
+                team.say("Without what may leak, the limits are:")
+                for line in thresholds.describe(team.settings, measured):
+                    team.say(f"  {line}")
+    _go_by(team, criteria)
+    return criteria
 
 
 def _build(team: Team, saver: PostgresSaver) -> Any:
@@ -614,7 +707,7 @@ def _record_drop(team: Team, columns: list[str], turn: int) -> str:
 
 def _crown(team: Team, name: str) -> None:
     """Make it the champion, by the user's approval and not by a ruling. It is evaluated and not
-    accepted, as a baseline is.
+    accepted, as a baseline is. Its noise gives the dataset's thresholds from now on.
     """
     with Session(team.engine) as session, session.begin():
         run = lock_run(session, team.run_id)
@@ -643,6 +736,8 @@ def _crown(team: Team, name: str) -> None:
             status=Outcome.EVALUATED,
         )
         session.add(Champion(run_id=run.id, number=number + 1, experiment_id=experiment.id))
+        rule = thresholds.NoiseRule.from_settings(team.settings)
+        cross_validation.replace_thresholds(session, experiment, rule)
         dropped = ", ".join(record.draft["change"]["columns"])
         text = (
             f"Champion {number + 1}: champion {number} without {dropped}. The user approved the "
@@ -664,10 +759,9 @@ def _begin(team: Team, state: State) -> State:
     number = state["round"] + 1
     with Session(team.engine) as session:
         step = policy.before_round(team.campaign(session, number), team.policy_limits)
-    if number == 1:
-        fixed = ", ".join(f"{name} {value}" for name, value in state["criteria"].items())
-        _note(team, notebook.EntryKind.DECISION, "begin", f"The criteria are fixed: {fixed}")
     after: State = {"round": number, "turn": 1, "reason": step.reason}
+    if number == 1:
+        after["criteria"] = _fix_criteria(team, state)
     if step.action == Action.CONTINUE:
         team.say(f"Round {number}")
         return after | {"next": "diagnose"}
@@ -1116,7 +1210,7 @@ def _case(team: Team, session: Session, record: ProposalRecord, experiment_id: U
     """The evidence and nothing else: no ruling, no lead, no notebook."""
     rule = team.judge.policy
     if not isinstance(rule, acceptance.StatisticalRule):
-        rule = acceptance.StatisticalRule.from_settings(team.settings)
+        rule = acceptance.StatisticalRule.from_settings(team.resolved)
     seeds = _seeds_run(team, session, experiment_id)
     champion = _losses(team, session, record.parent_id, team.judge.seeds)
     run = session.get_one(Run, team.run_id)
