@@ -33,7 +33,7 @@ The loop:
 - Run one seed across all folds first. Drop the proposal if its mean gain is zero or negative; it still counts toward `max_proposals`.
 - Otherwise run the remaining seeds and apply the rule. The critic comes after scoring and may flag concerns, but the rule decides.
 - Log t, mean gain, `s_row` and `s_seed` for every proposal, including rejected and dropped ones, so other thresholds can be replayed.
-- The last accepted experiment stays the champion; a rejected one never changes it. Pallav opens the sealed test set once, at the end of the run.
+- The last accepted experiment stays the champion; a rejected one never changes it. Pallav opens the sealed test set once for each data version, for one or more finished runs together (ADR 0001).
 - Before the first proposal, the baseline is scored with both log loss and Brier and their noise compared (ticket #37). The choice of `primary_metric` is fixed from that, not by which score accepts more changes.
 
 The code: `acceptance.py` holds this rule behind a policy interface, chosen by `MLTEAM_ACCEPT_POLICY`, so another policy (such as an LLM judge) can be compared with it on the same measurements. `Acceptance.judge` is the only code that makes a new champion, whichever policy decides. It accepts nothing before every seed has run, and refuses to start while `min_gain` or a guard's hard limit is neither measured nor set. `policy.py` holds the proposal cap and the stop rules.
@@ -50,6 +50,7 @@ The code (`approvals.py`, #17):
 
 - Dropping a column covers the baseline builder's choice too, not only proposals. After a no, the baseline keeps every column.
 - An approval is for one exact action. Its request holds a hash of the change, the code and settings it starts from and leads to, and its cost. If any of these changes, a new approval is needed.
+- Opening the test set for several runs takes an approval for each of them. Its hash covers the whole list, every run with its package, and the request names the others. So it counts for no other list and not for the run alone, and an approval for a run alone counts for no list (#136).
 - Only `mlteam approve` and `mlteam reject` answer a request. A separate operator credential for them comes with the database roles (plan ticket T4.6).
 - While a request waits, work that needs no approval goes on; with nothing else to run, the run pauses instead of stopping.
 - A run may ask once for more budget, for one proposal it cannot afford, with a cheaper scored experiment as evidence. The request expires after `MLTEAM_BUDGET_REQUEST_EXPIRY_H` (24), which counts as a no. An approved top-up equals the proposal's cost, is added once to that run's cap, and counts towards the monthly cap.

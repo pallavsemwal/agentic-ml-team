@@ -34,7 +34,8 @@ A few rules hold throughout:
   at most. Then the run fails with the reason.
 - **Every AI call is priced** and added to the run's cost before its reply is used. The run stops
   once its cost reaches its cap.
-- **The test set stays shut** until you approve `mlteam final-test`. It is scored once, ever.
+- **The test set stays shut** until you approve `mlteam final-test`. It is opened once, ever, for the
+  runs that you name together.
 
 The run key names a run: `titanic@7d118fef/ag-0a1b2c3d4e5f/s42/full` is the dataset and its hash, the
 hypothesis (`ag-...` is the AutoGluon baseline and a hash of its allowed settings), the seed, and the size of the run.
@@ -109,6 +110,7 @@ All in `src/agentic_ml_team/`. To follow one run, read `cli.py` (`run`), then `g
 | `trainings` | The settings an attempt trained with, why, and its train time |
 | `results` | The package an attempt left |
 | `scores` | Validation and test scores |
+| `test_openings` | Which data had its one test-set opening |
 | `costs` | Spend per attempt and month, AI calls (`llm`) apart from compute |
 | `reservations` | Money set aside while a job runs |
 | `evaluation_rules` | The frozen target, metric and split hashes |

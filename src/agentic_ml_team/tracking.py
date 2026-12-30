@@ -9,9 +9,11 @@ A step reports by writing to its output folder:
 - ``artifacts/``: files to keep.
 
 The evaluator's scores of the run's model package are added as ``<split>_<metric>``, for example
-``validation_accuracy``, once they are recorded in Postgres. Only the evaluator writes names that
-start with a split: a step's metrics with such names are left out and listed in the
-``mlteam.ignored_metrics`` tag, so a step cannot pass off a number of its own as a score.
+``validation_accuracy``, once they are recorded in Postgres. The sealed test set gives a champion
+one for each metric: ``test_accuracy``, ``test_log_loss`` and ``test_brier``, and the frozen one.
+The losses of its rows stay in Postgres. Only the evaluator writes names that start with a split: a
+step's metrics with such names are left out and listed in the ``mlteam.ignored_metrics`` tag, so a
+step cannot pass off a number of its own as a score.
 
 That folder is written by code we do not trust, so links are never followed.
 """

@@ -681,42 +681,61 @@ def evaluate(
 
 @app.command()
 def final_test(
-    run: RunName,
+    runs: Annotated[
+        list[str],
+        typer.Argument(
+            metavar="RUN...", help="Run keys or run IDs. Several must be of the same data."
+        ),
+    ],
     data: Annotated[
         Path | None,
         typer.Option(
             exists=True,
             dir_okay=False,
             resolve_path=True,
-            help="The run's data file. Needed once for each champion, the baseline included, to "
+            help="The runs' data file. Needed once for each champion, the baseline included, to "
             "train it on every development row first. Not needed for a run that was not "
             "cross-validated.",
         ),
     ] = None,
 ) -> None:
-    """Score a run's champion on the sealed test set: once per dataset, after approval."""
+    """Score the champions of one or more runs on the sealed test set: once per dataset.
+
+    You approve each of them first, for exactly the runs named. They are scored together, or none
+    is. After that the test set stays closed, also for other runs on the same data.
+    """
     with _explain_errors():
         # Imported late because the numeric libraries are slow to load.
-        from agentic_ml_team.metrics import METRICS
-        from agentic_ml_team.refit import score_champion
+        from agentic_ml_team.metrics import direction
+        from agentic_ml_team.refit import score_champions
 
         settings = load_settings()
         _announce(settings)
-        executor, record = _open_run(run)
-        score = score_champion(
-            _engine(),
+        engine = _engine()
+        executor = _executor(settings, engine)
+        with Session(engine) as session:
+            found = [_find_run(session, name).id for name in runs]
+        records = [executor.refresh(run_id) for run_id in found]
+        scores = score_champions(
+            engine,
             executor,
             _evaluator(settings),
             settings.evaluation_dir.resolve(),
-            run=(record := executor.refresh(record.id)),
+            runs=records,
             data=data,
             limits=_limits(settings),
             say=typer.echo,
             waiting=_say_waiting,
         )
-        executor.try_publish(record)
-    direction = METRICS[score.metric].direction
-    typer.echo(f"{score.metric} on {score.split}: {score.value:.6g} ({direction} is better)")
+        for record in records:
+            if len(records) > 1:
+                typer.echo(f"Run {record.run_key}")
+            for score in scores:
+                if score.run_id == record.id:
+                    better = f"{direction(score.metric)} is better"
+                    typer.echo(f"{score.metric} on test: {score.value:.6g} ({better})")
+        for record in records:
+            executor.try_publish(record)
 
 
 RequestId = Annotated[

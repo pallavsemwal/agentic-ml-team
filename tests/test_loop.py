@@ -31,7 +31,7 @@ from agentic_ml_team.errors import OLD_SCHEMA
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.local import LocalPackages
 from agentic_ml_team.packages import BUILD_LIMITS
-from agentic_ml_team.scoring import ScoringError, score_test_set
+from agentic_ml_team.scoring import Entry, ScoringError, score_test_set
 from agentic_ml_team.spend import Caps
 from agentic_ml_team.store import AUDIT_STEPS, LOOP_STEPS, Attempt, Experiment, Run
 from agentic_ml_team.ui import page, queries, rounds
@@ -256,6 +256,20 @@ class Bench:
     def query(self, sql: str) -> list[dict[str, Any]]:
         with self.db.connect() as connection:
             return [dict(row) for row in connection.execute(text(sql)).mappings()]
+
+    def tested(self) -> dict[str, Any]:
+        """The champion's score on the sealed test set, in the frozen metric. It has one in each of
+        the others too, all of the same package.
+        """
+        found = {
+            row["metric"]: row
+            for row in self.query("SELECT * FROM scores WHERE split = 'test' ORDER BY metric")
+        }
+        assert list(found) == ["accuracy", "brier", "log_loss"]
+        assert len(self.query("SELECT 1 FROM scores WHERE split = 'test'")) == 3
+        assert len({(row["run_id"], row["package"]) for row in found.values()}) == 1
+        assert {len(row["row_losses"]) for row in found.values()} == {ROWS // 5}
+        return found["accuracy"]
 
     def outcomes(self) -> list[str]:
         """Those of the proposals' experiments, in the order they ran."""
@@ -720,7 +734,7 @@ def test_final_test_scores_the_baseline_trained_on_every_development_row(bench: 
     assert scored.exit_code == 0, scored.output
     assert bench.stub.trained[len(fits) :] == [refit]
     assert len(bench.query("SELECT id FROM decisions")) == 1
-    [score] = bench.query("SELECT * FROM scores WHERE split = 'test'")
+    score = bench.tested()
     assert (score["package"], score["metric"]) == (asked["subject"], "accuracy")
     assert score["value"] == bench.right_on_the_test_set("x")
     assert bench.query("SELECT id FROM notebook_entries") == notes
@@ -805,7 +819,7 @@ def test_final_test_scores_the_champion_trained_on_every_development_row(bench: 
     scored = mlteam("final-test", bench.key)
     assert scored.exit_code == 0, scored.output
     assert bench.stub.trained[len(fits) :] == [refit]
-    [score] = bench.query("SELECT * FROM scores WHERE split = 'test'")
+    score = bench.tested()
     assert score["package"] == asked["subject"]
     assert score["value"] == bench.right_on_the_test_set()
     assert "accuracy on test" in scored.output
@@ -851,7 +865,7 @@ def test_final_test_of_a_baseline_needs_no_sandbox(bench: Bench) -> None:
     assert mlteam("approve", bench.key).exit_code == 0
     scored = bench.final_test()
     assert scored.exit_code == 0, scored.output
-    assert len(bench.query("SELECT 1 FROM scores WHERE split = 'test'")) == 1
+    bench.tested()
 
 
 def test_failed_refit_is_tried_again_and_opens_nothing(bench: Bench) -> None:
@@ -894,7 +908,7 @@ def test_own_package_of_a_run_with_a_champion_is_not_scored(bench: Bench) -> Non
         run = session.scalars(select(Run)).one()
     evaluator = Evaluator(bench.stub, bench.data.parent, Limits(64, 1, 1))
     with pytest.raises(ScoringError, match="champion 1 is this run's champion now"):
-        score_test_set(bench.db, bench.data.parent / "evaluation", evaluator, run=run)
+        score_test_set(bench.db, bench.data.parent / "evaluation", evaluator, [Entry(run)])
     assert bench.query("SELECT id FROM decisions") == []
 
 
@@ -905,7 +919,7 @@ def test_package_of_a_former_champion_is_not_scored(bench: Bench) -> None:
         run = session.scalars(select(Run)).one()
     evaluator = Evaluator(bench.stub, bench.data.parent, Limits(64, 1, 1))
     with pytest.raises(ScoringError, match="champion 2 is this run's champion now"):
-        score_test_set(bench.db, bench.data.parent / "evaluation", evaluator, run=run)
+        score_test_set(bench.db, bench.data.parent / "evaluation", evaluator, [Entry(run)])
     assert bench.query("SELECT id FROM decisions") == []
 
 
@@ -1509,7 +1523,7 @@ def test_gate_campaign_from_the_baseline_to_the_sealed_test_set(
     assert mlteam("approve", bench.key).exit_code == 0
     scored = bench.final_test()
     assert scored.exit_code == 0, scored.output
-    [score] = bench.query("SELECT value FROM scores WHERE split = 'test'")
+    score = bench.tested()
     assert score["value"] == bench.right_on_the_test_set()
     [refit] = [name for name in bench.stub.trained if name.startswith("final")]
     assert bench.stub.fits[refit] == (ROWS - ROWS // 5, 0)

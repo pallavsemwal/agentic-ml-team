@@ -458,8 +458,7 @@ called with `--input <parquet> --output <parquet>`. The input holds the features
 ### The sealed test set
 
 `freeze` sets the test rows and their labels aside. No run or model package is given the labels.
-The test set is scored once for each version of the data, whichever run is chosen, and only after
-you approve:
+The test set is opened once for each version of the data, and only after you approve:
 
 ```sh
 uv run mlteam final-test <run>  # refused, and asks for your approval
@@ -472,17 +471,35 @@ run's data file the first time. Cross-validation left only a model for each fold
 code first trains on every development row (all but the test rows), with the settings it was
 cross-validated with. That happens before you are asked, once for each champion, and the approval
 covers exactly the package that came of it. The score is of this package.
+A champion that came from `mlteam improve` needs Docker for all of this, because agents wrote its code.
 
 A baseline is refused if mlteam's training code or the `MLTEAM_WORKER_*` limits have changed since
 its cross-validation: it would be another model. Undo that, or make a new baseline.
 
 Runs that are [not cross-validated](#cross-validation-and-noise) have no champion. They are scored with
-their own package, and need no `--data`.
+their own package, and need no `--data`. A run whose cross-validation has not finished is refused:
+repeat its `mlteam run` command first.
 
-For a champion that came from `mlteam improve`, all of this needs Docker, because agents wrote its
-code.
+A champion gets the frozen metric, the log loss, the Brier score and the accuracy, all from one
+prediction. Postgres also keeps the losses of each test row, so that champions can be compared row by
+row. A run without a champion gets the frozen metric only. MLflow gets the scores, as
+`test_<metric>`, but no rows. Agents get none of this.
 
-If the package fails before giving a score, the approval still stands and the test set stays sealed.
+**To compare several runs on the test set, score them together.** It does not open again, so a run
+that is left out can never be scored on this version of the data:
+
+```sh
+uv run mlteam final-test <run> <run> --data <file>  # trains each champion, and asks about each
+uv run mlteam approve <run>                         # once for each run; the request names the others
+uv run mlteam final-test <run> <run>                # scores them all, or none
+```
+
+All of them must have used the same data. An approval is for exactly this list and these packages.
+With another list, or once a run has a new champion, you are asked about every run again.
+
+If a package fails before giving a score, nothing is recorded for any of them, the approvals still
+stand and the test set stays sealed. Data that was scored before mlteam could take several runs
+counts as opened.
 
 ### Approvals
 

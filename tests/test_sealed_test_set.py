@@ -195,7 +195,10 @@ def test_one_test_score_for_all_runs_on_the_same_data(db: Engine, start_run: Sta
     assert len(scores(db, "validation")) == 2
     # Postgres refuses a second one too, whatever the code does.
     [other] = [run["id"] for run in rows(db, "runs") if run["id"] != score["run_id"]]
-    with pytest.raises(IntegrityError, match="uq_scores_one_test_score"), db.begin() as connection:
+    with (
+        pytest.raises(IntegrityError, match="only in the transaction that opens"),
+        db.begin() as connection,
+    ):
         connection.execute(
             text(
                 "INSERT INTO scores SELECT :run, split, package, metric, value,"

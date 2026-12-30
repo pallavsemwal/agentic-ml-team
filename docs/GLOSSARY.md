@@ -68,7 +68,9 @@
 
 **Top-up** — The amount of an approved budget request. It is added once, to that run only, and counts towards the monthly cap.
 
-**Sealed test set** — The test rows and labels set aside when data is frozen. Scored once per dataset version, after approval. Labels are never given to a run or a model package.
+**Sealed test set** — The test rows and labels set aside when data is frozen. Opened once per dataset version, after approval. Labels are never given to a run or a model package.
+
+**Opening (of the test set)** — The one time that a dataset version's sealed test set is scored: `mlteam final-test` with a fixed list of runs, all or none. Each run on the list needs an approval that covers the whole list. A champion gets the frozen metric, log loss, Brier score and accuracy, and the losses of each row. Postgres refuses any test score after that.
 
 **Decision** — A request for approval or more budget, and the user's answer: who, what and when. Kept in Postgres.
 

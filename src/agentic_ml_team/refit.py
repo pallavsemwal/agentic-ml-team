@@ -1,4 +1,4 @@
-"""The final test, and the refit of the champion that it scores.
+"""The final test, and the refit of each champion that it scores.
 
 Cross-validation leaves a champion without a model to score: it has one for each fold. Its package
 holds another: a proposal's, that of the sample, and the baseline's, that of the training split. So
@@ -10,16 +10,18 @@ The refit comes before the approval, so that the user approves exactly the packa
 It is recorded as a logical job of the champion's experiment, so it happens once. It leaves nothing
 in the lab notebook, which agents read.
 
-A run without a champion was not cross-validated: its package is hand-built or a constant, or the
-frozen metric is one of a number. It is scored with its own package.
-
 An agent wrote the code of a champion that came from a proposal, so a backend without a sandbox is
 refused before any of that (ADR 0011).
+
+A run whose cross-validation has not finished is refused: it has no champion yet. Any other run
+without a champion is not cross-validated at all: its package is hand-built or a constant, or the
+frozen metric is one of a number. It is scored with its own package.
 """
 
 import json
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from pathlib import Path
 
 import pyarrow as pa
@@ -28,12 +30,12 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import engineer, graph, jobs, scoring
-from agentic_ml_team.cross_validation import without_dropped
+from agentic_ml_team.cross_validation import suits, without_dropped
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.frozen import development_folds, require_rules
 from agentic_ml_team.run_key import hash_data
-from agentic_ml_team.scoring import Refit, ScoringError
+from agentic_ml_team.scoring import Entry, Refit, ScoringError
 from agentic_ml_team.spec import DroppedColumn, TrainingSettings
 from agentic_ml_team.splits import read_table
 from agentic_ml_team.store import (
@@ -56,31 +58,49 @@ NO_SANDBOX = (
     "command. Nothing was trained, and the test set stays sealed"
 )
 
+NOT_CROSS_VALIDATED = (
+    "this run's cross-validation has not finished, so it has no champion yet. Finish it first: "
+    "repeat its mlteam run command. The test set stays sealed"
+)
+
 # The first of the seeds that the champion was cross-validated with.
 SEED = 0
 
 
-def score_champion(
+def score_champions(
     engine: Engine,
     executor: Executor,
     evaluator: Evaluator,
     evaluation_dir: Path,
     *,
-    run: Run,
+    runs: Sequence[Run],
     data: Path | None,
     limits: Limits,
     say: Callable[[str], None],
     waiting: Callable[[], None],
-) -> Score:
-    """Score the run's champion on the sealed test set, once, if the user approved that. ``data``
-    is needed for the refit, so not once that is done, or for a run without a champion.
+) -> list[Score]:
+    """Score the champions of runs on the same data on its sealed test set, in its one opening, if
+    the user approved that. ``data`` is needed for a refit, so not once each is done, or for a run
+    without a champion.
     """
-    scoring.check_sealed(engine, evaluation_dir, run)
-    # A campaign that is still running could make another champion meanwhile.
-    with graph._run_lock(engine, run.id, waiting):
-        _require_sandbox(engine, executor, run)
-        refit = _refit(engine, executor, evaluation_dir, run, data, limits, say)
-        return scoring.score_test_set(engine, evaluation_dir, evaluator, run=run, refit=refit)
+    scoring.check_sealed(engine, evaluation_dir, runs)
+    with ExitStack() as locks:
+        # A campaign that is still running could make another champion meanwhile. The locks are
+        # taken in the order of the IDs, so that two commands cannot wait for each other.
+        for run in sorted(runs, key=lambda run: run.id):
+            locks.enter_context(graph._run_lock(engine, run.id, waiting))
+        for run in runs:
+            with scoring.naming(run, len(runs)):
+                _require_sandbox(engine, executor, run)
+                _require_cross_validated(engine, run)
+        entries = []
+        for run in runs:
+            if len(runs) > 1:
+                say(f"Run {run.run_key}")
+            with scoring.naming(run, len(runs)):
+                refit = _refit(engine, executor, evaluation_dir, run, data, limits, say)
+            entries.append(Entry(run, refit))
+        return scoring.score_test_set(engine, evaluation_dir, evaluator, entries)
 
 
 def _require_sandbox(engine: Engine, executor: Executor, run: Run) -> None:
@@ -89,6 +109,19 @@ def _require_sandbox(engine: Engine, executor: Executor, run: Run) -> None:
         champion = scoring.latest_champion(session, run.id)
         if champion is not None and champion.number > 1 and not executor.sandboxed:
             raise ScoringError(NO_SANDBOX.format(champion.number))
+
+
+def _require_cross_validated(engine: Engine, run: Run) -> None:
+    """Refuse a run whose cross-validation has not finished. It has no champion yet, and its own
+    package saw only the training split: the one opening would be wasted on it.
+    """
+    with Session(engine) as session:
+        if scoring.latest_champion(session, run.id) is not None:
+            return
+        # As the graph decides whether a run is cross-validated.
+        trained = session.get(Training, jobs.current(session, run.id).attempt.id) is not None
+        if trained and suits(require_rules(session, run.data_hash).metric):
+            raise ScoringError(NOT_CROSS_VALIDATED)
 
 
 def _refit(
