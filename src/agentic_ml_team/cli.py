@@ -398,39 +398,71 @@ def improve(
 
 @app.command()
 def freeze(
-    data: DataFile,
-    target: Annotated[str, typer.Option(help="Column to predict.")],
-    metric: Annotated[str, typer.Option(help="accuracy, f1_macro, roc_auc, mae or rmse.")],
+    data: Annotated[
+        Path,
+        typer.Option(
+            exists=True, resolve_path=True, help="Data file; or, for retrieval, the folder."
+        ),
+    ],
+    metric: Annotated[
+        str,
+        typer.Option(
+            help="accuracy, f1_macro, roc_auc, mae or rmse; for retrieval, ndcg_at_10 or "
+            "recall_at_100."
+        ),
+    ],
+    target: Annotated[
+        str | None, typer.Option(help="Column to predict. Retrieval has none.")
+    ] = None,
     seed: Annotated[int, typer.Option(min=0, help="Seed for the random split.")] = 42,
 ) -> None:
     """Fix the target, metric, split and folds for a dataset. They cannot be changed afterwards.
+
+    A folder is a retrieval dataset, such as fiqa: its folds are over its train and dev queries, and
+    its test queries are sealed.
 
     The folds come from MLTEAM_N_FOLDS, MLTEAM_N_SEEDS and MLTEAM_GROUP_COLUMN.
     """
     with _explain_errors():
         # Imported late because the numeric libraries are slow to load.
         from agentic_ml_team.frozen import development_folds
+        from agentic_ml_team.query_folds import freeze_queries
         from agentic_ml_team.scoring import FoldRules, freeze_rules
 
         settings = load_settings()
         evaluation_dir = settings.evaluation_dir.resolve()
-        rules, created = freeze_rules(
-            _engine(settings),
-            evaluation_dir,
-            data=data,
-            target=target,
-            metric=metric,
-            seed=seed,
-            folds=FoldRules(settings.n_folds, settings.n_seeds, settings.group_column),
-        )
+        folds = FoldRules(settings.n_folds, settings.n_seeds, settings.group_column)
+        queries = data.is_dir()
+        if queries and target is not None:
+            raise typer.BadParameter("a retrieval dataset has none", param_hint="--target")
+        if not queries and target is None:
+            raise typer.BadParameter("name the column to predict", param_hint="--target")
+        if target is None:
+            rules, created = freeze_queries(
+                _engine(settings), evaluation_dir, data=data, metric=metric, seed=seed, folds=folds
+            )
+        else:
+            rules, created = freeze_rules(
+                _engine(settings),
+                evaluation_dir,
+                data=data,
+                target=target,
+                metric=metric,
+                seed=seed,
+                folds=folds,
+            )
         sizes = development_folds(evaluation_dir, rules).sizes()
     typer.echo("Frozen" if created else "This data is already frozen with these rules")
     typer.echo(f"  Target: {rules.target}")
     typer.echo(f"  Metric: {rules.metric}")
-    typer.echo(f"  Split:  random, seed {rules.seed}: 60% train, 20% validation, 20% test")
+    if queries:
+        typer.echo("  Split:  the dataset's own: train and dev for development, test sealed")
+    else:
+        typer.echo(f"  Split:  random, seed {rules.seed}: 60% train, 20% validation, 20% test")
     grouping = f"grouped by {rules.group_column}" if rules.group_column else "not grouped"
     typer.echo(
-        f"  Folds:  {rules.n_folds} folds over the {sum(sizes)} development rows (all but test), "
+        f"  Folds:  {rules.n_folds} folds over the {sum(sizes)} development "
+        f"{'queries' if queries else 'rows'} (all but test), "
         f"{grouping}, {rules.n_seeds} seeds each"
     )
     typer.echo(f"  Fold sizes: {', '.join(map(str, sizes))}")

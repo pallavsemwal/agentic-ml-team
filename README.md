@@ -110,7 +110,13 @@ it in the brief either.
 4.0), with no key: 57,638 finance passages and 6,648 questions, for retrieval. It is checked against a
 known hash and becomes Parquet files in `data/fiqa/`: `corpus`, `queries` (with each query's split) and
 `relevance_train`, `relevance_dev` and `relevance_test`. The last one is the sealed test set's answers,
-so no job is ever given this folder. The commands below do not support retrieval data yet.
+so no job is ever given this folder. Of the commands below, only `freeze` supports retrieval data yet:
+
+```sh
+uv run mlteam freeze --data data/fiqa --metric ndcg_at_10
+```
+
+It splits the 6,000 train and dev queries into folds, and seals the 648 test queries with their labels.
 
 `freeze` fixes the target, metric and split for that version of the data, once. A run is
 refused until its data is frozen, and then gets only the training rows. Freezing also splits the
@@ -709,6 +715,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/neural_baseline/` | mlteam's bge-small fine-tune and its `encode` |
 | `src/agentic_ml_team/scoring.py` | Frozen evaluation rules and recorded scores |
 | `src/agentic_ml_team/cross_validation.py` | A fit per fold and seed, per-row losses, lineage, champion 1 |
+| `src/agentic_ml_team/query_folds.py` | Folds over queries, the sealed test queries, and what a fit gets of them |
 | `src/agentic_ml_team/retrieval_metrics.py` | nDCG@10 and recall@100 for each query |
 | `src/agentic_ml_team/noise.py` | Row and seed noise of per-row losses |
 | `src/agentic_ml_team/approvals.py` | Approval requests and the user's decisions |

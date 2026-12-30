@@ -50,6 +50,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `noise.py` | Row noise, seed noise and standard error |
 | `thresholds.py` | The smallest gain and guard limits from a dataset's seed noise |
 | `metrics.py` | `METRICS`, those that data is frozen with: accuracy, f1_macro, roc_auc, mae, rmse. `PLUGINS`, those that the gate can use: a loss for each row, query or fold |
+| `query_folds.py` | `freeze_queries` for retrieval, and the inputs of a fit without other queries' labels |
 | `retrieval_metrics.py` | nDCG@10 and recall@100 for each query, as BEIR computes them |
 | `approvals.py` | Approval and budget requests, your answers, and what each covers |
 
