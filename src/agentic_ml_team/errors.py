@@ -10,3 +10,7 @@ NO_POSTGRES = (
     "and start Postgres: its Windows service, or docker compose up -d --wait"
 )
 OLD_SCHEMA = "the database schema is out of date. Update it with: uv run alembic upgrade head"
+NEWER_SCHEMA = (
+    "the database is at a migration that this code does not have, so it is newer than the code. "
+    "Update the code (git pull, then uv sync). Do not downgrade the database"
+)
