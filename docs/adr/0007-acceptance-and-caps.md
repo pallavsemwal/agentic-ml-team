@@ -10,7 +10,7 @@ Every number is a config value with a phase 1 default, not a constant in code. A
 |---|---|
 | `n_folds` | 5, grouped (passengers sharing a ticket or family stay in one fold) |
 | `n_seeds` | 5 frozen with the data; experiments use the first 5 (`MLTEAM_CV_SEEDS`; 2 from Dec 25, 2026 until #135), paired between candidate and champion |
-| `primary_metric` | log loss; any per-row score is allowed (log loss and Brier will both be tested) |
+| `primary_metric` | log loss; any metric plugin (`metrics.PLUGINS`) is allowed (log loss and Brier will both be tested) |
 | `max_proposals` | 10 evaluated proposals per run, counting those dropped early; refused duplicates do not count |
 | `family_alpha` | 0.05, the false-accept budget for the whole run |
 | `accept_t` | 2.58, derived from `family_alpha / max_proposals` (one-sided, Bonferroni) and recalculated when either changes |

@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     # primary metric, and a hard limit for each guard come from the dataset's measured seed noise
     # (`thresholds`): `threshold_multiplier` times that noise, and at least `threshold_floor`.
     # Fewer than `threshold_min_seeds` seeds measure nothing. Setting them here overrides that.
+    # `primary_metric` and `guard_metrics` are names of plugins (`metrics.PLUGINS`).
     accept_policy: str = "statistical"
     primary_metric: str = "log_loss"
     screen_seeds: int = Field(default=1, ge=1)

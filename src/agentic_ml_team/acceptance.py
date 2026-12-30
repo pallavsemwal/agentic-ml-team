@@ -21,6 +21,7 @@ import numpy as np
 
 from agentic_ml_team.config import ConfigError, Settings
 from agentic_ml_team.errors import MlteamError
+from agentic_ml_team.metrics import PLUGINS, Unit
 from agentic_ml_team.proposals import Proposal
 from agentic_ml_team.store import Outcome
 
@@ -42,8 +43,9 @@ class PolicyError(MlteamError):
 class Losses:
     """An experiment's cross-validated losses: for each metric, one per row and seed.
 
-    Lower is better for every metric. One where higher is better is given as a loss: for accuracy,
-    1 for a wrong prediction and 0 for a right one.
+    Lower is better for every metric. One where higher is better is given as a loss
+    (``metrics.MetricPlugin``): for accuracy, 1 for a wrong prediction and 0 for a right one. A row
+    is what the plugin has a loss for: a row of a table, or a query.
     """
 
     folds_hash: str
@@ -316,6 +318,19 @@ class Verdict:
         return Outcome.ACCEPTED if self.decision == Decision.ACCEPT else Outcome.REJECTED
 
 
+def _check_metrics(names: Sequence[str]) -> None:
+    unknown = [name for name in names if name not in PLUGINS]
+    if unknown:
+        raise ConfigError(
+            f"unknown metric {', '.join(unknown)}; set MLTEAM_PRIMARY_METRIC and "
+            f"MLTEAM_GUARD_METRICS to names from {', '.join(PLUGINS)}"
+        )
+    units = {name: PLUGINS[name].unit for name in names if PLUGINS[name].unit != Unit.FOLD}
+    if len(set(units.values())) > 1:
+        listed = ", ".join(f"{name} is per {unit}" for name, unit in units.items())
+        raise ConfigError(f"the metrics of a campaign must suit one kind of task: {listed}")
+
+
 @dataclass(frozen=True)
 class Acceptance:
     policy: AcceptancePolicy
@@ -332,6 +347,7 @@ class Acceptance:
                 f"unknown acceptance policy {settings.accept_policy}; set MLTEAM_ACCEPT_POLICY to "
                 f"one of {', '.join(POLICIES)}"
             )
+        _check_metrics((settings.primary_metric, *settings.guard_metrics))
         policy = POLICIES[settings.accept_policy](settings)
         policy.first_seeds(seeds)
         return cls(policy, settings.primary_metric, settings.guard_metrics, seeds)

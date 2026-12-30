@@ -1,9 +1,14 @@
-"""Metric registry: how each metric is computed and which direction is better."""
+"""Metric registry: how each metric is computed and which direction is better.
+
+``METRICS`` are those that data can be frozen with: a score from labels and predictions.
+``PLUGINS`` are those that the gate can use: a loss for each row, query or fold.
+"""
 
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -85,20 +90,62 @@ def _wrong(probabilities: np.ndarray, truth: np.ndarray) -> np.ndarray:
     return wrong.astype(np.float64)
 
 
-# Losses for each row, where lower is better, from the probability of each class (a row each) and
-# the index of the true class. A score is the mean of these; for accuracy, whose loss is 1 for a
-# wrong prediction and 0 for a right one, it is 1 minus the mean.
-ROW_LOSSES: dict[str, Callable[[np.ndarray, np.ndarray], np.ndarray]] = {
-    "log_loss": _log_loss,
-    "brier": _brier,
-    "accuracy": _wrong,
-}
+class Unit(StrEnum):
+    """What a plugin gives one loss for. The gate pairs two experiments on it."""
+
+    ROW = "row"
+    QUERY = "query"
+    FOLD = "fold"  # The metric is no mean over rows or queries, such as F1.
+
+
+@dataclass(frozen=True)
+class MetricPlugin:
+    """A score that the gate can use, as the primary metric or as a guard.
+
+    ``losses`` takes what a package gave and the hidden labels, both in the form that the unit's
+    evaluator has them, and returns a loss for each unit. Lower is better for every loss, whatever
+    the direction of the score, so the gate's arithmetic is the same for all. The score is the
+    mean loss, or 1 minus it for a metric where higher is better, whose best score must be 1.
+    So a limit in units of the score is one in units of the loss.
+    """
+
+    name: str
+    direction: Direction
+    unit: Unit
+    losses: Callable[[Any, Any], np.ndarray]
+
+    def score(self, losses: np.ndarray) -> float:
+        """The score that goes with these losses."""
+        mean = float(losses.mean())
+        return 1 - mean if self.direction == Direction.HIGHER else mean
+
+
+PLUGINS: dict[str, MetricPlugin] = {}
+
+
+def register(plugin: MetricPlugin) -> MetricPlugin:
+    if plugin.name in PLUGINS:
+        raise ValueError(f"a metric named {plugin.name} is already registered")
+    PLUGINS[plugin.name] = plugin
+    return plugin
+
+
+def losses_by(unit: Unit) -> dict[str, Callable[[Any, Any], np.ndarray]]:
+    """The loss of each plugin for this unit, by its name."""
+    return {name: plugin.losses for name, plugin in PLUGINS.items() if plugin.unit == unit}
+
+
+# From the probability of each class, a line per row, and the index of each row's true class.
+# Accuracy's loss is 1 for a wrong prediction and 0 for a right one.
+register(MetricPlugin("log_loss", Direction.LOWER, Unit.ROW, _log_loss))
+register(MetricPlugin("brier", Direction.LOWER, Unit.ROW, _brier))
+register(MetricPlugin("accuracy", Direction.HIGHER, Unit.ROW, _wrong))
+ROW_LOSSES = losses_by(Unit.ROW)
 
 
 def mean_score(metric: str, losses: np.ndarray) -> float:
-    """The score that goes with these losses of ``ROW_LOSSES``."""
-    mean = float(losses.mean())
-    return 1 - mean if metric == "accuracy" else mean
+    """The score that goes with these losses of a plugin."""
+    return PLUGINS[metric].score(losses)
 
 
 METRICS = {
@@ -111,5 +158,5 @@ METRICS = {
 
 
 def direction(metric: str) -> Direction:
-    """Also of the losses that are not a metric for freezing data."""
-    return METRICS[metric].direction if metric in METRICS else Direction.LOWER
+    """Of a metric for freezing data, or of a plugin."""
+    return METRICS[metric].direction if metric in METRICS else PLUGINS[metric].direction
