@@ -482,6 +482,15 @@ run's data file the first time. Cross-validation left only a model for each fold
 code first trains on every development row (all but the test rows), with the settings it was
 cross-validated with. That happens before you are asked, once for each champion, and the approval
 covers exactly the package that came of it. The score is of this package.
+
+That training is checked like a fold's. If the time limit cut it off, an agent's code changed the
+limit, or it left no regular package folder, the command stops: nothing is asked, and the test set
+stays sealed. Repeating the command trains again. After a cut-off that helps only if the PC was busy, as
+the limit is one of the champion's settings and more rows take longer. Otherwise raise
+`MLTEAM_BASELINE_TIME_LIMIT_S` and make a new baseline and champion. A training from an earlier version
+that fails this check, or whose files under `runs/` are gone, is done again. That needs `--data`,
+and your approval once more if it leaves another package.
+
 A champion that came from `mlteam improve` needs Docker for all of this, because agents wrote its code.
 
 A baseline is refused if mlteam's training code or the `MLTEAM_WORKER_*` limits have changed since

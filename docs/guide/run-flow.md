@@ -56,7 +56,8 @@ audit -> begin -> diagnose -> propose -> lead -> build -> score -> decide -> cri
 | **critique** | The critic looks for leakage and other doubts. It is not told the ruling | `critic.py` |
 
 After the rounds, `mlteam final-test` trains the champion's code on every development row, also if the
-champion is still the baseline. Once you approve, it scores that model on the sealed test set, on
+champion is still the baseline. If the time limit cuts that training off, it is refused and the set stays
+sealed. Once you approve, it scores that model on the sealed test set, on
 every metric (`refit.py`, `scoring.py`). The set opens once for each data version, so name all the
 runs that you want to compare in one command. You approve each, and they are scored together. A run
 with an open question from the audit, or with an approved drop that is not rescored, stops them all.

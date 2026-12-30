@@ -132,7 +132,7 @@ def test_link_from_the_refit_opens_nothing(
     result = bench.final_test()
 
     assert result.exit_code == 1, result.output
-    assert "the model package is not a regular folder" in result.output
+    assert "left no regular package folder, so it is not used" in result.output
     assert not bench.query("SELECT 1 FROM decisions")
     assert_labels_are_there(bench)
 

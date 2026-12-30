@@ -10,6 +10,10 @@ The refit comes before the approval, so that the user approves exactly the packa
 It is recorded as a logical job of the champion's experiment, so it happens once. It leaves nothing
 in the lab notebook, which agents read.
 
+It is held to the rules of a fold's fit (#152): one that the time limit cut off, whose code changed
+that limit or that left no regular package folder is refused before it is packaged. The next command
+trains again. A refit that is recorded already is checked again before it is used.
+
 An agent wrote the code of a champion that came from a proposal, so a backend without a sandbox is
 refused before any of that (ADR 0011).
 
@@ -25,15 +29,17 @@ import json
 import tempfile
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import engineer, graph, jobs, scoring
-from agentic_ml_team.cross_validation import suits, without_dropped
+from agentic_ml_team import baseline, engineer, graph, jobs, scoring
+from agentic_ml_team.cross_validation import invalid_fit, suits, without_dropped
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.frozen import development_folds, require_rules
@@ -47,6 +53,7 @@ from agentic_ml_team.store import (
     FoldPrediction,
     JobSplit,
     LogicalJob,
+    Outcome,
     Result,
     Run,
     Score,
@@ -64,6 +71,18 @@ NO_SANDBOX = (
 NOT_CROSS_VALIDATED = (
     "this run's cross-validation has not finished, so it has no champion yet. Finish it first: "
     "repeat its mlteam run command. The test set stays sealed"
+)
+
+# What the user can do about a refused refit.
+_CUT_OFF = (
+    "The limit is one of the champion's settings, so it is not raised here, and more rows take "
+    "longer than a fold does. If this PC was busy, repeat the command when it is not: it trains "
+    "again. If that is cut off too, this champion cannot be tested. Raise "
+    "MLTEAM_BASELINE_TIME_LIMIT_S and make a new one: mlteam run, then mlteam improve"
+)
+_INVALID = (
+    "Repeating the command trains again, but the same code may well do the same. Then this "
+    "champion cannot be tested: make another, with mlteam improve or a new mlteam run"
 )
 
 # The first of the seeds that the champion was cross-validated with.
@@ -147,16 +166,21 @@ def _refit(
             return None
         rules = require_rules(session, run.data_hash)
         experiment = session.get_one(Experiment, champion.experiment_id)
+        name = f"Champion {champion.number} (experiment {experiment.number})"
+        by_agent = champion.number > 1
         done, classes = _done(session, experiment), _classes(session, experiment)
+        refused = None if done is None else _recheck(executor, run, done, by_agent)
+        if done is not None and refused is not None:
+            say(f"{name} was trained for the final test before, but that {refused.reason}")
         # Not needed once the refit is done, and a baseline's may be impossible to make again by
         # then: mlteam's training code or the limits may have changed.
-        files = {} if done else engineer.champion_files(session, run, experiment.id, limits)
+        reuse = done is not None and refused is None
+        files = {} if reuse else engineer.champion_files(session, run, experiment.id, limits)
     rows = development_folds(evaluation_dir, rules).rows
-    name = f"Champion {champion.number} (experiment {experiment.number})"
-    if done is not None:
+    if done is not None and refused is None:
         say(f"{name} was already trained on all {len(rows)} development rows")
-        package, dropped = done
-        return Refit(champion.number, experiment.number, len(rows), classes, package, dropped)
+        dropped = tuple(column["name"] for column in done.training.dropped_columns)
+        return Refit(champion.number, experiment.number, len(rows), classes, done.package, dropped)
     if data is None:
         raise ScoringError(
             f"champion {champion.number} has to be trained on all the {len(rows)} development rows "
@@ -165,6 +189,9 @@ def _refit(
         )
     if hash_data(data) != run.data_hash:
         raise ScoringError("the data is not the version this run used")
+    if done is not None and refused is not None:
+        # Only now that another can take its place.
+        _refuse(engine, run, done.records.attempt.id, refused)
     say(f"Training {name} on all {len(rows)} development rows. The test set is not used for this")
     settings = json.loads(files["settings.json"])
     seeded = files | {"settings.json": json.dumps(settings | {"seed": SEED})}
@@ -186,6 +213,14 @@ def _refit(
         path = Path(folder) / "train.parquet"
         pq.write_table(table.take(pa.array(rows)), path)
         trained = executor.refit(run.id, experiment.id, path, files, limits, training)
+    refused = _problem(trained.output, trained.train_s, settings["time_limit_s"], by_agent)
+    if refused is not None:
+        _refuse(engine, run, trained.attempt_id, refused)
+        raise ScoringError(
+            f"the training of champion {champion.number} on all the {len(rows)} development rows "
+            f"{refused.reason}.\nThe test set is still sealed, and no approval was asked for.\n"
+            f"{refused.advice}"
+        )
     tag = f"mlteam-package:{run.id}-final-x{experiment.number}-{trained.number}"
     package = executor.package(trained.output / "package", tag)
     with Session(engine) as session, session.begin():
@@ -197,14 +232,31 @@ def _refit(
     return Refit(champion.number, experiment.number, len(rows), classes, package, dropped)
 
 
-def _done(session: Session, experiment: Experiment) -> tuple[str, tuple[str, ...]] | None:
-    """The package that an earlier command made of this experiment, and the columns that were
-    dropped from its data.
-    """
+@dataclass(frozen=True)
+class _Refused:
+    """Why a refit is not used, and what the user can do."""
+
+    outcome: Outcome
+    reason: str
+    advice: str
+
+
+@dataclass(frozen=True)
+class _Done:
+    """A refit that an earlier command recorded."""
+
+    records: jobs.Current
+    training: Training
+    package: str
+
+
+def _done(session: Session, experiment: Experiment) -> _Done | None:
+    """The refit of this experiment that counts, by an earlier command."""
     found = session.execute(
-        select(Result.package, Training.dropped_columns)
-        .join(Training, Training.attempt_id == Result.attempt_id)
-        .join(LogicalJob, LogicalJob.id == Result.logical_job_id)
+        select(LogicalJob, Attempt, Training, Result.package)
+        .join(Attempt, Attempt.logical_job_id == LogicalJob.id)
+        .join(Training, Training.attempt_id == Attempt.id)
+        .join(Result, Result.attempt_id == Attempt.id)
         .where(
             LogicalJob.experiment_id == experiment.id,
             LogicalJob.split == JobSplit.FINAL,
@@ -213,7 +265,39 @@ def _done(session: Session, experiment: Experiment) -> tuple[str, tuple[str, ...
     ).one_or_none()
     if found is None:
         return None
-    return found.package, tuple(column["name"] for column in found.dropped_columns)
+    job, attempt, training, package = found
+    return _Done(jobs.Current(experiment, job, attempt), training, package)
+
+
+def _recheck(executor: Executor, run: Run, done: _Done, by_agent: bool) -> _Refused | None:
+    """Why a recorded refit is not used after all, or None. Before #152 none was checked. Without
+    its files nobody can tell, as how long the job took does not show all that was cut off.
+    """
+    output = executor.refit_output(run.id, done.records)
+    if not output.exists():
+        why = "cannot be checked, as its files are gone, so it is not used"
+        return _Refused(Outcome.UNDETERMINED, why, "")
+    training = done.training
+    return _problem(output, training.train_s or 0, training.time_limit_s, by_agent)
+
+
+def _problem(output: Path, train_s: float, time_limit_s: int, by_agent: bool) -> _Refused | None:
+    """Why a finished refit may not be packaged, by the rules of a fold's fit, or None."""
+    invalid = invalid_fit(output, time_limit_s, by_agent=by_agent, so="so it is not used")
+    if invalid is not None:
+        return _Refused(*invalid, _INVALID)
+    if baseline.hit_time_limit(output, train_s, time_limit_s, by_agent=by_agent):
+        why = f"was cut off by the time limit of {time_limit_s} s, so it is not used"
+        return _Refused(Outcome.IMPLEMENTATION_FAILED, why, _CUT_OFF)
+    return None
+
+
+def _refuse(engine: Engine, run: Run, attempt_id: UUID, refused: _Refused) -> None:
+    with Session(engine) as session, session.begin():
+        lock_run(session, run.id)
+        jobs.refuse_refit(
+            session, session.get_one(Attempt, attempt_id), refused.outcome, refused.reason
+        )
 
 
 def _classes(session: Session, experiment: Experiment) -> list[str]:

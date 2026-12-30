@@ -23,6 +23,7 @@ After the holdout score, the same settings train once per frozen fold and seed, 
 - Seeds count up from 0 for every experiment, so gains are paired on the seeds both have. Changing how many are used needs no new freeze.
 - A failed fold does not fail the run: repeating the command does that fold again.
 - For the final test, a champion trains once more on every development row, with the code and settings it was cross-validated with and seed 0, and is scored by its probabilities. The baseline does too: its own package saw only the training split, so its test score would be lower than a proposal's for that reason alone (#134). A baseline whose configuration hash can no longer be reproduced is refused.
+- That refit is refused by the rules of a fold's fit, before it is packaged: if the time limit cut it off, if an agent's code changed the limit, or if it left no regular package folder (added Dec 30, 2026, #152). Its limit is not raised for the extra rows, as the limit is one of the champion's settings. A recorded refit is checked again each time it is used. If its files are gone it is done again: how long the whole job took does not show whether AutoGluon left a model out for lack of time.
 
 Trade-off: a model that is stopped by the time limit depends on how fast the machine was, which can add to the measured seed noise and to rerun differences. On Titanic, two fits with the same seed gave identical probabilities.
 
