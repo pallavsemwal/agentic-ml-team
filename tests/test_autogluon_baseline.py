@@ -307,9 +307,32 @@ def report_of(
     y = (table["x0"] + rng.normal(size=rows) > 0).astype(int)
     pq.write_table(pa.table({"id": np.arange(rows), **table, "survived": y}), data / "t.parquet")
     env = os.environ | {"MLTEAM_JOB_OUTPUT": str(output), "MLTEAM_JOB_DATA": str(data)}
-    subprocess.run([python, str(code / baseline.RUNNER)], env=env, check=True, capture_output=True)
+    command = [python, *baseline.COMMAND[1:-1], str(code / baseline.RUNNER)]
+    subprocess.run(command, env=env, check=True, capture_output=True)
     found: dict[str, Any] = json.loads((output / "metrics.json").read_text())
     return found
+
+
+def check_installed_modules(python: str) -> None:
+    """The names that an agent's file may not have cover all that is really installed."""
+    code = (
+        "import json\n"
+        "from importlib.metadata import packages_distributions\n"
+        "print(json.dumps(packages_distributions()))"
+    )
+    done = subprocess.run([python, "-c", code], check=True, capture_output=True)
+    found = {
+        module.lower()
+        for module, packages in json.loads(done.stdout).items()
+        # pip came with the environment. mypyc's helpers have a hash for a name. The compiled files
+        # of packages that are a single file are in a folder that is not a module.
+        if packages != ["pip"]
+        and module.isidentifier()
+        and not module.endswith("__mypyc")
+        and module != "__pycache__"
+    }
+    assert "autogluon" in found
+    assert found <= {name.lower() for name in baseline.installed_modules()}
 
 
 @pytest.mark.slow  # installs AutoGluon from PyPI
@@ -340,6 +363,7 @@ def test_local_run(
     [python] = (local_root / ".local" / "envs").glob(
         "*/Scripts/python.exe" if WINDOWS else "*/bin/python"
     )
+    check_installed_modules(str(python))
     assert report_of(str(python), tmp_path / "done", 200, 300)["hit_time_limit"] == 0
     assert report_of(str(python), tmp_path / "cut", 50_000, 6)["hit_time_limit"] == 1
     # The runner hears them too, also from code that turned them off.

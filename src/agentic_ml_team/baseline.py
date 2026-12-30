@@ -26,8 +26,23 @@ _RUNNER_FILE = _FOLDER / RUNNER
 _FITS = "mlteam_fits.json"  # What it leaves.
 _MAX_FITS_BYTES = 1_000_000
 
-# The job gets these files at /package, as it does a hand-built package.
-COMMAND = ("python", f"/package/{RUNNER}")
+# The job gets these files at /package, as it does a hand-built package. -P keeps that folder out of
+# where Python looks for modules, so that no file in it replaces one that the runner imports (#139).
+COMMAND = ("python", "-P", f"/package/{RUNNER}")
+
+# What the packages in requirements.txt are imported as, where that is not the package's own name.
+_IMPORTED_AS = {
+    "autogluon-common": ("autogluon",),
+    "autogluon-core": ("autogluon",),
+    "autogluon-features": ("autogluon",),
+    "autogluon-tabular": ("autogluon",),
+    "fonttools": ("fontTools",),
+    "matplotlib": ("matplotlib", "mpl_toolkits", "pylab"),
+    "pillow": ("PIL",),
+    "python-dateutil": ("dateutil",),
+    "pyyaml": ("yaml", "_yaml"),
+    "scikit-learn": ("sklearn",),
+}
 
 # A fit that took this share of its time limit counts as cut off: AutoGluon does not always say so.
 _NEARLY = 0.95
@@ -145,6 +160,21 @@ def hit_time_limit(
 def requirements() -> str:
     # Read as text, so that Windows line endings do not make it another environment.
     return (_FOLDER / "requirements.txt").read_text(encoding="utf-8")
+
+
+def installed_modules() -> frozenset[str]:
+    """The modules that a training job can import from its installed packages, by top-level name.
+
+    Read from the pinned requirements, which list every package, as mlteam itself does not have
+    AutoGluon. A test compares this with the real environment.
+    """
+    lines = [line for line in requirements().splitlines() if line and not line.startswith("#")]
+    packages = [line.partition("==")[0].strip().lower() for line in lines]
+    return frozenset(
+        module
+        for package in packages
+        for module in _IMPORTED_AS.get(package, (package.replace("-", "_"),))
+    )
 
 
 def job_files(
