@@ -391,6 +391,7 @@ Git; never commit credentials.
 | `MLTEAM_MODEL_PRICES` | Model prices, as JSON. Claude's are built in; OpenAI models need theirs here |
 | `MLTEAM_DOCKER_USD_PER_HOUR` | Price of local compute. Default: 0 |
 | `KAGGLE_API_TOKEN`, or `KAGGLE_USERNAME` and `KAGGLE_KEY` | Kaggle, for `mlteam data fetch`. Or `access_token` or `kaggle.json` in `~/.kaggle` |
+| `MLTEAM_MODELS_DIR` | The model cache. Default: `models/` in the current folder |
 | `MLTEAM_DATA_DIR` | Where fetched data goes. Default: `data/` in the current folder |
 | `POSTGRES_*`, `MLFLOW_PORT` | Settings for the local containers |
 
@@ -553,6 +554,25 @@ sandbox that may reach some hosts has no route to anything else; its only way ou
 checks each connection and reports what it blocks in the job's logs. Code that ignores the proxy
 just fails to connect, which only shows in the logs if the code prints it.
 
+### GPU jobs
+
+A job that asks for it gets this machine's GPU, and the model cache read-only at `/models`. It has no
+network, like any other job. One job at a time may have the GPU; a second one is refused with an error
+that names the first. See [ADR 0013](docs/adr/0013-gpu-jobs.md).
+
+```sh
+uv run mlteam models fetch bge-small-en-v1.5   # 134 MB into models/ (MLTEAM_MODELS_DIR)
+uv run mlteam gpu-check                        # a smoke job: 10,000 passages, time and peak VRAM
+```
+
+You need an NVIDIA GPU, a current driver, and Docker Desktop on WSL 2 (`wsl --update`). The first GPU
+job builds the neural base image, `mlteam-neural:<hash>`: PyTorch with CUDA, transformers and
+sentence-transformers, several GB. Everything neural shares that one image. When its requirements
+change, a new one is built and the old one can be deleted.
+
+Only models listed in `model_cache.py` can be fetched, each at one revision and checked against the
+hash of every file. No checkpoint trained on FiQA's train split may be listed.
+
 ### Phase 0 gate
 
 The phase 0 gate checks the foundations on real data. It fetches Titanic with
@@ -634,6 +654,8 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/network.py` | Hosts that sandboxes may reach |
 | `src/agentic_ml_team/gateway.py` | The proxy that enforces it |
 | `src/agentic_ml_team/packages.py` | Building model packages in a sandbox |
+| `src/agentic_ml_team/model_cache.py` | The pretrained models that jobs may start from |
+| `src/agentic_ml_team/gpu_check.py`, `gpu_smoke/` | `mlteam gpu-check` and its job |
 | `src/agentic_ml_team/tracking.py` | Copying results to MLflow |
 | `src/agentic_ml_team/spend.py` | Costs and spend caps |
 | `src/agentic_ml_team/evaluator.py` | Running and scoring model packages |

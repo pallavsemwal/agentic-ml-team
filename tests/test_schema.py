@@ -38,7 +38,14 @@ COMMANDS = {
     "reject": ["x"],
     "publish": ["x"],
 }
-WITHOUT_DATABASE = {"version", "package", "data fetch", "ui"}  # ``ui`` leaves it to the page.
+WITHOUT_DATABASE = {
+    "gpu-check",
+    "models fetch",
+    "version",
+    "package",
+    "data fetch",
+    "ui",
+}  # ``ui`` leaves it to the page.
 
 
 @contextmanager

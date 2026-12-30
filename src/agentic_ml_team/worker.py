@@ -25,6 +25,9 @@ from agentic_ml_team.untrusted import is_plain_file, is_plain_folder
 # Runs the gateway. Debian, so it has the same /usr/bin/timeout as every job image.
 GATEWAY_IMAGE = "python:3.12-slim-bookworm"
 
+# In Docker Desktop's Linux machine: Windows' own driver folder.
+_WSL_DRIVERS = "/usr/lib/wsl/drivers"
+
 
 class WorkerError(MlteamError):
     """The backend could not be reached or refused a request."""
@@ -48,7 +51,9 @@ class Job:
     submitting and are never part of recorded run state. ``hosts`` are the only hosts the job can
     reach, over HTTPS; normally none. ``package``, if given, is a local folder that the
     backend makes available, read-only, under ``/package``: a hand-built model package's
-    files, or a training's.
+    files, or a training's. ``gpu`` gives the job this machine's GPU, which one job at a time may
+    use. ``models``, if given, is the model cache (``model_cache``), which the job sees under
+    ``/models`` and cannot change.
     """
 
     name: str
@@ -59,6 +64,8 @@ class Job:
     limits: Limits
     hosts: tuple[str, ...] = ()
     package: Path | None = None
+    gpu: bool = False
+    models: Path | None = None
 
 
 class JobState(StrEnum):
@@ -116,7 +123,8 @@ def refuse_links(job: Job) -> None:
     """Raise if a path that the job is given is a link. An earlier job may have made it, and the
     backend would follow it to other files on this machine.
     """
-    for name, path in (("data", job.data), ("output", job.output), ("package", job.package)):
+    paths = {"data": job.data, "output": job.output, "package": job.package, "models": job.models}
+    for name, path in paths.items():
         if path is None or not path.exists(follow_symlinks=False):
             continue
         if not is_plain_folder(path) and not (name == "data" and is_plain_file(path)):
@@ -135,6 +143,8 @@ class DockerWorker:
         container = self._inspect(job.name)
         if container is None or container["State"]["Status"] == "created":
             refuse_links(job)
+            if job.gpu:
+                _refuse_second_gpu_job(job)
             if job.hosts:
                 _start_gateway(job)
         if container is None:
@@ -200,6 +210,18 @@ class DockerWorker:
         if "no such container" in result.stdout.lower():
             return None
         raise WorkerError(_message(result.stdout))
+
+
+def _refuse_second_gpu_job(job: Job) -> None:
+    """Raise if another job has the GPU. Two would share its memory, so one could fail or slow
+    down because of the other, and be blamed for it.
+    """
+    listed = docker("ps", "--filter=label=mlteam.gpu", "--format={{.Names}}").stdout.split()
+    if others := [name for name in listed if name != job.name]:
+        raise WorkerError(
+            f"the GPU is in use by job {others[0]}, and only one job at a time may have it. "
+            "Wait for it to end or cancel it, then repeat the command"
+        )
 
 
 def _proxy_name(job_id: str) -> str:
@@ -275,6 +297,12 @@ def _create_args(job: Job) -> list[str]:
             if job.package is None
             else [_mount(f"source={job.package}", "target=/package", "readonly")]
         ),
+        *(
+            []
+            if job.models is None
+            else [_mount(f"source={job.models}", "target=/models", "readonly")]
+        ),
+        *(_gpu_args() if job.gpu else []),
         f"--user={_user()}",
         "--read-only",
         "--tmpfs=/tmp",
@@ -298,6 +326,16 @@ def _create_args(job: Job) -> list[str]:
         str(limits.timeout_s),
         *job.command,
     ]
+
+
+def _gpu_args() -> list[str]:
+    arguments = ["--gpus=all", "--label=mlteam.gpu=1"]
+    if sys.platform == "win32":
+        # Docker Desktop picks the driver files that a container gets. An older one leaves out a
+        # file that newer NVIDIA drivers need, and then CUDA fails with error 500. So give the job
+        # the whole folder: the drivers of this Windows, and nothing else.
+        arguments.append(_mount(f"source={_WSL_DRIVERS}", f"target={_WSL_DRIVERS}", "readonly"))
+    return arguments
 
 
 def _prepare_output(output: Path) -> None:

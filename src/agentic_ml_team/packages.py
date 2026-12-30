@@ -7,6 +7,7 @@ network.
 
 import hashlib
 import json
+import shutil
 import tempfile
 from pathlib import Path
 from uuid import uuid4
@@ -20,6 +21,7 @@ BASE_IMAGE = "python:3.12-slim-bookworm"
 BUILD_LIMITS = Limits(memory_mb=2048, cpus=2, timeout_s=1800)
 
 _DOCKERFILES = Path(__file__).parent / "package_base"
+_NEURAL = ("neural.Dockerfile", "neural-requirements.txt")
 
 # Large downloads go to /output, as /tmp is in memory and counts towards the memory limit.
 _COLLECT_WHEELS = (
@@ -128,6 +130,41 @@ def _install_requirements(requirements: Path, limits: Limits) -> str:
         ):
             raise _not_built("installing its requirements left something other than wheels")
         _build_image(dockerfile, tag, wheels, f"--build-arg=BASE={BASE_IMAGE}")
+    return tag
+
+
+def neural_image_tag() -> str:
+    """The neural base image's tag: a hash of all that it is built from."""
+    digest = hashlib.sha256()
+    for name in _NEURAL:
+        digest.update(hashlib.sha256((_DOCKERFILES / name).read_bytes()).digest())
+    return f"mlteam-neural:{digest.hexdigest()}"
+
+
+def neural_base_image() -> str:
+    """Return the tag of the one image that neural jobs and packages share, building it the first
+    time. It holds PyTorch with CUDA, so that is several GB.
+
+    Unlike a package's requirements, these are mlteam's own: pinned, with hashes, and only
+    wheels. So the build may use the network.
+    """
+    tag = neural_image_tag()
+    if docker("image", "inspect", tag, check=False).returncode == 0:
+        return tag
+    with tempfile.TemporaryDirectory(prefix="mlteam-neural-") as context:
+        for name in _NEURAL:
+            shutil.copyfile(_DOCKERFILES / name, Path(context) / name)
+        result = docker(
+            "build",
+            "--quiet",
+            f"--file={context}/{_NEURAL[0]}",
+            f"--tag={tag}",
+            context,
+            check=False,
+        )
+    if result.returncode != 0:
+        docker("version")  # If Docker itself is down, report that.
+        raise PackageError("the neural base image did not build", result.stdout.strip()[-3000:])
     return tag
 
 

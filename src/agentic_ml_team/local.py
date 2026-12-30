@@ -6,7 +6,8 @@ Parquet files in and out, the logs and the way a job ends.
 
 - A job's ``/data``, ``/output`` and ``/package`` are ordinary folders here. Arguments that name
   them are translated; a step's code finds them in ``MLTEAM_JOB_DATA``, ``MLTEAM_JOB_OUTPUT`` and
-  ``MLTEAM_JOB_PACKAGE``.
+  ``MLTEAM_JOB_PACKAGE``. A model cache is used where it is, as ``/models`` and
+  ``MLTEAM_JOB_MODELS``. Every job can use the GPU, whether it asks for it or not.
 - A model package is a copy of its folder, named by a hash of its files, with a virtual
   environment that holds its requirements. Its ID is ``local:<hash>``.
 """
@@ -237,6 +238,8 @@ class LocalWorker:
             shutil.copy(job.data, paths["/data"])
         if job.package is not None:
             paths["/package"] = shutil.copytree(job.package, folder / "package")
+        if job.models is not None:
+            paths["/models"] = job.models.resolve()  # Not a copy: it is large.
 
         name, *arguments = job.command
         cwd = folder / "tmp"
