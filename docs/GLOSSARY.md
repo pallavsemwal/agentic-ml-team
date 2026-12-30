@@ -80,7 +80,7 @@
 
 **False-accept budget** — `family_alpha`: the run's allowed chance of accepting at least one change that is only noise (default 0.05). Split across `max_proposals` (default 10), it gives `accept_t` (2.58).
 
-**Champion** — The last accepted experiment. A rejected or failed experiment never changes it. The baseline is champion 1.
+**Champion** — The last accepted experiment. A rejected or failed experiment never changes it. The baseline is champion 1. For the final test, the champion trains once more on every development row.
 
 **Rerun tolerance** — A fresh rerun must match the recorded score within 1% relative.
 

@@ -276,7 +276,7 @@ def score_run(
 
 @dataclass(frozen=True)
 class Refit:
-    """A champion that came from a proposal, trained on every development row (``refit``)."""
+    """A run's champion, trained on every development row (``refit``)."""
 
     champion: int
     experiment: int
@@ -311,7 +311,7 @@ def score_test_set(
     refit: Refit | None = None,
 ) -> Score:
     """Score the champion's model package on the sealed test set, if the user approved exactly that.
-    It is the run's own package, or for a champion from a proposal that of its ``refit``.
+    It is that of the champion's ``refit``, or for a run without a champion the run's own.
 
     This happens once per dataset version. Only a recorded score uses up that one time: if the
     package fails, nothing about the labels was revealed, and the approval still stands.
@@ -322,10 +322,11 @@ def score_test_set(
         rules = require_rules(session, run.data_hash)
         _refuse_if_opened(session, run.data_hash)
         champion = latest_champion(session, run.id)
-    number = 1 if champion is None else champion.number
-    if number != (1 if refit is None else refit.champion):
+    number = None if champion is None else champion.number
+    if number != (None if refit is None else refit.champion):
+        which = "none" if number is None else f"champion {number}"
         raise ScoringError(
-            f"champion {number} is this run's champion now, and the model package is of another. "
+            f"{which} is this run's champion now, and the model package is of another. "
             "The test set is opened only once, so it is not used on that one instead"
         )
     test_set = sealed_test_set(evaluation_dir, rules)

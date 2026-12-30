@@ -686,8 +686,9 @@ def final_test(
             exists=True,
             dir_okay=False,
             resolve_path=True,
-            help="The run's data file. Needed once for a champion that came from a proposal, to "
-            "train it on every development row first.",
+            help="The run's data file. Needed once for each champion, the baseline included, to "
+            "train it on every development row first. Not needed for a run that was not "
+            "cross-validated.",
         ),
     ] = None,
 ) -> None:

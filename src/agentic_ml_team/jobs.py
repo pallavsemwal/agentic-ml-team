@@ -133,10 +133,12 @@ def add_attempt(session: Session, run: Run) -> Current:
 
 def supersede_folds(session: Session, experiment: Experiment) -> None:
     """Stop counting the results of the experiment's folds, so that they are all done again. If
-    they had made it a champion, it no longer is one.
+    they had made it a champion, it no longer is one, and its refit does not count either.
     """
-    folds = (LogicalJob.experiment_id == experiment.id) & (LogicalJob.split == JobSplit.CV)
+    of_experiment = LogicalJob.experiment_id == experiment.id
+    folds = of_experiment & (LogicalJob.split == JobSplit.CV)
     _supersede(session, folds)
+    _supersede(session, of_experiment & (LogicalJob.split == JobSplit.FINAL))
     session.execute(
         update(LogicalJob)
         .where(folds)
