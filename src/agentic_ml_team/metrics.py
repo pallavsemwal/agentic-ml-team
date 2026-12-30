@@ -132,6 +132,14 @@ def register(plugin: MetricPlugin) -> MetricPlugin:
     return plugin
 
 
+def _f1(probabilities: np.ndarray, truth: np.ndarray) -> np.ndarray:
+    """1 minus the F1 of the second of two classes, over all the rows given: one number."""
+    if probabilities.shape[1] != 2:
+        raise MetricError("F1 needs a target with two classes")
+    predicted = probabilities.argmax(axis=1)
+    return np.array([1 - float(sk.f1_score(truth, predicted, pos_label=1, zero_division=0))])
+
+
 def losses_by(unit: Unit) -> dict[str, Callable[[Any, Any], np.ndarray]]:
     """The loss of each plugin for this unit, by its name."""
     return {name: plugin.losses for name, plugin in PLUGINS.items() if plugin.unit == unit}
@@ -143,6 +151,9 @@ register(MetricPlugin("log_loss", Direction.LOWER, Unit.ROW, _log_loss))
 register(MetricPlugin("brier", Direction.LOWER, Unit.ROW, _brier))
 register(MetricPlugin("accuracy", Direction.HIGHER, Unit.ROW, _wrong))
 ROW_LOSSES = losses_by(Unit.ROW)
+
+# One loss for all the rows of a fold: it is no mean over them.
+register(MetricPlugin("f1", Direction.HIGHER, Unit.FOLD, _f1))
 
 # From each query's ranked passages and its relevance labels.
 register(MetricPlugin("ndcg_at_10", Direction.HIGHER, Unit.QUERY, ndcg_at_10_losses))

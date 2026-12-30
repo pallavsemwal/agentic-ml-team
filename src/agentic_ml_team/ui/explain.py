@@ -97,24 +97,32 @@ def decision(entry: NotebookEntry, fixed: StatisticalRule | None, metric: str) -
 def _checks(fixed: StatisticalRule, gains: Gains, metric: str) -> list[Check]:
     """The conditions of ``StatisticalRule.rule``, each with its number."""
     mean, t = gains[metric].get("mean") or 0.0, gains[metric].get("t")
+    accept_t = fixed.limit(fixed.accept_t, _df(gains[metric]))
     checks = [
         Check("Gain is big enough", mean >= fixed.min_gain, _signed(mean),
               f"at least {fixed.min_gain:g} (min_gain)"),
-        Check("Gain is clear of the noise", t is not None and t > fixed.accept_t, _t(t),
-              f"t above {fixed.accept_t:.2f}"),
+        Check("Gain is clear of the noise", t is not None and t > accept_t, _t(t),
+              f"t above {accept_t:.2f}"),
     ]  # fmt: skip
     for guard in fixed.guards:
         if guard.metric not in gains:
             continue
         name = _name(guard.metric)
         moved, t = gains[guard.metric].get("mean") or 0.0, gains[guard.metric].get("t")
-        steady = moved >= 0 if t is None else t >= -fixed.guard_t
+        guard_t = fixed.limit(fixed.guard_t, _df(gains[guard.metric]))
+        steady = moved >= 0 if t is None else t >= -guard_t
         checks += [
-            Check(f"{name} is not clearly worse", steady, _t(t), f"t at least {-fixed.guard_t:g}"),
+            Check(f"{name} is not clearly worse", steady, _t(t), f"t at least {-guard_t:.4g}"),
             Check(f"{name} is within its limit", -moved <= guard.hard_limit, _signed(moved),
                   f"worse by at most {guard.hard_limit:g}"),
         ]  # fmt: skip
     return checks
+
+
+def _df(gain: Mapping[str, float | None]) -> int | None:
+    """Recorded only for a metric of whole folds."""
+    df = gain.get("df")
+    return None if df is None else int(df)
 
 
 def _name(metric: str) -> str:
