@@ -204,6 +204,23 @@ def audited_drop(session: Session, run_id: UUID, column: str, why: str) -> Decis
     return _ask(session, run_id, Gate.DROP_COLUMN, subject, artifact, what=what, why=why)
 
 
+def audited(session: Session, run_id: UUID) -> dict[str, Decision]:
+    """The latest request about each column that the leakage audit flagged, answered or not. The
+    subject tells them from a baseline's or a proposal's. One withdrawn counts too: it says that the
+    column was flagged, and has no answer.
+    """
+    found = session.scalars(
+        select(Decision)
+        .where(
+            Decision.run_id == run_id,
+            Decision.gate == Gate.DROP_COLUMN,
+            Decision.subject.startswith(_COLUMN),
+        )
+        .order_by(Decision.id)
+    )
+    return {decision.subject.removeprefix(_COLUMN): decision for decision in found}
+
+
 def request_approvals(session: Session, run_id: UUID, reviewed: Review) -> None:
     """Ask for every approval that is all a proposal still needs. What was answered is not asked
     again, unless what it covered has changed.

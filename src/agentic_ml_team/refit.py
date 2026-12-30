@@ -13,6 +13,9 @@ in the lab notebook, which agents read.
 An agent wrote the code of a champion that came from a proposal, so a backend without a sandbox is
 refused before any of that (ADR 0011).
 
+A run is refused while its leakage audit is open: a flagged column has no answer, or the champion
+was not scored again without one that the user agreed to drop. The test set is not used on a leak.
+
 A run whose cross-validation has not finished is refused: it has no champion yet. Any other run
 without a champion is not cross-validated at all: its package is hand-built or a constant, or the
 frozen metric is one of a number. It is scored with its own package.
@@ -93,6 +96,8 @@ def score_champions(
             with scoring.naming(run, len(runs)):
                 _require_sandbox(engine, executor, run)
                 _require_cross_validated(engine, run)
+                with Session(engine) as session:
+                    scoring.require_audit_settled(session, run)
         entries = []
         for run in runs:
             if len(runs) > 1:

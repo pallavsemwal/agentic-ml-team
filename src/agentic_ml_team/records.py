@@ -4,7 +4,8 @@ A row is written when a step or call starts and again when it ends, so the page 
 Errors can include output of the evaluator: never show them to an agent.
 
 What is kept is a copy for a person to read. Secrets are taken out of it and long texts are cut
-(``clean``), so nothing may be decided from these rows.
+(``clean``), so nothing may be decided from what they say. That a step ran is reliable:
+``scoring.require_audit_settled`` goes by that.
 """
 
 import re
