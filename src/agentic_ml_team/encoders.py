@@ -10,6 +10,7 @@
 - The package only encodes. The evaluator ranks the passages itself, by exact cosine similarity.
 """
 
+import gc
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -82,6 +83,8 @@ class Encoder:
         ) as folder:
             source, output = Path(folder) / "input.parquet", Path(folder) / "output"
             pq.write_table(table, source)
+            del table
+            free_memory()
             command = ["encode", "--input", "/data/input.parquet"]
             command += ["--output", "/output/vectors.parquet"]
             if artifacts is not None:
@@ -102,6 +105,14 @@ class Encoder:
         vectors = np.empty_like(shuffled)
         vectors[shuffle] = shuffled
         return Vectors(vectors[: len(queries)], vectors[len(queries) :])
+
+
+def free_memory() -> None:
+    """Give memory that Arrow has finished with back to the system. It keeps it for later, which can
+    be half a GB for a large corpus, and the job that comes next needs it more.
+    """
+    gc.collect()
+    pa.default_memory_pool().release_unused()
 
 
 def read_vectors(path: Path, rows: int) -> np.ndarray:

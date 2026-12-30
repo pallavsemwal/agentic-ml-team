@@ -243,12 +243,14 @@ def run(
 
     With --package, the run uses a hand-built model package and no agents.
 
-    A folder is a retrieval dataset, such as fiqa. Its baseline is mlteam's own fine-tune, which
-    needs the GPU, and no agents.
+    A folder with queries is a retrieval dataset, such as fiqa. Its baseline is mlteam's own
+    fine-tune, which needs the GPU, and no agents.
     """
     if not brief.strip():
         raise typer.BadParameter("must not be empty", param_hint="--brief")
-    if data.is_dir() and package is not None:
+    # A folder without queries is one of tables, which is refused below: it cannot be frozen yet.
+    retrieval = (data / "queries.parquet").is_file()
+    if retrieval and package is not None:
         raise typer.BadParameter("not for a retrieval dataset", param_hint="--package")
     with _explain_errors():
         # Imported late because LangGraph and the numeric libraries are slow to load.
@@ -256,7 +258,7 @@ def run(
         from agentic_ml_team.cross_validation import report
 
         settings = load_settings()
-        fine_tune = _fine_tune_settings(settings) if data.is_dir() else None
+        fine_tune = _fine_tune_settings(settings) if retrieval else None
         agents = package is None and fine_tune is None
         _models(settings).check(_llm_access(settings), keys=agents)
         hand_built = (
