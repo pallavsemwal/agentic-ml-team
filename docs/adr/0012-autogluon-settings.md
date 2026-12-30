@@ -22,6 +22,7 @@ After the holdout score, the same settings train once per frozen fold and seed, 
 - The run's package is the experiment's one image. The evaluator runs it with each fit's model mounted read-only (contract v2, ADR 0004). The models are deleted once their probabilities are stored.
 - Seeds count up from 0 for every experiment, so gains are paired on the seeds both have. Changing how many are used needs no new freeze.
 - A failed fold does not fail the run: repeating the command does that fold again.
+- For the final test, a champion trains once more on every development row, with the code and settings it was cross-validated with and seed 0, and is scored by its probabilities. The baseline does too: its own package saw only the training split, so its test score would be lower than a proposal's for that reason alone (#134). A baseline whose configuration hash can no longer be reproduced is refused.
 
 Trade-off: a model that is stopped by the time limit depends on how fast the machine was, which can add to the measured seed noise and to rerun differences. On Titanic, two fits with the same seed gave identical probabilities.
 
