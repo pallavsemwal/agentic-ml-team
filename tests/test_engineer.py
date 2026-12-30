@@ -5,6 +5,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from decimal import Decimal
+from importlib.metadata import packages_distributions
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -142,6 +143,16 @@ def test_both_providers_accept_the_schema() -> None:
         ([{"name": "train.py", "content": "x = '\0'"}], "train.py"),
         ([{"name": "a.py", "content": "x = 1"}] * 2, "a.py twice"),
         ([{"name": "train.py", "content": TRAIN}], "changes nothing"),
+        # These would replace the module for every library that the code uses.
+        ([{"name": "json.py", "content": "x = 1"}], "json.py: .* standard library.* another name"),
+        ([{"name": "fcntl.py", "content": "x = 1"}], "fcntl.py: .* standard library"),  # Not on
+        ([{"name": "winreg.py", "content": "x = 1"}], "winreg.py: .* standard library"),  # both.
+        (
+            [{"name": "numpy.py", "content": "x = 1"}],
+            "numpy.py: .* installed package.* another name",
+        ),
+        ([{"name": "autogluon.py", "content": "x = 1"}], "autogluon.py: .* installed package"),
+        ([{"name": "sklearn.py", "content": "x = 1"}], "sklearn.py: .* installed package"),
     ],
 )
 def test_unusable_code_is_refused(files: list[dict[str, str]], problem: str) -> None:
@@ -160,6 +171,21 @@ def test_a_short_reason_is_required() -> None:
 def test_changed_and_new_python_files_are_accepted() -> None:
     new = {"name": "features.py", "content": "def add(table):\n    return table\n"}
     check_reply(CODE)(EngineerReply.model_validate(reply(new, *WORKS["files"])))
+
+
+def test_names_of_installed_packages_are_those_they_are_imported_as() -> None:
+    """For the packages that mlteam has too. A slow test compares all with the job's environment."""
+    pinned = {line.split("==")[0] for line in baseline.requirements().splitlines()}
+    shared = {
+        module
+        for module, packages in packages_distributions().items()
+        if {package.lower().replace("_", "-") for package in packages} & pinned
+        and module.isidentifier()
+        and not module.endswith("__mypyc")
+    }
+    assert {"PIL", "dateutil", "pandas", "sklearn", "yaml"} <= shared
+    assert shared <= baseline.installed_modules()
+    assert "autogluon" in baseline.installed_modules()
 
 
 def test_diff_shows_changed_and_new_files_only() -> None:
