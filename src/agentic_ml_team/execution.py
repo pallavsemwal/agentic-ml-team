@@ -123,6 +123,7 @@ class Refitted:
     attempt_id: UUID
     number: int
     output: Path
+    train_s: float
 
 
 @dataclass(frozen=True)
@@ -402,7 +403,13 @@ class Executor:
                 f"training on all the development rows {status.reason}. Its log: {log}\n"
                 "The test set is still sealed. Repeat the command to try again"
             )
-        return Refitted(attempt_id, number, self._runs_dir / str(run_id) / "outputs" / name)
+        output = self._runs_dir / str(run_id) / "outputs" / name
+        return Refitted(attempt_id, number, output, status.runtime_s)
+
+    def refit_output(self, run_id: UUID, records: jobs.Current) -> Path:
+        """Where an attempt at a refit left its files, if they are still there."""
+        name = _fit_name(records.job, records.attempt, records.experiment)
+        return self._runs_dir / str(run_id) / "outputs" / name
 
     def package(self, folder: Path, tag: str) -> str:
         """Build the model package that a job left in ``folder``, and return its ID."""

@@ -190,15 +190,7 @@ def _score_fold(
         )  # fmt: skip
     limit_s, by_agent = training.time_limit_s, experiment_id is not None
     artifacts = fit.output / "package"
-    invalid: tuple[Outcome, str] | None = None
-    if by_agent and (problem := baseline.limit_problem(fit.output, limit_s)):
-        why = f"was invalid, so it was not scored: {problem}"
-        invalid = Outcome.IMPLEMENTATION_FAILED, why
-    elif not is_plain_folder(artifacts):
-        # The training wrote it, so it could be a link to the labels, which the scoring job would
-        # then be given.
-        why = "left no regular package folder, so it was not scored"
-        invalid = Outcome.INVALID_PACKAGE, why
+    invalid = invalid_fit(fit.output, limit_s, by_agent=by_agent, so="so it was not scored")
     if invalid is not None:
         cause, why = invalid
         _record_failure(engine, run, fit, cause, why, f"its training {why}")
@@ -225,6 +217,21 @@ def _score_fold(
     # Models can be large, and all that later steps need from this one is in Postgres.
     shutil.rmtree(artifacts, ignore_errors=True)
     return losses, fit.train_s, cut_off
+
+
+def invalid_fit(
+    output: Path, time_limit_s: int, *, by_agent: bool, so: str
+) -> tuple[Outcome, str] | None:
+    """Why nothing may use what a finished training job left, or None. ``so`` is what follows
+    from it, for the reason. A fit that the time limit cut off is not invalid.
+    """
+    if by_agent and (problem := baseline.limit_problem(output, time_limit_s)):
+        return Outcome.IMPLEMENTATION_FAILED, f"was invalid, {so}: {problem}"
+    if not is_plain_folder(output / "package"):
+        # The training wrote it, so it could be a link to the labels, which the next job would
+        # then be given.
+        return Outcome.INVALID_PACKAGE, f"left no regular package folder, {so}"
+    return None
 
 
 def class_names(labels: pa.ChunkedArray) -> list[str]:

@@ -246,6 +246,16 @@ def refit_job(session: Session, run: Run, experiment: Experiment) -> Current:
     return _only_job(session, run, experiment, JobSplit.FINAL)
 
 
+def refuse_refit(session: Session, attempt: Attempt, outcome: Outcome, reason: str) -> None:
+    """Record that what a finished refit left may not be used. A result that it has stops counting,
+    so the next attempt's can. The attempt keeps the reason, as that attempt changes the job's.
+    """
+    job = session.get_one(LogicalJob, attempt.logical_job_id)
+    _supersede(session, LogicalJob.id == job.id)
+    job.status, job.status_reason = outcome, reason
+    attempt.reason = reason
+
+
 def _only_job(session: Session, run: Run, experiment: Experiment, split: JobSplit) -> Current:
     """For a split of which an experiment has one logical job, recorded when it is first needed."""
     job = session.scalars(
