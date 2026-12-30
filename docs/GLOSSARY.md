@@ -19,7 +19,7 @@
 **Statuses** — How an experiment ends when it does not pass (planning doc 8.3). Only a valid evaluation can be `REJECTED`, so the notebook never records a broken implementation as a rejected hypothesis. None of these changes the champion.
 - `REJECTED` — a valid evaluation that fails the acceptance rule.
 - `IMPLEMENTATION_FAILED` — the agent's code could not be built or run within its repair limit.
-- `INVALID_PACKAGE` — the model package broke its output contract.
+- `INVALID_PACKAGE` — the model package broke its output contract, or a training job left no regular package folder (a link is never followed).
 - `INFRASTRUCTURE_FAILED` — a backend, sandbox or network fault; it advances no agent-failure or no-progress counter.
 - `EVALUATION_FAILED` — the evaluator or the data failed, not the candidate; the run pauses.
 - `UNDETERMINED` — a scoring failure whose cause the evidence cannot settle; the run pauses for review and no agent failure is charged.

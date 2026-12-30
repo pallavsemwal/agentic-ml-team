@@ -662,12 +662,13 @@ def _score(team: Team, state: State) -> State:
 
 def _scoring_failed(team: Team, pick: str, experiment_id: UUID, error: MlteamError) -> State:
     """What a failed fold means for its experiment, by the cause recorded for the fold."""
+    recorded = (Outcome.IMPLEMENTATION_FAILED, Outcome.INVALID_PACKAGE, Outcome.UNDETERMINED)
     with Session(team.engine) as session:
         failed = session.execute(
             select(LogicalJob.status, LogicalJob.status_reason).where(
                 LogicalJob.experiment_id == experiment_id,
                 LogicalJob.split == JobSplit.CV,
-                LogicalJob.status.in_((Outcome.IMPLEMENTATION_FAILED, Outcome.UNDETERMINED)),
+                LogicalJob.status.in_(recorded),
             )
         ).first()
     if failed is None:
