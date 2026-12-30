@@ -80,7 +80,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `spend.py` | Costs and caps |
 | `records.py` | Records each step and LLM call as it starts and ends |
 | `tracking.py` | Copies results to MLflow |
-| `ui/` | The read-only debug page (`mlteam ui`): `page.py` draws what `queries.py` finds. For the loop, `rounds.py` works out the views, `explain.py` why a change was accepted, `live.py` what runs now, and `charts.py` makes the charts |
+| `ui/` | `dashboard.py` is the page of `mlteam ui`: what is running, and buttons to approve or reject. The rest is the read-only debug page (`mlteam ui --debug`): `page.py` draws what `queries.py` finds. For the loop, `rounds.py` works out the views, `explain.py` why a change was accepted, `live.py` what runs now, and `charts.py` makes the charts |
 
 ## Outside `src/`
 

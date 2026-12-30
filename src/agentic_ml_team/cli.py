@@ -1,10 +1,15 @@
 """Command-line entry point."""
 
 import getpass
+import os
+import secrets
+import socket
 import subprocess
 import sys
+import threading
+import webbrowser
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -62,6 +67,9 @@ if TYPE_CHECKING:
     from agentic_ml_team import diagnostics, graph, llm
     from agentic_ml_team.cross_validation import Report
     from agentic_ml_team.evaluator import Evaluator
+
+# Where the dashboard finds the key that its link must have.
+UI_KEY = "MLTEAM_UI_KEY"
 
 app = typer.Typer(
     help="Agentic ML Team.", no_args_is_help=True, pretty_exceptions_show_locals=False
@@ -781,14 +789,23 @@ def publish(run: RunName) -> None:
 @app.command()
 def ui(
     port: Annotated[int, typer.Option(min=1024, max=65535, help="Port on this computer.")] = 8501,
+    debug: Annotated[
+        bool,
+        typer.Option("--debug", help="Open the read-only debug page instead, with every detail."),
+    ] = False,
 ) -> None:
-    """Open a page that shows what runs and their agents are doing. Read-only, on localhost only."""
+    """Open a page with what is running and what waits for your approval. On localhost only.
+
+    The page works only with the key in the link that this command opens in your browser. Each start
+    makes a new key.
+    """
     with _explain_errors():
         load_settings()  # to report a missing setting here rather than on the page
-    page = Path(__file__).parent / "ui" / "page.py"
+    page = Path(__file__).parent / "ui" / ("page.py" if debug else "dashboard.py")
     options = {
         "server.address": "127.0.0.1",
         "server.port": port,
+        "server.headless": "true",  # Streamlit would open the page without its key.
         "server.fileWatcherType": "none",
         "server.showEmailPrompt": "false",
         "browser.gatherUsageStats": "false",  # Streamlit would report usage to its makers
@@ -798,12 +815,32 @@ def ui(
         "theme.dark.primaryColor": "#5a6ae0",
     }
     flags = [f"--{name}={value}" for name, value in options.items()]
-    typer.echo(f"Debug page: http://127.0.0.1:{port} (Ctrl+C stops it)")
+    url = f"http://127.0.0.1:{port}"
+    typer.echo(f"{'Debug page' if debug else 'Dashboard'}: {url} (Ctrl+C stops it)")
+    # In the environment, as other programs can read a command line.
+    key = secrets.token_urlsafe(32)
+    environment = {**os.environ, UI_KEY: key}
+    ended = threading.Event()
+    link = url if debug else f"{url}/?key={key}"
+    threading.Thread(target=_open_browser, args=(port, link, ended), daemon=True).start()
     try:
-        code = subprocess.call([sys.executable, "-m", "streamlit", "run", str(page), *flags])
+        code = subprocess.call(
+            [sys.executable, "-m", "streamlit", "run", str(page), *flags], env=environment
+        )
     except KeyboardInterrupt:
         return
+    finally:
+        ended.set()
     raise typer.Exit(code)
+
+
+def _open_browser(port: int, link: str, ended: threading.Event) -> None:
+    """Open the link once the page answers, unless its server has ended."""
+    while not ended.wait(0.3):
+        with suppress(OSError), socket.create_connection(("127.0.0.1", port), timeout=1):
+            if not ended.is_set() and not webbrowser.open(link):
+                typer.echo(f"No browser could be opened. Open this link yourself: {link}")
+            return
 
 
 def _open_run(name: str) -> tuple[Executor, Run]:

@@ -94,8 +94,8 @@ def test_only_the_operators_commands_decide() -> None:
             )
             if named:
                 found.add(path.name)
-    # tools.py names it to refuse it.
-    assert found == {"cli.py", "tools.py"}
+    # tools.py names it to refuse it. The dashboard's buttons are the user's commands too.
+    assert found == {"cli.py", "dashboard.py", "tools.py"}
 
 
 # A campaign's requests, on Postgres.
