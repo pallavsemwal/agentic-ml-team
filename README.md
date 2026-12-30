@@ -283,7 +283,7 @@ are kept. It pauses, with exit code 1, when:
 | --- | --- |
 | Waiting for your approval | Answer it (see [Approvals](#approvals)), then repeat the command. Columns flagged by the audit are asked about one by one |
 | A fault of the infrastructure | Fix it, for example start Docker, then repeat the command |
-| Undetermined: scoring failed and the cause is not known | Look at the logs in `mlteam ui`, then repeat the command with `--reviewed` |
+| Undetermined: scoring failed and the cause is not known | Look at the logs in `mlteam ui --debug`, then repeat the command with `--reviewed` |
 
 `mlteam status` lists what was tried and which experiment is the champion; `mlteam notebook show` has
 the reasons.
@@ -316,10 +316,24 @@ began before the audit existed is not audited.
 `mlteam final-test` refuses a run until its audit is settled: the audit has finished, every flagged
 column has your answer, and the champion was scored again without the ones you agreed to drop.
 
-### Debug page
+### Dashboard
 
 ```sh
 uv run mlteam ui                # http://127.0.0.1:8501; --port picks another
+```
+
+One page, with what waits for your approval and what is running now: the step, the fit, the last ruling
+and the last result. Each request says what it would do and has an Approve and a Reject button. A click
+does the same as `mlteam approve` or `mlteam reject`. To open the sealed test set you confirm a second
+time. A paused run goes on when you repeat its command.
+
+The page listens on this computer only and needs the key in the link that `mlteam ui` opens in your
+browser. Each start makes a new key, so an old link stops working.
+
+### Debug page
+
+```sh
+uv run mlteam ui --debug
 ```
 
 It lists every run, newest first. Select one to see its steps and their timing, the training
@@ -700,7 +714,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/store.py` | Postgres persistence |
 | `src/agentic_ml_team/schema.py` | Check that the database is at the newest migration |
 | `src/agentic_ml_team/records.py` | Recording steps and LLM calls |
-| `src/agentic_ml_team/ui/` | The debug page, `mlteam ui` |
+| `src/agentic_ml_team/ui/` | The dashboard, `mlteam ui`, and the debug page, `mlteam ui --debug` |
 | `migrations/` | Database migrations (Alembic) |
 | `examples/titanic-hand-built/` | A hand-built Titanic model package, used by the phase 0 gate |
 | `docs/` | Design doc, glossary and ADRs |

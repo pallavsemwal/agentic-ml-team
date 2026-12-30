@@ -21,7 +21,7 @@ from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
 from agentic_ml_team import baseline, llm
-from agentic_ml_team.cli import app
+from agentic_ml_team.cli import UI_KEY, app
 from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
 from agentic_ml_team.models import Price
 from agentic_ml_team.providers import Claude, LlmError
@@ -169,9 +169,11 @@ def test_failed_call_is_saved_with_its_error(
 
 def test_page_is_on_localhost_only_and_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     commands: list[list[str]] = []
+    keys: list[str] = []
 
-    def call(command: list[str]) -> int:
+    def call(command: list[str], *, env: dict[str, str]) -> int:
         commands.append(command)
+        keys.append(env[UI_KEY])
         return 0
 
     monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql+psycopg://unused")
@@ -185,6 +187,12 @@ def test_page_is_on_localhost_only_and_reports_nothing(monkeypatch: pytest.Monke
     assert "--server.address=127.0.0.1" in command
     assert "--server.port=8600" in command
     assert "--browser.gatherUsageStats=false" in command
+    assert command[4].endswith("dashboard.py")
+    # The key is new at each start, and is neither on the command line nor in the terminal.
+    debug = CliRunner().invoke(app, ["ui", "--debug"])
+    assert commands[1][4].endswith("page.py")
+    assert keys[0] != keys[1] and len(keys[0]) >= 32
+    assert keys[0] not in " ".join(command) + result.output + debug.output
 
 
 # The page, over real runs.

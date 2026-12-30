@@ -333,6 +333,8 @@ def test_another_policy_is_chosen_by_a_setting(settings: pytest.MonkeyPatch) -> 
         ("GUARD_HARD_LIMITS", "accuracy=-1", "invalid setting: MLTEAM_GUARD_HARD_LIMITS"),
         ("GUARD_METRICS", "a,b,c,d", "invalid setting: MLTEAM_GUARD_METRICS"),
         ("ACCEPT_POLICY", "vibes", "one of statistical"),
+        ("PRIMARY_METRIC", "vibes", "unknown metric vibes; .* from log_loss, brier, accuracy"),
+        ("GUARD_METRICS", "accuracy,vibes", "unknown metric vibes"),
         ("SCREEN_SEEDS", "5", "less than the 5 seeds"),
     ],
 )
