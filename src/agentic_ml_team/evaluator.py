@@ -10,11 +10,12 @@
   one fold and seed left. It then uses that model and writes ``probability_<class>`` for each class
   in place of ``prediction`` (contract v2, ADR 0004).
 - The evaluator sandbox has no network access. The local backend has no sandbox.
-- Every run is scored on validation; the sealed test set is scored once, after approval.
+- Every run is scored on validation; the sealed test set is opened once, after approval.
 """
 
 import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 from uuid import uuid4
@@ -25,7 +26,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from agentic_ml_team.errors import MlteamError
-from agentic_ml_team.metrics import METRICS, MetricError
+from agentic_ml_team.metrics import METRICS, ROW_LOSSES, MetricError, mean_score
 from agentic_ml_team.packages import resolve_package
 from agentic_ml_team.untrusted import is_plain_file
 from agentic_ml_team.worker import Job, JobState, Limits, Worker, run_job
@@ -56,6 +57,14 @@ class EvaluationError(MlteamError):
 
 class ScoringJobLost(EvaluationError):
     """The scoring job disappeared, which says nothing about the package."""
+
+
+@dataclass(frozen=True)
+class Measured:
+    """A score, with the loss of each row if the metric has that."""
+
+    value: float
+    losses: np.ndarray | None = None
 
 
 class Evaluator:
@@ -113,12 +122,28 @@ class Evaluator:
         target: str,
         metric: str,
         classes: list[str],
-    ) -> float:
+    ) -> dict[str, Measured]:
         """Score the package's own model by the probabilities it gives: the way that
-        cross-validation ran the same code. ``classes`` are the target's, as text.
+        cross-validation ran the same code. ``classes`` are the target's, as text. Returns the score
+        in ``metric`` first, and then those that have a loss for each row, all of one prediction.
         """
         found = self.probabilities(package, OWN_MODEL, table, rows, target, classes)
         labels = table.column(target).take(pa.array(rows))
+        value = self._score_classes(found, labels, metric, classes)
+        # A class that no development row has: the model gives it no chance.
+        named = [str(label) for label in labels.to_pylist()]
+        every = [*classes, *sorted(set(named) - set(classes))]
+        found = np.pad(found, ((0, 0), (0, len(every) - len(classes))))
+        truth = np.array([every.index(name) for name in named])
+        losses = {name: loss(found, truth) for name, loss in ROW_LOSSES.items()}
+        others = {name: Measured(mean_score(name, rows), rows) for name, rows in losses.items()}
+        return {metric: Measured(value, losses.get(metric))} | {
+            name: measured for name, measured in others.items() if name != metric
+        }
+
+    def _score_classes(
+        self, found: np.ndarray, labels: pa.ChunkedArray, metric: str, classes: list[str]
+    ) -> float:
         rule = METRICS[metric]
         if rule.binary:  # It ranks rows, so it needs the probability of the class 1.
             ones = [index for index, name in enumerate(classes) if name in _ONE]

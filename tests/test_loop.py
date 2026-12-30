@@ -20,18 +20,21 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
-from agentic_ml_team import baseline, cli, loop, notebook, policy, proposals, worker
+from agentic_ml_team import baseline, cli, jobs, loop, notebook, policy, proposals, worker
 from agentic_ml_team.cli import app
+from agentic_ml_team.errors import OLD_SCHEMA
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.local import LocalPackages
 from agentic_ml_team.noise import Noise
 from agentic_ml_team.packages import BUILD_LIMITS
-from agentic_ml_team.scoring import ScoringError, score_test_set
+from agentic_ml_team.scoring import Entry, ScoringError, score_test_set
 from agentic_ml_team.spend import Caps
 from agentic_ml_team.store import (
     AUDIT_STEPS,
@@ -193,7 +196,7 @@ WORSE = code("return []")
 
 
 def other(description: str) -> dict[str, Any]:
-    return {"type": "other", "description": description}
+    return {"type": "other", "columns": [], "description": description}
 
 
 def drop(*columns: str) -> dict[str, Any]:
@@ -247,20 +250,38 @@ class Bench:
     def final_test(self) -> Result:
         return mlteam("final-test", self.key, "--data", str(self.data))
 
-    def right_on_the_test_set(self) -> float:
-        """The accuracy there of the model of x and z that ``BETTER`` leads to."""
+    def right_on_the_test_set(self, *use: str) -> float:
+        """The accuracy there of a model of these columns, by default x and z, that ``BETTER``
+        leads to.
+        """
+        names = list(use or ("x", "z"))
         [manifest] = (self.data.parent / "evaluation").rglob("split.parquet")
         table = pq.read_table(self.data).to_pandas()
         sealed = pq.read_table(manifest)["split"].to_pandas() == "test"
-        rates = table[~sealed].groupby(["x", "z"])["survived"].agg(["sum", "count"])
+        rates = table[~sealed].groupby(names)["survived"].agg(["sum", "count"])
         likely = (rates["sum"] + 1) / (rates["count"] + 2) > 0.5
         test = table[sealed]
-        said = [likely[x, z] for x, z in zip(test["x"], test["z"], strict=True)]
+        rows = test[names].itertuples(index=False, name=None)
+        said = [likely[row if len(names) > 1 else row[0]] for row in rows]
         return float((np.array(said) == test["survived"].to_numpy()).mean())
 
     def query(self, sql: str) -> list[dict[str, Any]]:
         with self.db.connect() as connection:
             return [dict(row) for row in connection.execute(text(sql)).mappings()]
+
+    def tested(self) -> dict[str, Any]:
+        """The champion's score on the sealed test set, in the frozen metric. It has one in each of
+        the others too, all of the same package.
+        """
+        found = {
+            row["metric"]: row
+            for row in self.query("SELECT * FROM scores WHERE split = 'test' ORDER BY metric")
+        }
+        assert list(found) == ["accuracy", "brier", "log_loss"]
+        assert len(self.query("SELECT 1 FROM scores WHERE split = 'test'")) == 3
+        assert len({(row["run_id"], row["package"]) for row in found.values()}) == 1
+        assert {len(row["row_losses"]) for row in found.values()} == {ROWS // 5}
+        return found["accuracy"]
 
     def outcomes(self) -> list[str]:
         """Those of the proposals' experiments, in the order they ran."""
@@ -686,7 +707,97 @@ def test_new_champion_is_diagnosed_and_built_upon(
     assert bench.champions() == 2
 
 
-# The final test of a champion that came from a proposal.
+# The final test of the champion.
+
+
+def test_final_test_scores_the_baseline_trained_on_every_development_row(bench: Bench) -> None:
+    """As for a champion from a proposal, though the run has a package of its own: that one saw only
+    the training split, for the frozen metric (#134).
+    """
+    bench.claude.script("engineer", WORSE)
+    assert bench.improve().exit_code == 0
+    assert bench.champions() == 1
+    notes = bench.query("SELECT id FROM notebook_entries")
+    fits = list(bench.stub.trained)
+
+    assert "--data" in mlteam("final-test", bench.key).output
+    assert bench.query("SELECT id FROM decisions") == []
+
+    refused = bench.final_test()
+    assert refused.exit_code == 1, refused.output
+    development = ROWS - ROWS // 5
+    [refit] = bench.stub.trained[len(fits) :]
+    assert refit.startswith("final-x1-a1")
+    assert bench.stub.fits[refit] == (development, 0)
+    # The job gets just what the first seed's folds got.
+    [settings] = bench.data.parent.rglob(f"{refit}/package/settings.json")
+    [fold] = bench.data.parent.rglob("cv-f0-s0-a1-*/package/settings.json")
+    assert json.loads(settings.read_text()) == json.loads(fold.read_text())
+    assert json.loads(settings.read_text())["metric"] == "log_loss"
+    said = " ".join(refused.output.split())
+    assert "needs your approval to open the sealed test set" in said
+    assert f"champion 1 (experiment 1), trained on all {development} development rows" in said
+    [asked] = bench.query("SELECT * FROM decisions")
+    [run] = bench.query("SELECT package FROM runs")
+    assert asked["subject"] != run["package"]
+
+    # The package is made once, so the approval stays about the same one. No data is needed now.
+    assert mlteam("approve", bench.key).exit_code == 0
+    scored = mlteam("final-test", bench.key)
+    assert scored.exit_code == 0, scored.output
+    assert bench.stub.trained[len(fits) :] == [refit]
+    assert len(bench.query("SELECT id FROM decisions")) == 1
+    score = bench.tested()
+    assert (score["package"], score["metric"]) == (asked["subject"], "accuracy")
+    assert score["value"] == bench.right_on_the_test_set("x")
+    assert bench.query("SELECT id FROM notebook_entries") == notes
+
+
+@pytest.mark.parametrize("bench", [(FOLDS, 0.5, "duration")], indirect=True, ids=["dropped"])
+def test_final_test_of_the_baseline_leaves_out_what_it_dropped(bench: Bench) -> None:
+    assert bench.final_test().exit_code == 1
+    assert mlteam("approve", bench.key).exit_code == 0
+    scored = mlteam("final-test", bench.key)
+    assert scored.exit_code == 0, scored.output
+    [(refit, trained), (predicted, given)] = bench.stub.seen
+    assert refit.startswith("final-x1") and predicted == "predict"
+    assert set(trained) == {"x", "z", "survived"}
+    assert set(given) == {"x", "z", "mlteam_row_id"}
+
+
+def test_baseline_is_refit_only_as_it_was_cross_validated(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limits are among the settings that a job gets, so other limits make another model."""
+    monkeypatch.setenv("MLTEAM_WORKER_CPUS", "1")
+    refused = bench.final_test()
+    assert refused.exit_code == 1
+    assert "this is not the code the champion ran" in " ".join(refused.output.split())
+    assert bench.stub.trained == []
+    assert bench.query("SELECT id FROM decisions") == []
+
+    # Once it is trained, they no longer matter.
+    monkeypatch.delenv("MLTEAM_WORKER_CPUS")
+    assert "needs your approval" in bench.final_test().output
+    monkeypatch.setenv("MLTEAM_WORKER_CPUS", "1")
+    assert mlteam("approve", bench.key).exit_code == 0
+    scored = bench.final_test()
+    assert scored.exit_code == 0, scored.output
+    assert len(bench.stub.trained) == 1
+
+
+def test_refit_does_not_count_once_the_folds_are_done_again(bench: Bench) -> None:
+    """They are done again for other settings, and the refit was of the old ones."""
+    assert bench.final_test().exit_code == 1
+    counted = (
+        "SELECT r.authoritative FROM results r JOIN logical_jobs j ON j.id = r.logical_job_id "
+        "WHERE j.split = 'final'"
+    )
+    assert [row["authoritative"] for row in bench.query(counted)] == [True]
+    with Session(bench.db) as session, session.begin():
+        jobs.supersede_folds(session, session.scalars(select(Experiment)).one())
+    assert [row["authoritative"] for row in bench.query(counted)] == [False]
+    assert bench.champions() == 0
 
 
 def test_final_test_scores_the_champion_trained_on_every_development_row(bench: Bench) -> None:
@@ -721,7 +832,7 @@ def test_final_test_scores_the_champion_trained_on_every_development_row(bench: 
     scored = mlteam("final-test", bench.key)
     assert scored.exit_code == 0, scored.output
     assert bench.stub.trained[len(fits) :] == [refit]
-    [score] = bench.query("SELECT * FROM scores WHERE split = 'test'")
+    score = bench.tested()
     assert score["package"] == asked["subject"]
     assert score["value"] == bench.right_on_the_test_set()
     assert "accuracy on test" in scored.output
@@ -731,6 +842,43 @@ def test_final_test_scores_the_champion_trained_on_every_development_row(bench: 
     assert "already scored" in again.output
     # Agents read the notebook, so none of this is there.
     assert bench.query("SELECT id FROM notebook_entries") == notes
+
+
+def test_final_test_runs_no_agent_code_without_a_sandbox(bench: Bench) -> None:
+    bench.claude.script("engineer", BETTER)
+    assert bench.improve().exit_code == 0
+
+    def refused() -> None:
+        jobs = list(bench.stub.seen)
+        decisions = bench.query("SELECT * FROM decisions")
+        bench.stub.sandboxed = False
+        result = bench.final_test()
+        bench.stub.sandboxed = True
+        assert result.exit_code == 1
+        assert "champion 2 came from a proposal" in result.output
+        assert "MLTEAM_WORKER_BACKEND=docker" in result.output
+        assert bench.stub.seen == jobs  # Nothing was trained, and no package ran.
+        assert bench.query("SELECT * FROM decisions") == decisions
+        assert bench.query("SELECT 1 FROM scores WHERE split = 'test'") == []
+
+    refused()
+    assert bench.query("SELECT id FROM decisions") == []
+    # Nor once the package is there, before and after the approval.
+    assert "needs your approval" in bench.final_test().output
+    refused()
+    assert mlteam("approve", bench.key).exit_code == 0
+    refused()
+    scored = bench.final_test()
+    assert scored.exit_code == 0, scored.output
+
+
+def test_final_test_of_a_baseline_needs_no_sandbox(bench: Bench) -> None:
+    bench.stub.sandboxed = False
+    assert "needs your approval" in bench.final_test().output
+    assert mlteam("approve", bench.key).exit_code == 0
+    scored = bench.final_test()
+    assert scored.exit_code == 0, scored.output
+    bench.tested()
 
 
 def test_failed_refit_is_tried_again_and_opens_nothing(bench: Bench) -> None:
@@ -768,6 +916,15 @@ def test_nothing_is_trained_for_a_test_set_that_has_changed(bench: Bench) -> Non
     assert bench.query("SELECT id FROM decisions") == []
 
 
+def test_own_package_of_a_run_with_a_champion_is_not_scored(bench: Bench) -> None:
+    with Session(bench.db, expire_on_commit=False) as session:
+        run = session.scalars(select(Run)).one()
+    evaluator = Evaluator(bench.stub, bench.data.parent, Limits(64, 1, 1))
+    with pytest.raises(ScoringError, match="champion 1 is this run's champion now"):
+        score_test_set(bench.db, bench.data.parent / "evaluation", evaluator, [Entry(run)])
+    assert bench.query("SELECT id FROM decisions") == []
+
+
 def test_package_of_a_former_champion_is_not_scored(bench: Bench) -> None:
     bench.claude.script("engineer", BETTER)
     assert bench.improve().exit_code == 0
@@ -775,7 +932,7 @@ def test_package_of_a_former_champion_is_not_scored(bench: Bench) -> None:
         run = session.scalars(select(Run)).one()
     evaluator = Evaluator(bench.stub, bench.data.parent, Limits(64, 1, 1))
     with pytest.raises(ScoringError, match="champion 2 is this run's champion now"):
-        score_test_set(bench.db, bench.data.parent / "evaluation", evaluator, run=run)
+        score_test_set(bench.db, bench.data.parent / "evaluation", evaluator, [Entry(run)])
     assert bench.query("SELECT id FROM decisions") == []
 
 
@@ -921,6 +1078,25 @@ def test_campaign_ends_if_nothing_is_left_without_the_leaks(bench: Bench) -> Non
     assert result.exit_code == 0, result.output
     assert "no column is left" in result.output
     assert bench.stub.trained == [] and bench.champions() == 1
+
+
+def test_old_database_stops_improve_before_a_model_is_asked(bench: Bench) -> None:
+    """One migration behind, all went well until Postgres refused the audit's proposal, which was
+    after a model call and the user's approval."""
+    config = Config(Path(__file__).parent.parent / "alembic.ini")
+    before = bench.query("SELECT * FROM decisions")
+    try:
+        command.downgrade(config, "-1")
+        bench.claude.script("audit", unknown(x="no"))
+        result = bench.improve()
+    finally:
+        command.upgrade(config, "head")
+
+    assert result.exit_code == 1
+    assert result.output.strip() == f"Error: {OLD_SCHEMA}"
+    assert bench.claude.nodes() == []
+    assert bench.query("SELECT * FROM decisions") == before
+    assert bench.stub.trained == []
 
 
 def test_auditor_reads_what_the_user_says_the_columns_are(bench: Bench, tmp_path: Path) -> None:
@@ -1629,7 +1805,7 @@ def test_gate_campaign_from_the_baseline_to_the_sealed_test_set(
     assert mlteam("approve", bench.key).exit_code == 0
     scored = bench.final_test()
     assert scored.exit_code == 0, scored.output
-    [score] = bench.query("SELECT value FROM scores WHERE split = 'test'")
+    score = bench.tested()
     assert score["value"] == bench.right_on_the_test_set()
     [refit] = [name for name in bench.stub.trained if name.startswith("final")]
     assert bench.stub.fits[refit] == (ROWS - ROWS // 5, 0)

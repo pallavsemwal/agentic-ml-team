@@ -18,6 +18,10 @@ docker compose up -d --wait     # start Postgres and MLflow
 uv run alembic upgrade head     # create or update the tables
 ```
 
+After pulling new changes, run `uv sync` and `uv run alembic upgrade head` again. Every command that
+uses the database, and the debug page, first checks that it is at the newest migration, and stops
+with a message if it is not. If the database is newer than the code, update the code instead.
+
 ### Without Docker
 
 For daily work on Windows, where Docker Desktop takes a lot of memory:
@@ -53,8 +57,10 @@ read your files, including the sealed test labels, and change them. Each command
 something warns about this. It gets none of the keys in mlteam's environment. Only the time limit is
 enforced, not memory or CPU. Requirements are installed from wheels into a virtual environment
 under `runs/.local/`, which can be deleted when no run is active; a deleted package cannot be scored
-again. Use it for development only, and let a run finish before switching backends: a package
-belongs to the backend that built it. See [ADR 0011](docs/adr/0011-local-backend.md).
+again. Code that agents wrote never runs this way: `mlteam improve` refuses it, and so does
+`mlteam final-test` once a proposal has become the champion. Both need Docker. A baseline or a
+package you built yourself works. Use it for development only, and let a run finish before switching
+backends: a package belongs to the backend that built it. See [ADR 0011](docs/adr/0011-local-backend.md).
 
 ## Usage
 
@@ -334,9 +340,8 @@ Four tabs show [the proposal loop](#improving-the-champion):
 - **Error groups**: where a champion fails, each group's error rate against that of all rows.
 - **Champions**: the run's champions over time, with their scores.
 
-Runs from before migration `0009` have no steps or agent calls recorded. After an update, run
-`uv run alembic upgrade head`: the page needs migration `0017`, `mlteam run` and
-`status` need `0019`, and `improve` needs `0020`.
+Runs from before migration `0009` have no steps or agent calls recorded. The page, like every
+command, needs the newest migration: after an update, run `uv run alembic upgrade head`.
 
 The page is for development. It listens on localhost only and reads Postgres through a connection
 that cannot write; approving, cancelling and testing stay in the CLI. It shows errors in full, so
@@ -414,6 +419,12 @@ any regional surcharge your account pays. Cached input is counted at the full in
 A run's cost is its compute plus its LLM calls. A run stops when it has cost $10, or when all runs together have cost $150 in a calendar month
 (UTC). `--budget` can lower the cap for a run but not raise it. Local Docker time costs $0.
 
+A job reserves the most it can cost when it starts. What is reserved and not charged yet counts as
+spent for anything new, in this run and, for the monthly cap, in every other: a new job gets a
+shorter time limit or is refused, and models are not asked. A job that already runs is stopped only
+when the money is really spent. If a job's command died, its reservation stays until you repeat the
+command or stop the job with `mlteam cancel <run>`.
+
 ### Scoring a model package
 
 A model package is a Docker image that the evaluator runs itself, without network access. A run
@@ -455,8 +466,7 @@ called with `--input <parquet> --output <parquet>`. The input holds the features
 ### The sealed test set
 
 `freeze` sets the test rows and their labels aside. No run or model package is given the labels.
-The test set is scored once for each version of the data, whichever run is chosen, and only after
-you approve:
+The test set is opened once for each version of the data, and only after you approve:
 
 ```sh
 uv run mlteam final-test <run>  # refused, and asks for your approval
@@ -464,12 +474,40 @@ uv run mlteam approve <run>     # or: uv run mlteam reject <run>
 uv run mlteam final-test <run>  # scores the test set, for the first and last time
 ```
 
-It scores the run's champion. If that came from `mlteam improve`, add `--data` with the run's data file
-the first time: cross-validation left only a model for each fold, so the champion's code first trains
-on every development row (all but the test rows). That happens before you are asked, once for each
-champion, and the approval covers exactly the package that came of it. The score is of this package.
+It scores the run's champion: the baseline, or what `mlteam improve` made of it. Add `--data` with the
+run's data file the first time. Cross-validation left only a model for each fold, so the champion's
+code first trains on every development row (all but the test rows), with the settings it was
+cross-validated with. That happens before you are asked, once for each champion, and the approval
+covers exactly the package that came of it. The score is of this package.
+A champion that came from `mlteam improve` needs Docker for all of this, because agents wrote its code.
 
-If the package fails before giving a score, the approval still stands and the test set stays sealed.
+A baseline is refused if mlteam's training code or the `MLTEAM_WORKER_*` limits have changed since
+its cross-validation: it would be another model. Undo that, or make a new baseline.
+
+Runs that are [not cross-validated](#cross-validation-and-noise) have no champion. They are scored with
+their own package, and need no `--data`. A run whose cross-validation has not finished is refused:
+repeat its `mlteam run` command first.
+
+A champion gets the frozen metric, the log loss, the Brier score and the accuracy, all from one
+prediction. Postgres also keeps the losses of each test row, so that champions can be compared row by
+row. A run without a champion gets the frozen metric only. MLflow gets the scores, as
+`test_<metric>`, but no rows. Agents get none of this.
+
+**To compare several runs on the test set, score them together.** It does not open again, so a run
+that is left out can never be scored on this version of the data:
+
+```sh
+uv run mlteam final-test <run> <run> --data <file>  # trains each champion, and asks about each
+uv run mlteam approve <run>                         # once for each run; the request names the others
+uv run mlteam final-test <run> <run>                # scores them all, or none
+```
+
+All of them must have used the same data. An approval is for exactly this list and these packages.
+With another list, or once a run has a new champion, you are asked about every run again.
+
+If a package fails before giving a score, nothing is recorded for any of them, the approvals still
+stand and the test set stays sealed. Data that was scored before mlteam could take several runs
+counts as opened.
 
 ### Approvals
 
@@ -585,6 +623,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/noise.py` | Row and seed noise of per-row losses |
 | `src/agentic_ml_team/approvals.py` | Approval requests and the user's decisions |
 | `src/agentic_ml_team/store.py` | Postgres persistence |
+| `src/agentic_ml_team/schema.py` | Check that the database is at the newest migration |
 | `src/agentic_ml_team/records.py` | Recording steps and LLM calls |
 | `src/agentic_ml_team/ui/` | The debug page, `mlteam ui` |
 | `migrations/` | Database migrations (Alembic) |

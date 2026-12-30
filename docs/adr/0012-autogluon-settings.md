@@ -22,6 +22,7 @@ After the holdout score, the same settings train once per frozen fold and seed, 
 - The run's package is the experiment's one image. The evaluator runs it with each fit's model mounted read-only (contract v2, ADR 0004). The models are deleted once their probabilities are stored.
 - Seeds count up from 0 for every experiment, so gains are paired on the seeds both have. Changing how many are used needs no new freeze.
 - A failed fold does not fail the run: repeating the command does that fold again.
+- For the final test, a champion trains once more on every development row, with the code and settings it was cross-validated with and seed 0, and is scored by its probabilities. The baseline does too: its own package saw only the training split, so its test score would be lower than a proposal's for that reason alone (#134). A baseline whose configuration hash can no longer be reproduced is refused.
 
 Trade-off: a model that is stopped by the time limit depends on how fast the machine was, which can add to the measured seed noise and to rerun differences. On Titanic, two fits with the same seed gave identical probabilities.
 
@@ -44,5 +45,6 @@ An agent may rewrite `train.py`, and one candidate turned AutoGluon's messages o
 - The same check runs on the sample first, where the engineer can still repair its code.
 - A script is believed if it says that it was cut off, but not if an agent wrote it and it denies that.
 - The runner is added when a job starts and is not part of the configuration hash, as it changes how a fit is checked and not the fit. So a baseline from before can still be improved.
+- No file of the agent replaces a module that the runner or a library imports, such as `json.py` (added Dec 30, 2026, #139). The runner starts with `python -P`, and adds the folder with the agent's files as the last place to look for modules, after its own imports. The engineer's reply is also refused if a file is named after a module of Python's standard library or of a package in the baseline's requirements, as `predict` still looks in its own folder first.
 
 Trade-off: the runner watches from the same process, so it catches careless code, not an attack. Code that trains without AutoGluon has no such limit to check; there a job that took as long as the limit counts as cut off.

@@ -88,7 +88,8 @@ writing.
 | `fold_predictions` | Scored fold and seed: its rows and their class probabilities |
 | `row_losses` | Metric of a scored fold and seed: the loss of each row |
 | `champions` | Champion of a run. Number 1 is its baseline |
-| `scores` | Validation or test score |
+| `scores` | Validation score of a run, or test score of a run in one metric. For the test set, `row_losses` has the loss of each row, in the order of the sealed file, so runs can be compared row by row. Never show these to an agent |
+| `test_openings` | Data version whose sealed test set was opened. It cannot be opened again |
 | `costs` | Spend by attempt, month and kind (`llm` or `compute`) |
 | `reservations` | Money set aside for an attempt |
 | `decisions` | Approval or budget request, what it covers, and its answer |

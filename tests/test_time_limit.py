@@ -10,11 +10,15 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
 from agentic_ml_team import baseline
 from agentic_ml_team.engineer import EngineerReply, check_reply
+from agentic_ml_team.local import LocalPackages, LocalWorker
+from agentic_ml_team.packages import BASE_IMAGE
+from agentic_ml_team.worker import DockerWorker, Job, JobState, Limits, Worker, run_job
 
 LIMIT = 100
 AUTOGLUON = """
@@ -50,17 +54,23 @@ output = Path(os.environ["MLTEAM_JOB_OUTPUT"])
 """
 
 
-def execute(folder: Path, script: str) -> tuple[Path, subprocess.CompletedProcess[str]]:
-    """Run the script as a training job runs it, and return its output folder."""
+def execute(
+    folder: Path, script: str, **modules: str
+) -> tuple[Path, subprocess.CompletedProcess[str]]:
+    """Run the script, with ``modules`` next to it, as a training job runs it. Returns its output
+    folder too.
+    """
     code, output, library = folder / "code", folder / "output", folder / "library" / "autogluon"
     for made in (code, output, library):
         made.mkdir(parents=True)
     (library / "__init__.py").touch()
     (library / "tabular.py").write_text(AUTOGLUON)
-    for name, content in baseline.with_runner({"train.py": script}).items():
+    files = {f"{name}.py": content for name, content in modules.items()}
+    for name, content in baseline.with_runner({"train.py": script, **files}).items():
         (code / name).write_text(content, encoding="utf-8")
     env = os.environ | {"MLTEAM_JOB_OUTPUT": str(output), "PYTHONPATH": str(library.parent)}
-    command = [sys.executable, str(code / Path(baseline.COMMAND[1]).name)]
+    *options, runner = baseline.COMMAND[1:]
+    command = [sys.executable, *options, str(code / Path(runner).name)]
     done = subprocess.run(command, env=env, capture_output=True, encoding="utf-8")
     return output, done
 
@@ -194,3 +204,66 @@ def test_agent_cannot_write_the_runner() -> None:
     with pytest.raises(ValueError, match="mlteam has a file of that name"):
         check_reply({})(reply)
     assert baseline.with_runner({baseline.RUNNER: "x = 1"})[baseline.RUNNER] != "x = 1"
+
+
+HELPER = "def tidy(value):\n    return value\n"
+
+
+@pytest.mark.parametrize("name", ["helpers", "json", "logging"])
+@pytest.mark.parametrize("backend", ["local", pytest.param("docker", marks=pytest.mark.slow)])
+def test_agents_files_do_not_replace_the_runners_modules(
+    tmp_path: Path, backend: str, name: str
+) -> None:
+    """The runner still writes its report, though such a file is next to it (#139)."""
+    package, data, output = (tmp_path / part for part in ("package", "data.txt", "output"))
+    package.mkdir()
+    data.touch()
+    script = "import helpers\nprint(helpers.tidy('trained'))\n"
+    files = {"train.py": script, "helpers.py": HELPER, f"{name}.py": HELPER}
+    for file, content in baseline.with_runner(files).items():
+        (package / file).write_text(content, encoding="utf-8")
+    worker: Worker = DockerWorker()
+    if backend == "local":
+        worker = LocalWorker(tmp_path / "l", LocalPackages(tmp_path / "l"))
+    limits = Limits(512, 1, 60)
+    job = Job(
+        f"mlteam-test-{uuid4()}",
+        BASE_IMAGE,
+        baseline.COMMAND,
+        data,
+        output,
+        limits,
+        package=package,
+    )
+
+    status, log = run_job(worker, job)
+
+    assert status.state == JobState.SUCCEEDED, log
+    assert "trained" in log
+    assert baseline.limit_problem(output, LIMIT) is None
+
+
+def test_agents_files_do_not_replace_what_is_imported_during_a_fit(tmp_path: Path) -> None:
+    """Libraries import some modules only when they need them, also in processes they start."""
+    script = """
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
+
+import helpers
+
+
+def quotes(value):
+    import shlex
+    return shlex.quote(helpers.tidy(value))
+
+
+if __name__ == "__main__":
+    assert "shlex" not in sys.modules
+    print(quotes("a b"))
+    with ProcessPoolExecutor(1, get_context("spawn")) as pool:
+        print(pool.submit(quotes, "c d").result())
+"""
+    _, done = execute(tmp_path, script, helpers=HELPER, shlex=HELPER)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split("\n")[:2] == ["'a b'", "'c d'"]

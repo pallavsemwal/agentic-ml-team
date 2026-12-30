@@ -41,6 +41,7 @@ from agentic_ml_team.packages import (
 )
 from agentic_ml_team.run_key import BASELINE_HYPOTHESIS, Rung, RunKey, dataset_name, hash_data
 from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_run
+from agentic_ml_team.schema import open_database
 from agentic_ml_team.spend import Caps
 from agentic_ml_team.store import (
     ACTIVE,
@@ -51,7 +52,6 @@ from agentic_ml_team.store import (
     RunStatus,
     Score,
     Training,
-    connect,
     find_run,
 )
 from agentic_ml_team.tracking import MlflowTracker
@@ -203,7 +203,7 @@ def run(
         key = RunKey(dataset_name(data), hash_data(data), hypothesis, seed, Rung.FULL)
         request = RunRequest(key, data, brief, tuple(refs or ()), budget)
         start = retry_failed_run if retry else start_run
-        engine = connect(settings.database_url.get_secret_value())
+        engine = _engine(settings)
         _announce(settings)
         started = start(engine, settings.runs_dir.resolve(), request, _caps(settings))
         record = started.run
@@ -247,7 +247,7 @@ def run(
                         "To continue, repeat this command"
                     )
                 raise typer.Exit(130) from None
-        _report(record)
+        _report(engine, record)
         _report_training(engine, record)
         _report_score(engine, record)
         _report_folds(engine, record)
@@ -300,7 +300,7 @@ def improve(
         from agentic_ml_team.worker import docker_problem
 
         settings = load_settings()
-        engine = connect(settings.database_url.get_secret_value())
+        engine = _engine(settings)
         with Session(engine) as session:
             record = _find_run(session, run)
         executor = _executor(settings, engine)
@@ -358,7 +358,7 @@ def freeze(
         settings = load_settings()
         evaluation_dir = settings.evaluation_dir.resolve()
         rules, created = freeze_rules(
-            connect(settings.database_url.get_secret_value()),
+            _engine(settings),
             evaluation_dir,
             data=data,
             target=target,
@@ -398,13 +398,14 @@ def status(run: RunName) -> None:
     """Show a run's status."""
     with _explain_errors():
         executor, record = _open_run(run)
+        engine = _engine()
         record = executor.refresh(record.id)
-        _report(record)
-        _report_training(_engine(), record)
-        _report_score(_engine(), record)
-        _report_folds(_engine(), record)
-        _report_campaign(_engine(), record.id)
-        _report_requests(_engine(), record)
+        _report(engine, record)
+        _report_training(engine, record)
+        _report_score(engine, record)
+        _report_folds(engine, record)
+        _report_campaign(engine, record.id)
+        _report_requests(engine, record)
 
 
 @app.command()
@@ -487,7 +488,7 @@ def notebook_search(
     with _explain_errors():
         settings = load_settings()
         most = limit or settings.notebook_limit
-        with Session(connect(settings.database_url.get_secret_value())) as session:
+        with Session(_engine(settings)) as session:
             found = notebook.search(
                 session,
                 words=" ".join(words or ()),
@@ -578,7 +579,7 @@ def diagnose(run: RunName, data: DataFile) -> None:
 
         settings = load_settings()
         options = _diagnostics_options(settings)
-        engine = connect(settings.database_url.get_secret_value(), read_only=True)
+        engine = _engine(settings, read_only=True)
         with Session(engine) as session:
             record = find_run(session, run)
             if record is None:
@@ -629,6 +630,7 @@ def cancel(run: RunName) -> None:
     """Stop a run."""
     with _explain_errors():
         executor, record = _open_run(run)
+        engine = _engine()
         ended = executor.refresh(record.id).status not in ACTIVE
         record = executor.cancel(record.id)
         if ended and executor.cancel_folds(record.id):
@@ -638,8 +640,8 @@ def cancel(run: RunName) -> None:
             )
             return
         if not ended and record.status == RunStatus.CANCELLED:
-            withdraw_waiting(_engine(), record.id, "the run was cancelled")
-    _report(record)
+            withdraw_waiting(engine, record.id, "the run was cancelled")
+    _report(engine, record)
     if ended or record.status != RunStatus.CANCELLED:
         raise _fail("the run had already ended")
 
@@ -664,7 +666,7 @@ def evaluate(
         record = executor.refresh(record.id)
         folder = settings.evaluation_dir.resolve()
         outcome = score_run(
-            connect(settings.database_url.get_secret_value()),
+            _engine(settings),
             folder,
             _evaluator(settings),
             run=record,
@@ -681,41 +683,61 @@ def evaluate(
 
 @app.command()
 def final_test(
-    run: RunName,
+    runs: Annotated[
+        list[str],
+        typer.Argument(
+            metavar="RUN...", help="Run keys or run IDs. Several must be of the same data."
+        ),
+    ],
     data: Annotated[
         Path | None,
         typer.Option(
             exists=True,
             dir_okay=False,
             resolve_path=True,
-            help="The run's data file. Needed once for a champion that came from a proposal, to "
-            "train it on every development row first.",
+            help="The runs' data file. Needed once for each champion, the baseline included, to "
+            "train it on every development row first. Not needed for a run that was not "
+            "cross-validated.",
         ),
     ] = None,
 ) -> None:
-    """Score a run's champion on the sealed test set: once per dataset, after approval."""
+    """Score the champions of one or more runs on the sealed test set: once per dataset.
+
+    You approve each of them first, for exactly the runs named. They are scored together, or none
+    is. After that the test set stays closed, also for other runs on the same data.
+    """
     with _explain_errors():
         # Imported late because the numeric libraries are slow to load.
-        from agentic_ml_team.metrics import METRICS
-        from agentic_ml_team.refit import score_champion
+        from agentic_ml_team.metrics import direction
+        from agentic_ml_team.refit import score_champions
 
         settings = load_settings()
         _announce(settings)
-        executor, record = _open_run(run)
-        score = score_champion(
-            _engine(),
+        engine = _engine()
+        executor = _executor(settings, engine)
+        with Session(engine) as session:
+            found = [_find_run(session, name).id for name in runs]
+        records = [executor.refresh(run_id) for run_id in found]
+        scores = score_champions(
+            engine,
             executor,
             _evaluator(settings),
             settings.evaluation_dir.resolve(),
-            run=(record := executor.refresh(record.id)),
+            runs=records,
             data=data,
             limits=_limits(settings),
             say=typer.echo,
             waiting=_say_waiting,
         )
-        executor.try_publish(record)
-    direction = METRICS[score.metric].direction
-    typer.echo(f"{score.metric} on {score.split}: {score.value:.6g} ({direction} is better)")
+        for record in records:
+            if len(records) > 1:
+                typer.echo(f"Run {record.run_key}")
+            for score in scores:
+                if score.run_id == record.id:
+                    better = f"{direction(score.metric)} is better"
+                    typer.echo(f"{score.metric} on test: {score.value:.6g} ({better})")
+        for record in records:
+            executor.try_publish(record)
 
 
 RequestId = Annotated[
@@ -786,14 +808,16 @@ def ui(
 
 def _open_run(name: str) -> tuple[Executor, Run]:
     settings = load_settings()
-    engine = connect(settings.database_url.get_secret_value())
+    engine = _engine(settings)
     with Session(engine) as session:
         record = _find_run(session, name)
     return _executor(settings, engine), record
 
 
-def _engine() -> Engine:
-    return connect(load_settings().database_url.get_secret_value())
+def _engine(settings: Settings | None = None, *, read_only: bool = False) -> Engine:
+    """The database, checked. Every command opens it here, before it does anything else with it."""
+    url = (settings or load_settings()).database_url.get_secret_value()
+    return open_database(url, read_only=read_only)
 
 
 def _models(settings: Settings) -> "graph.Models":
@@ -1061,10 +1085,10 @@ def _executor(settings: Settings, engine: Engine) -> Executor:
     )
 
 
-def _report(record: Run) -> None:
+def _report(engine: Engine, record: Run) -> None:
     reason = f": {record.status_reason}" if record.status_reason else ""
     typer.echo(f"Status: {record.status}{reason} (attempt {record.attempt})")
-    with Session(_engine()) as session:
+    with Session(engine) as session:
         experiment = current(session, record.id).experiment
     typer.echo(f"Outcome: {experiment.status}")
     typer.echo(f"Cost: ${record.cost_usd:.2f}")

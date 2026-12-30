@@ -54,6 +54,7 @@ from agentic_ml_team.store import (
     Run,
     lock_run,
 )
+from agentic_ml_team.untrusted import is_plain_folder
 from agentic_ml_team.worker import Limits
 
 # What the folds' models train for, whatever metric the data is frozen with: the acceptance rule
@@ -169,7 +170,8 @@ def _score_fold(
     """Train on the other folds, and record this fold's probabilities and losses. Without
     ``experiment_id``, they are those of the run's own experiment. Returns the losses, how long
     training took and whether the time limit cut it off. A proposal's fit whose code changed the
-    time limit is invalid: that raises ``FitError``, and nothing is scored.
+    time limit is invalid, and so is any fit that left no regular package folder: that raises
+    ``FitError``, and nothing is scored.
     """
     held_out = folds.rows_in(fold)
     labels = table.column(rules.target)
@@ -187,11 +189,20 @@ def _score_fold(
             experiment_id=experiment_id,
         )  # fmt: skip
     limit_s, by_agent = training.time_limit_s, experiment_id is not None
+    artifacts = fit.output / "package"
+    invalid: tuple[Outcome, str] | None = None
     if by_agent and (problem := baseline.limit_problem(fit.output, limit_s)):
         why = f"was invalid, so it was not scored: {problem}"
-        _record_failure(engine, run, fit, Outcome.IMPLEMENTATION_FAILED, why, "its training " + why)
+        invalid = Outcome.IMPLEMENTATION_FAILED, why
+    elif not is_plain_folder(artifacts):
+        # The training wrote it, so it could be a link to the labels, which the scoring job would
+        # then be given.
+        why = "left no regular package folder, so it was not scored"
+        invalid = Outcome.INVALID_PACKAGE, why
+    if invalid is not None:
+        cause, why = invalid
+        _record_failure(engine, run, fit, cause, why, f"its training {why}")
         raise FitError(f"training on fold {fold + 1} with seed {seed} {why}")
-    artifacts = fit.output / "package"
     try:
         probabilities = evaluator.probabilities(
             package, artifacts, table, held_out, rules.target, classes

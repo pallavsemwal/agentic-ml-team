@@ -56,7 +56,7 @@ def draft(hypothesis: str, change: dict[str, Any], *findings: str) -> ProposalDr
 
 
 def other(description: str) -> dict[str, Any]:
-    return {"type": "other", "description": description}
+    return {"type": "other", "columns": [], "description": description}
 
 
 def candidate(name: str, cost: str, *findings: str, explained: bool = False) -> Candidate:

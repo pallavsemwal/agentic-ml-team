@@ -45,7 +45,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `kaggle_data.py`, `uci_data.py` | `mlteam data fetch`: Kaggle competitions, and Adult Income and Bank Marketing from UCI |
 | `splits.py`, `frozen.py` | Make the splits and folds; check they have not changed |
 | `evaluator.py` | Runs a model package and reads its predictions |
-| `scoring.py` | Freezes the rules; records validation and test scores |
+| `scoring.py` | Freezes the rules; records validation scores, and the test scores of the one opening |
 | `cross_validation.py` | Fits and scores every fold and seed; lineage and champion 1 |
 | `noise.py` | Row noise, seed noise and standard error |
 | `thresholds.py` | The smallest gain and guard limits from a dataset's seed noise |
@@ -74,6 +74,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | Module | What it does |
 | --- | --- |
 | `store.py` | The Postgres tables |
+| `schema.py` | Checks that the database is at the newest migration, before a command or the page uses it |
 | `jobs.py` | Experiments, logical jobs, attempts and results |
 | `notebook.py` | The lab notebook: `record` adds an entry; the compact view and the searches read it |
 | `spend.py` | Costs and caps |
