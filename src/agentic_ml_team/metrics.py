@@ -15,6 +15,8 @@ import pyarrow as pa
 import pyarrow.types as pt
 from sklearn import metrics as sk
 
+from agentic_ml_team.retrieval_metrics import ndcg_at_10_losses, recall_at_100_losses
+
 
 class MetricError(ValueError):
     """The labels or predictions do not suit the metric."""
@@ -141,6 +143,10 @@ register(MetricPlugin("log_loss", Direction.LOWER, Unit.ROW, _log_loss))
 register(MetricPlugin("brier", Direction.LOWER, Unit.ROW, _brier))
 register(MetricPlugin("accuracy", Direction.HIGHER, Unit.ROW, _wrong))
 ROW_LOSSES = losses_by(Unit.ROW)
+
+# From each query's ranked passages and its relevance labels.
+register(MetricPlugin("ndcg_at_10", Direction.HIGHER, Unit.QUERY, ndcg_at_10_losses))
+register(MetricPlugin("recall_at_100", Direction.HIGHER, Unit.QUERY, recall_at_100_losses))
 
 
 def mean_score(metric: str, losses: np.ndarray) -> float:

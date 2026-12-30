@@ -49,7 +49,8 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `cross_validation.py` | Fits and scores every fold and seed; lineage and champion 1 |
 | `noise.py` | Row noise, seed noise and standard error |
 | `thresholds.py` | The smallest gain and guard limits from a dataset's seed noise |
-| `metrics.py` | accuracy, f1_macro, roc_auc, mae, rmse |
+| `metrics.py` | `METRICS`, those that data is frozen with: accuracy, f1_macro, roc_auc, mae, rmse. `PLUGINS`, those that the gate can use: a loss for each row, query or fold |
+| `retrieval_metrics.py` | nDCG@10 and recall@100 for each query, as BEIR computes them |
 | `approvals.py` | Approval and budget requests, your answers, and what each covers |
 
 **The proposal loop**
@@ -101,6 +102,6 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | The order of steps | `STEPS` and `_build` in `graph.py`; for the loop, `LOOP_STEPS` and `_build` in `loop.py` |
 | A setting | `config.py`, `.env.example` and the main README |
 | A table | `store.py`, plus a new file in `migrations/versions/` |
-| A metric | `METRICS` in `metrics.py` |
+| A metric | `METRICS` in `metrics.py`; for the gate, `register` a `MetricPlugin` there |
 | How a proposal is accepted | `POLICIES` in `acceptance.py`, after reading [ADR 0007](../adr/0007-acceptance-and-caps.md) |
 | A host a sandbox may reach | `network.py`, after reading [ADR 0006](../adr/0006-network-policy.md) |
