@@ -7,11 +7,11 @@
 | `uv run pytest` | Often. Under a minute; needs no Docker, Postgres or key |
 | `uv run pytest tests/test_llm.py` | For the file you are changing. Runs its slow tests too |
 | `uv run pytest --full` | Rarely. CI runs everything for you |
-| `uv run pytest -m gate` | Only when a ticket asks. Needs Docker, Postgres and a Kaggle key |
+| `uv run pytest -m gate` | Only when a ticket asks. Needs Docker, Postgres and a Kaggle key in `~/.kaggle` |
 
 Slow tests need Docker running and Postgres started: `docker compose up -d --wait postgres`. They
 use a throwaway database, so your runs are safe. Tests talk to fake Claude and OpenAI servers, so
-they cost nothing.
+they cost nothing. From your `.env` they use only `MLTEAM_DATABASE_URL`, to find the Postgres server.
 
 If a quick test fails with "mark the test @pytest.mark.slow", it used Docker or Postgres and needs
 that marker.

@@ -157,7 +157,6 @@ def test_malformed_reply_is_refused(content: dict[str, Any], problem: str) -> No
 
 def test_model_is_a_setting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql://unused")
-    monkeypatch.setenv("MLTEAM_LEAD_MODEL", "")
     assert load_settings().lead_model == MODEL
     monkeypatch.setenv("MLTEAM_LEAD_MODEL", "openai:some-model")
     assert load_settings().lead_model == "openai:some-model"

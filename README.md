@@ -474,7 +474,8 @@ The phase 0 gate checks the foundations on real data. It fetches Titanic with
 - a package looking for test labels, secrets or the network finds none, and a probe that does
   find something fails the run.
 
-It needs Postgres, Docker and a Kaggle key, and is not part of CI:
+It needs Postgres, Docker and a Kaggle key in `~/.kaggle` (`access_token` or `kaggle.json`; tests do
+not read keys from `.env`), and is not part of CI:
 
 ```sh
 uv run pytest -m gate
@@ -505,6 +506,9 @@ that starts Docker or connects to Postgres fails at once and asks to be marked s
 set takes under a minute; the full set takes much longer. Naming files, tests or
 a `-m` expression runs exactly what is named, so `uv run pytest tests/test_run.py` runs that file's
 slow tests too. CI always runs the full set.
+
+Tests get the default settings: they do not see `.env`, or settings and keys in your shell. The one
+exception is `MLTEAM_DATABASE_URL`, for the server that holds their throwaway databases.
 
 Before a full run, or any run of slow tests, start Postgres (a native server will do); Docker must
 be running too, except for `tests/test_local.py`:

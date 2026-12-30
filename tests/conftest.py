@@ -1,6 +1,7 @@
 """Fixtures. Tests use a real Postgres: a native server, or ``docker compose up -d --wait``.
 
-The server comes from ``MLTEAM_DATABASE_URL``, in the environment or ``.env``.
+The server comes from ``MLTEAM_DATABASE_URL``, in the environment or ``.env``. Nothing else does:
+tests get the default settings, wherever they run (``no_developer_settings``).
 
 ``uv run pytest`` is the quick set: tests marked ``slow`` are left out. Naming tests, files or a
 ``-m`` expression runs what is named, slow or not. ``uv run pytest --full`` runs every test, as
@@ -20,12 +21,12 @@ import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
+from dotenv import dotenv_values
 from mlflow import MlflowClient
-from sqlalchemy import Engine, make_url, text
+from sqlalchemy import URL, Engine, make_url, text
 from typer.testing import CliRunner
 
 from agentic_ml_team.cli import app
-from agentic_ml_team.config import load_settings
 from agentic_ml_team.store import connect
 from fake_claude import FakeClaude, serve
 from fake_openai import FakeOpenAi
@@ -36,6 +37,11 @@ ROOT = Path(__file__).parent.parent
 # A test that uses these needs Postgres, or MLflow in Docker, so it is slow without saying so.
 SLOW_FIXTURES = {"migrated_url", "mlflow_server"}
 DEFAULT_MARKS = "not gate"  # addopts in pyproject.toml
+
+# Settings and keys that a developer may have in the shell.
+DEVELOPER_SETTINGS = (
+    "MLTEAM_", "MLFLOW_", "ANTHROPIC_", "OPENAI_", "KAGGLE_", "LANGSMITH_", "LANGCHAIN_",
+)  # fmt: skip
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -103,6 +109,35 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(pytest.mark.xdist_group("mlflow"))
 
 
+def postgres_address() -> str | None:
+    """The one setting tests take from the developer: the server for the throwaway databases."""
+    name = "MLTEAM_DATABASE_URL"
+    return os.environ.get(name) or dotenv_values(".env", encoding="utf-8").get(name) or None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_developer_settings(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str | None]:
+    """Tests, and the commands they start, see neither ``.env`` nor the shell's settings and keys.
+
+    ``.env`` is read from the current folder, so the session runs in an empty one. Relative paths
+    (``runs``, ``data``) end up there too. Without an address for MLflow, nothing is sent to one.
+    """
+    address = postgres_address()
+    with pytest.MonkeyPatch.context() as patch:
+        for name in list(os.environ):
+            if name.upper().startswith(DEVELOPER_SETTINGS):
+                patch.delenv(name)
+        patch.chdir(tmp_path_factory.mktemp("no-dotenv"))
+        yield address
+
+
+@pytest.fixture(scope="session")
+def postgres_server(no_developer_settings: str | None) -> URL:
+    if no_developer_settings is None:
+        pytest.fail("set MLTEAM_DATABASE_URL in .env; .env.example shows how", pytrace=False)
+    return make_url(no_developer_settings)
+
+
 @pytest.fixture(autouse=True)
 def quick_tests_stay_quick(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """In a quick run, a test that starts Docker or connects to Postgres fails at once."""
@@ -129,7 +164,7 @@ def quick_tests_stay_quick(request: pytest.FixtureRequest, monkeypatch: pytest.M
 
 @pytest.fixture(autouse=True)
 def docker_backend(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tests use the Docker backend unless they ask for another, whatever .env says."""
+    """Tests use the Docker backend unless they ask for another."""
     monkeypatch.setenv("MLTEAM_WORKER_BACKEND", "docker")
 
 
@@ -142,9 +177,9 @@ def constant_baseline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(scope="session")
-def migrated_url() -> Iterator[str]:
+def migrated_url(postgres_server: URL) -> Iterator[str]:
     """A throwaway database, so tests never touch recorded runs."""
-    server = make_url(load_settings().database_url.get_secret_value())
+    server = postgres_server
     name = f"mlteam_test_{uuid4().hex}"
     url = server.set(database=name).render_as_string(hide_password=False)
     admin = connect(server.render_as_string(hide_password=False)).execution_options(
@@ -203,7 +238,7 @@ def openai_api(openai_server: FakeOpenAi, monkeypatch: pytest.MonkeyPatch) -> Fa
 def db(
     migrated_url: str,
     claude: FakeClaude,
-    openai_api: FakeOpenAi,  # so that no test can reach the real API with the key in .env
+    openai_api: FakeOpenAi,  # so that no test with a database can reach the real API
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[Engine]:
     monkeypatch.setenv("MLTEAM_DATABASE_URL", migrated_url)
@@ -251,12 +286,14 @@ def freeze(db: Engine, runs_root: Path) -> Callable[[Path, str], None]:
 
 
 @pytest.fixture(scope="session")
-def mlflow_server() -> Iterator[str]:
+def mlflow_server(no_developer_settings: str | None) -> Iterator[str]:
     """A throwaway MLflow from compose.yaml, so tests never add to the real one."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    compose = ["docker", "compose", "--project-name", f"mlteam-test-{uuid4().hex[:8]}"]
+    # The example's placeholders, or Compose would read .env.
+    compose = ["docker", "compose", "--env-file", str(ROOT / ".env.example")]
+    compose += ["--project-name", f"mlteam-test-{uuid4().hex[:8]}"]
     env = {**os.environ, "MLFLOW_PORT": str(port)}
     try:
         subprocess.run([*compose, "up", "-d", "--wait", "mlflow"], cwd=ROOT, env=env, check=True)
