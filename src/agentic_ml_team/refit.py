@@ -9,6 +9,9 @@ The refit comes before the approval, so that the user approves exactly the packa
 It is recorded as a logical job of the champion's experiment, so it happens once. It leaves nothing
 in the lab notebook, which agents read.
 
+An agent wrote the code of such a champion, so a backend without a sandbox is refused before any of
+that (ADR 0011).
+
 A baseline that is still the champion is scored with the run's own package, as before.
 """
 
@@ -45,6 +48,12 @@ from agentic_ml_team.store import (
 )
 from agentic_ml_team.worker import Limits
 
+NO_SANDBOX = (
+    "champion {} came from a proposal. Agents write such code, and it runs only in a sandbox "
+    "(ADR 0011).\nStart Docker Desktop, set MLTEAM_WORKER_BACKEND=docker in .env and repeat the "
+    "command. Nothing was trained, and the test set stays sealed"
+)
+
 # The first of the seeds that the champion was cross-validated with.
 SEED = 0
 
@@ -67,8 +76,17 @@ def score_champion(
     scoring.check_sealed(engine, evaluation_dir, run)
     # A campaign that is still running could make another champion meanwhile.
     with graph._run_lock(engine, run.id, waiting):
+        _require_sandbox(engine, executor, run)
         refit = _refit(engine, executor, evaluation_dir, run, data, limits, say)
         return scoring.score_test_set(engine, evaluation_dir, evaluator, run=run, refit=refit)
+
+
+def _require_sandbox(engine: Engine, executor: Executor, run: Run) -> None:
+    """Refuse to run a champion that came from a proposal outside a sandbox, trained or not."""
+    with Session(engine) as session:
+        champion = scoring.latest_champion(session, run.id)
+        if champion is not None and champion.number > 1 and not executor.sandboxed:
+            raise ScoringError(NO_SANDBOX.format(champion.number))
 
 
 def _refit(
