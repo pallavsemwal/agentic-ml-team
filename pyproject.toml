@@ -57,7 +57,9 @@ platform = "linux" # as in CI and in the containers
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["autogluon.*", "pandas.*", "pyarrow.*", "sklearn.*"]
+module = [
+    "autogluon.*", "pandas.*", "pyarrow.*", "sentence_transformers.*", "sklearn.*", "torch.*",
+]
 ignore_missing_imports = true
 
 [dependency-groups]

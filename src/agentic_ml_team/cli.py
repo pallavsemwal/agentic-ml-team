@@ -143,6 +143,50 @@ def data_fetch(
         )
 
 
+models_app = typer.Typer(help="Pretrained models that jobs start from.", no_args_is_help=True)
+app.add_typer(models_app, name="models")
+
+
+@models_app.command("fetch")
+def models_fetch(
+    model: Annotated[str, typer.Argument(help="Such as bge-small-en-v1.5.")],
+    overwrite: Annotated[
+        bool, typer.Option(help="Replace files of the model that changed locally.")
+    ] = False,
+) -> None:
+    """Download a pretrained model into the model cache, which jobs see read-only.
+
+    Only models that mlteam lists can be fetched, each at a fixed revision with known hashes.
+    """
+    from agentic_ml_team.model_cache import fetch_model, load_model_settings
+
+    with _explain_errors():
+        settings = load_model_settings()
+        fetched = fetch_model(
+            settings.models_dir, model, timeout_s=settings.models_timeout_s, overwrite=overwrite
+        )
+    typer.echo(f"Fetched {model} into {fetched.folder}")
+    typer.echo(f"Version: {fetched.version[:12]}")
+
+
+@app.command("gpu-check")
+def gpu_check() -> None:
+    """Run a smoke job that encodes 10,000 passages on the GPU, and report its time and memory.
+
+    Needs Docker and the model cache: mlteam models fetch bge-small-en-v1.5. The first time, it
+    builds the neural base image, which is several GB.
+    """
+    from agentic_ml_team import gpu_check as check
+    from agentic_ml_team.model_cache import load_model_settings
+    from agentic_ml_team.packages import neural_base_image
+
+    with _explain_errors():
+        models_dir = load_model_settings().models_dir
+        report = check.gpu_check(DockerWorker(), neural_base_image(), models_dir)
+    for name, value in report.items():
+        typer.echo(f"  {name}: {value}")
+
+
 @app.command()
 def version() -> None:
     """Print the installed version."""
