@@ -72,7 +72,7 @@ step LangGraph saves it to Postgres; this is called a checkpoint.
 
 ## When something goes wrong
 
-`mlteam ui` shows a run's steps, agent calls, errors and logs as it goes.
+`mlteam ui --debug` shows a run's steps, agent calls, errors and logs as it goes.
 
 | What | Result |
 | --- | --- |

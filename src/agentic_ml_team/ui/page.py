@@ -1,4 +1,4 @@
-"""The debug page. Streamlit runs this file; start it with ``mlteam ui``.
+"""The debug page. Streamlit runs this file; start it with ``mlteam ui --debug``.
 
 Text from agents, jobs and briefs is shown with ``st.code``, never as Markdown: Markdown could
 load an image from another server, or pass for part of the page.

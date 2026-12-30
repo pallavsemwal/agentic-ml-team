@@ -1,8 +1,8 @@
 """Approval gates and budget requests: what waits for the user, and what the user decided.
 
 Code files a request here, for what an agent wants to do. Only the user answers it, with
-``mlteam approve`` or ``mlteam reject``: ``decide`` is the one function that does, and
-``tools`` keeps it from agents.
+``mlteam approve`` or ``mlteam reject``, or with a click on the page of ``mlteam ui``: ``decide`` is
+the one function that does, and ``tools`` keeps it from agents.
 
 **What an answer covers.** A request holds the gate, its subject and a hash of exactly what would
 be done: the change, the code and settings it starts from and leads to, and its cost. An approval
@@ -49,7 +49,15 @@ from agentic_ml_team.policy import BlockReason, Review
 from agentic_ml_team.proposals import GatedAction
 from agentic_ml_team.spec import TrainingSettings
 from agentic_ml_team.spend import Caps, month_left, remaining
-from agentic_ml_team.store import Decision, Experiment, Outcome, ProposalRecord, Run, lock_run
+from agentic_ml_team.store import (
+    Champion,
+    Decision,
+    Experiment,
+    Outcome,
+    ProposalRecord,
+    Run,
+    lock_run,
+)
 
 # The step that requests and answers have in the lab notebook.
 STEP = "approval"
@@ -323,6 +331,48 @@ def waiting_requests(engine: Engine, run_id: UUID) -> Sequence[Decision]:
 def waiting_request(engine: Engine, run_id: UUID) -> Decision | None:
     """The oldest of them."""
     return next(iter(waiting_requests(engine, run_id)), None)
+
+
+@dataclass(frozen=True)
+class Pending:
+    """A request that waits, with what the user needs to know to answer it."""
+
+    run_id: UUID
+    run_key: str
+    request: Decision
+    champion: int | None  # The run's latest, by its number. None if it has none yet.
+    hypothesis: str | None  # What the champion changed.
+    cost_usd: Decimal | None  # Of the proposal it is about. None if it is about something else.
+
+
+def all_waiting(engine: Engine) -> list[Pending]:
+    """What every run waits for, oldest first."""
+    latest = (
+        select(Champion.run_id, func.max(Champion.number).label("number"))
+        .group_by(Champion.run_id)
+        .subquery()
+    )
+    query = (
+        select(
+            Decision, Run.run_key, Champion.number, Experiment.hypothesis, ProposalRecord.cost_usd
+        )
+        .join(Run, Run.id == Decision.run_id)
+        .outerjoin(latest, latest.c.run_id == Run.id)
+        .outerjoin(Champion, (Champion.run_id == Run.id) & (Champion.number == latest.c.number))
+        .outerjoin(Experiment, Experiment.id == Champion.experiment_id)
+        .outerjoin(
+            ProposalRecord,
+            (ProposalRecord.run_id == Run.id)
+            & (func.concat("P", ProposalRecord.number) == Decision.subject),
+        )
+        .where(*_waiting())
+        .order_by(Decision.id)
+    )
+    with Session(engine) as session:
+        return [
+            Pending(request.run_id, run_key, request, champion, hypothesis, cost)
+            for request, run_key, champion, hypothesis, cost in session.execute(query)
+        ]
 
 
 def decide(
