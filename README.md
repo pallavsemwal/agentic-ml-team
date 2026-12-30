@@ -693,6 +693,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/encoders.py` | Running encoder packages, checking their vectors and ranking passages |
 | `src/agentic_ml_team/scoring.py` | Frozen evaluation rules and recorded scores |
 | `src/agentic_ml_team/cross_validation.py` | A fit per fold and seed, per-row losses, lineage, champion 1 |
+| `src/agentic_ml_team/retrieval_metrics.py` | nDCG@10 and recall@100 for each query |
 | `src/agentic_ml_team/noise.py` | Row and seed noise of per-row losses |
 | `src/agentic_ml_team/approvals.py` | Approval requests and the user's decisions |
 | `src/agentic_ml_team/store.py` | Postgres persistence |
