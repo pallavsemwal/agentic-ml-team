@@ -319,7 +319,7 @@ def test_only_jobs_that_need_the_gpu_get_it_and_all_of_them_count(
     assert (placing.gpu, placing.models) == (False, None)
     assert all(job.gpu and job.models == (tmp_path / "models").resolve() for job in others)
     assert {job.image for job in worker.fits} == {"neural-image"}
-    assert {job.limits for job in worker.fits} == {Limits(6144, 4, 900 + neural.OVERHEAD_S)}
+    assert {job.limits for job in worker.fits} == {Limits(3072, 4, 900 + neural.OVERHEAD_S)}
     # A fit of 60 s, as the stand-in says, and then a real moment for its encoding.
     assert all(60 < fit["gpu_s"] < 90 for fit in query(db, FITS))
     [own] = query(

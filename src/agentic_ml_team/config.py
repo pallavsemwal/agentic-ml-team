@@ -113,7 +113,7 @@ class Settings(BaseSettings):
     # The baseline fine-tune of a retrieval run (`neural`), and what each of its jobs with the GPU
     # may use. The time limit is for the training script of one fit. Another one makes a new run.
     neural_time_limit_s: int = Field(default=900, ge=1)
-    neural_memory_mb: int = Field(default=6144, ge=1024)
+    neural_memory_mb: int = Field(default=3072, ge=1024)
     neural_cpus: float = Field(default=4, gt=0)
 
     # Limits for each job a worker runs. The local backend enforces only the time limit.

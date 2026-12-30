@@ -407,7 +407,7 @@ Git; never commit credentials.
 | `MLTEAM_BASELINE_TIME_LIMIT_S` | The longest AutoGluon may train, in seconds: a [safety cap](#cross-validation-and-noise). Default: 120 |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
 | `MLTEAM_GPU_CAP_H`, `MLTEAM_GPU_FIT_LIMIT_S` | The GPU hours of one run, and the longest that one job may hold the GPU, in seconds. Defaults: 6 and 1800 |
-| `MLTEAM_NEURAL_TIME_LIMIT_S`, `MLTEAM_NEURAL_MEMORY_MB`, `MLTEAM_NEURAL_CPUS` | The longest that one fine-tune may train, in seconds, and what each GPU job of a retrieval run may use. Another time limit makes a new run. Defaults: 900, 6144 and 4 |
+| `MLTEAM_NEURAL_TIME_LIMIT_S`, `MLTEAM_NEURAL_MEMORY_MB`, `MLTEAM_NEURAL_CPUS` | The longest that one fine-tune may train, in seconds, and what each GPU job of a retrieval run may use. Another time limit makes a new run. Defaults: 900, 3072 and 4 |
 | `MLTEAM_BUDGET_REQUEST_EXPIRY_H` | Hours a run's request for more budget waits for you. Default: 24 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DIAGNOSE_*` | What `mlteam diagnose` looks for and reports. See `.env.example` |
