@@ -25,7 +25,10 @@ BEGIN
         RAISE EXCEPTION 'test scores can be added only in the transaction that opens the test set'
             USING ERRCODE = 'integrity_constraint_violation';
     END IF;
-    RETURN NULL;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
 END
 $$
 """
@@ -99,7 +102,7 @@ def upgrade() -> None:
 
     op.execute(GUARD_SCORES)
     op.execute(
-        "CREATE TRIGGER guard_test_scores AFTER INSERT OR UPDATE OR DELETE ON scores "
+        "CREATE TRIGGER guard_test_scores BEFORE INSERT OR UPDATE OR DELETE ON scores "
         "FOR EACH ROW EXECUTE FUNCTION guard_test_scores()"
     )
     op.execute(GUARD_OPENINGS)

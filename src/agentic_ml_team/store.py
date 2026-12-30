@@ -617,8 +617,8 @@ class Score(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # On the test set, the loss of each row, in the order of the sealed file, so that two champions
     # can be compared row by row. Null if the metric has none (``metrics.ROW_LOSSES``) or the
-    # package gave no probabilities. No agent may ever get these.
-    row_losses: Mapped[list[float] | None] = mapped_column(ARRAY(Double))
+    # package gave no probabilities. No agent may ever get these, so they are loaded only on demand.
+    row_losses: Mapped[list[float] | None] = mapped_column(ARRAY(Double), deferred=True)
 
 
 class Cost(Base):
