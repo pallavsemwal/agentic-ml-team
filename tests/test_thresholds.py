@@ -8,7 +8,7 @@ import pytest
 
 from agentic_ml_team.config import ConfigError, Settings, load_settings
 from agentic_ml_team.store import DatasetThreshold
-from agentic_ml_team.thresholds import NoiseRule, describe, resolve
+from agentic_ml_team.thresholds import NoiseRule, describe, resolve, too_few_seeds
 
 
 def measured(**noise: float) -> dict[str, DatasetThreshold]:
@@ -31,7 +31,7 @@ def no_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql://unused")
     for name in (
         "MIN_GAIN", "GUARD_HARD_LIMITS", "GUARD_METRICS", "PRIMARY_METRIC",
-        "THRESHOLD_MULTIPLIER", "THRESHOLD_FLOOR",
+        "THRESHOLD_MULTIPLIER", "THRESHOLD_FLOOR", "THRESHOLD_MIN_SEEDS", "CV_SEEDS", "N_SEEDS",
     ):  # fmt: skip
         monkeypatch.delenv(f"MLTEAM_{name}", raising=False)
 
@@ -82,3 +82,38 @@ def test_nothing_measured_leaves_the_settings_as_they_are() -> None:
     assert describe(settings, {}) == [
         "min_gain, log loss: not set", "Guard limit, accuracy: not set",
     ]  # fmt: skip
+
+
+def test_default_settings_lead_to_a_campaign_that_can_start() -> None:
+    settings = load_settings()
+    seeds = min(settings.cv_seeds, settings.n_seeds)
+    assert too_few_seeds(settings, seeds, settings.n_seeds) is None
+
+
+def test_too_few_seeds_say_what_to_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    more = too_few_seeds(load_settings(), 2, 5)
+    assert more is not None
+    assert "MLTEAM_CV_SEEDS=5" in more and "another --seed" in more
+    assert "MLTEAM_MIN_GAIN" in more and "MLTEAM_GUARD_HARD_LIMITS" in more
+    # More seeds than are frozen cannot be had.
+    fewer = too_few_seeds(load_settings(), 3, 3)
+    assert fewer is not None
+    assert "MLTEAM_THRESHOLD_MIN_SEEDS=3" in fewer and "MLTEAM_CV_SEEDS=5" not in fewer
+    assert "MLTEAM_MIN_GAIN" in fewer
+    none = too_few_seeds(load_settings(), 1, 1)
+    assert none is not None and "fewer than 2" in none
+
+    # Every limit has to be set by hand, not only one of them.
+    monkeypatch.setenv("MLTEAM_MIN_GAIN", "0")
+    assert too_few_seeds(load_settings(), 2, 5) == more
+    monkeypatch.setenv("MLTEAM_GUARD_HARD_LIMITS", "accuracy=0.01")
+    assert too_few_seeds(load_settings(), 2, 5) is None
+
+
+def test_the_fewest_seeds_are_a_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MLTEAM_THRESHOLD_MIN_SEEDS", "3")
+    assert NoiseRule.from_settings(load_settings()).min_seeds == 3
+    assert too_few_seeds(load_settings(), 3, 5) is None
+    monkeypatch.setenv("MLTEAM_THRESHOLD_MIN_SEEDS", "1")  # One seed has no seed noise.
+    with pytest.raises(ConfigError, match="MLTEAM_THRESHOLD_MIN_SEEDS"):
+        load_settings()

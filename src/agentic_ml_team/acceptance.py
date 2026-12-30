@@ -25,8 +25,8 @@ from agentic_ml_team.proposals import Proposal
 from agentic_ml_team.store import Outcome
 
 _NOT_MEASURED = (
-    "It comes from the seed noise of the dataset's baseline, which needs at least 2 seeds "
-    "(MLTEAM_CV_SEEDS). Make such a baseline, or set it yourself"
+    "It comes from the seed noise of the dataset's baseline, which needs at least "
+    "MLTEAM_THRESHOLD_MIN_SEEDS seeds (MLTEAM_CV_SEEDS). Make such a baseline, or set it yourself"
 )
 
 

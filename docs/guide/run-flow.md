@@ -34,7 +34,7 @@ The last step of a run trains and scores on the folds.
 | **baseline** | The baseline builder picks a preset, a time limit and columns to drop, with reasons, from what the settings allow | `_baseline` in `graph.py`, limits in `baseline.py` |
 | **run** | A container with no network gets the training rows, read-only, trains AutoGluon and writes a package: `predict.py`, `requirements.txt` and the model. `mlteam` builds it into a Docker image | `autogluon_baseline/train.py`, `execution.py`, `packages.py` |
 | **evaluate** | The evaluator runs that image, with no network, on validation rows without the target. It compares the predictions with the labels and saves the score | `evaluator.py`, `scoring.py` |
-| **cross_validate** | For each fold and each of the first `MLTEAM_CV_SEEDS` frozen seeds (2 by default), trains on the other folds, then has the evaluator run the package with that model on the fold's rows. Saves probabilities and per-row losses | `cross_validation.py`, `noise.py` |
+| **cross_validate** | For each fold and each of the first `MLTEAM_CV_SEEDS` frozen seeds (5 by default), trains on the other folds, then has the evaluator run the package with that model on the fold's rows. Saves probabilities and per-row losses | `cross_validation.py`, `noise.py` |
 
 These agents never see values from the data. With `--package`, the run skips detect and baseline.
 

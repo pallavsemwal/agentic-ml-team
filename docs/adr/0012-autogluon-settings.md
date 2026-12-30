@@ -14,7 +14,7 @@ Trade-off: the environment is about 800 MB. This is not yet the coding node of A
 
 ## Cross-validation (added Dec 25, 2026, #37)
 
-After the holdout score, the same settings train once per frozen fold and seed, using the first `MLTEAM_CV_SEEDS` seeds (2).
+After the holdout score, the same settings train once per frozen fold and seed, using the first `MLTEAM_CV_SEEDS` seeds (5; 2 until #135).
 
 - The fits train for log loss, not the frozen metric, because the acceptance rule compares probabilities (ADR 0007). Log loss also serves Brier, which AutoGluon does not offer.
 - The seed sets AutoGluon's own holdout rows and its models. By default AutoGluon seeds everything with 0, so without this seed noise would be zero.

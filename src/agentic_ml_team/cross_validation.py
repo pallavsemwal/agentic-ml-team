@@ -487,7 +487,7 @@ def _crown(engine: Engine, run: Run, noise_rule: thresholds.NoiseRule) -> None:
         keep_thresholds(session, found, noise_rule)
         if session.get(Champion, (run.id, 1)) is None:
             session.add(Champion(run_id=run.id, number=1, experiment_id=experiment.id))
-            measured = thresholds.stored(session, run.data_hash)
+            measured = thresholds.stored(session, run.data_hash, noise_rule)
             limits = (
                 f". The smallest gain, or limit as a guard, on this dataset: "
                 f"{thresholds.summary(measured)}"
@@ -505,11 +505,25 @@ def _crown(engine: Engine, run: Run, noise_rule: thresholds.NoiseRule) -> None:
 
 
 def keep_thresholds(session: Session, found: "Report", rule: thresholds.NoiseRule) -> None:
-    """Store what the baseline's noise means for its dataset, unless that is known. A baseline with
-    fits that the time limit cut off is never compared, so it sets nothing either.
+    """Store what the baseline's noise means for its dataset, unless that is known as well or better
+    (``thresholds.keep``). A baseline with fits that the time limit cut off is never compared, so it
+    sets nothing either.
     """
     if not found.cut_off:
         thresholds.keep(session, found.experiment, found.noise, rule)
+
+
+def replace_thresholds(
+    session: Session, experiment: Experiment, rule: thresholds.NoiseRule
+) -> None:
+    """Store what the noise of a champion without its leaks means for its dataset, in place of what
+    is there. Every fold and seed of it must be scored.
+    """
+    assert experiment.parent_id is not None, "a baseline does not replace what is there"
+    noise = {
+        metric: measure(loss_table(session, experiment.id, metric)[1]) for metric in ROW_LOSSES
+    }
+    thresholds.keep(session, experiment, noise, rule)
 
 
 def _note_result(session: Session, found: "Report") -> None:

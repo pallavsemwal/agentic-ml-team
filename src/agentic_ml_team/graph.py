@@ -108,7 +108,7 @@ class Team:
     # What the baseline builder may choose for AutoGluon. None: it chooses a constant instead.
     options: baseline.Options | None = None
     # How many of the frozen seeds cross-validation uses.
-    cv_seeds: int = 2
+    cv_seeds: int = 5
     # What the baseline's noise means for the dataset's smallest gain and guard limits.
     noise_rule: NoiseRule = field(default_factory=NoiseRule)
     # Tells the user how a long step is getting on.

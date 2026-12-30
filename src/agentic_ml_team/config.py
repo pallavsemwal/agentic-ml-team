@@ -44,8 +44,8 @@ class Settings(BaseSettings):
     n_seeds: int = Field(default=5, ge=1)
     group_column: str | None = None
     # How many of the frozen seeds a run uses, from the first. Fixed when its cross-validation
-    # starts. Seed noise needs at least 2.
-    cv_seeds: int = Field(default=2, ge=1)
+    # starts. By default all of them, as `threshold_min_seeds` says.
+    cv_seeds: int = Field(default=5, ge=1)
 
     # When a campaign of proposals ends (`policy`; ADR 0007). A repeat or near-repeat of
     # an earlier proposal is refused, which does not use up one of `max_proposals`.
@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     # campaign's chance of accepting a change that is only noise. `min_gain`, in units of the
     # primary metric, and a hard limit for each guard come from the dataset's measured seed noise
     # (`thresholds`): `threshold_multiplier` times that noise, and at least `threshold_floor`.
-    # Setting them here overrides that.
+    # Fewer than `threshold_min_seeds` seeds measure nothing. Setting them here overrides that.
     accept_policy: str = "statistical"
     primary_metric: str = "log_loss"
     screen_seeds: int = Field(default=1, ge=1)
@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     guard_hard_limits: Annotated[dict[str, Limit], NoDecode] = {}
     threshold_multiplier: float = Field(default=3, gt=0, allow_inf_nan=False)
     threshold_floor: float = Field(default=0.0005, ge=0, allow_inf_nan=False)
+    threshold_min_seeds: int = Field(default=5, ge=2)
 
     # The most entries `mlteam notebook search` shows.
     notebook_limit: int = Field(default=50, ge=1)

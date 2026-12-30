@@ -544,7 +544,7 @@ class EvaluationRules(Base):
 
 class DatasetThreshold(Base):
     """How much of a change in one metric is worth noticing on a dataset version, from the seed
-    noise of its first complete baseline. Never changed once written. ``thresholds`` explains it.
+    noise of one of its baselines or champions. ``thresholds`` says which, and when it changes.
     """
 
     __tablename__ = "dataset_thresholds"
@@ -561,7 +561,7 @@ class DatasetThreshold(Base):
         primary_key=True,
     )
     metric: Mapped[str] = mapped_column(Text, primary_key=True)
-    # The baseline that was measured, and with how many seeds.
+    # What was measured, and with how many seeds. Only a baseline has no parent.
     experiment_id: Mapped[UUID] = mapped_column(
         ForeignKey("experiments.id", name="fk_dataset_thresholds_experiment_id")
     )
