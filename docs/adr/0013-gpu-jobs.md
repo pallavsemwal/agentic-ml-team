@@ -13,3 +13,12 @@ A job can ask for this machine's GPU and for the model cache. Nothing else about
 
 Why: FiQA is public, so a training job with a network could fetch the answers. Weights must therefore come from somewhere the job cannot reach by itself.
 Trade-off: a new start model needs a code change that lists it. CI has no GPU, so `mlteam gpu-check` is run by hand on the PC, and CI tests only what surrounds the GPU.
+
+## The neural runner (added Dec 31, 2026, ticket A4, #168)
+
+Every neural training job starts with mlteam's `mlteam_neural_runner.py`, which runs `train.py` in a process of its own.
+
+- **The limit is enforced, not only watched.** At the time limit the runner kills the script and all that it started. That is every other process in the container, because a process can leave the script's group. AutoGluon returns a smaller model when time runs out; a neural script stopped halfway has no model to compare. So the runner removes what it left, the job fails, and the fit is untested, not rejected.
+- **The report is written after the script has ended**, so the script cannot replace it. The time comes from outside the script. Only the peak VRAM comes from the script's own process, so it is informative and decides nothing.
+- **Fixed inputs:** the training folds' questions with their pairs, the whole corpus, the model cache and `settings.json`. The held-out questions are not in the job at all, not even as text, because a script could otherwise prepare for them.
+- **The baseline** is bge-small with an in-batch contrastive loss. Passages that also answer a question are left out of the comparison: FiQA has 2.6 per question, and each would otherwise be trained as a wrong answer.

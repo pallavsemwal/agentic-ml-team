@@ -11,6 +11,7 @@ import hashlib
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 import httpx
 from pydantic import Field, ValidationError
@@ -51,7 +52,7 @@ class PinnedModel:
     files: dict[str, str]  # Each file's sha256.
 
 
-BGE_SMALL = "bge-small-en-v1.5"
+BGE_SMALL: Final = "bge-small-en-v1.5"
 MODELS = {
     BGE_SMALL: PinnedModel(
         repository="BAAI/bge-small-en-v1.5",
