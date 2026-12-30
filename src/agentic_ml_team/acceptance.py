@@ -11,7 +11,7 @@ measurements in a verdict do not depend on the policy.
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from statistics import NormalDist
 from typing import Protocol, Self
@@ -53,6 +53,8 @@ class Losses:
     seeds: tuple[int, ...]
     # Metric name to an array with a line per row and a column per seed, in the order above.
     by_metric: Mapping[str, np.ndarray]
+    # The same for a metric that has one loss for a whole fold, such as F1: a line per fold.
+    by_fold: Mapping[str, np.ndarray] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if len(np.unique(self.row_ids)) != len(self.row_ids):
@@ -64,16 +66,21 @@ class Losses:
         for metric, values in self.by_metric.items():
             if values.shape != (len(self.row_ids), len(self.seeds)):
                 raise EvidenceError(f"{metric} does not have one loss per row and seed")
+        for metric, values in self.by_fold.items():
+            if values.ndim != 2 or len(values) < 2 or values.shape[1] != len(self.seeds):
+                raise EvidenceError(f"{metric} does not have one loss per fold and seed")
+        for metric, values in (*self.by_metric.items(), *self.by_fold.items()):
             if not np.isfinite(values).all():
                 raise EvidenceError(f"{metric} has losses that are not finite numbers")
 
     def for_seeds(self, metric: str, seeds: Sequence[int]) -> np.ndarray:
-        if metric not in self.by_metric:
+        table = self.by_fold.get(metric, self.by_metric.get(metric))
+        if table is None:
             raise EvidenceError(f"there are no losses for {metric}")
         missing = [seed for seed in seeds if seed not in self.seeds]
         if missing:
             raise EvidenceError(f"there are no losses for seed {missing[0]}")
-        return self.by_metric[metric][:, [self.seeds.index(seed) for seed in seeds]]
+        return table[:, [self.seeds.index(seed) for seed in seeds]]
 
 
 @dataclass(frozen=True)
@@ -81,7 +88,8 @@ class PairedGain:
     """Champion loss minus candidate loss on the same rows, folds and seeds. Positive is better."""
 
     mean: float
-    # Standard deviation over rows, each averaged over the seeds.
+    # Standard deviation over rows, each averaged over the seeds. Over folds, for a metric that has
+    # one loss for a whole fold.
     s_row: float
     # Standard deviation over seeds, each averaged over the rows. None with a single seed.
     s_seed: float | None
@@ -89,6 +97,8 @@ class PairedGain:
     se: float
     # None if SE is zero.
     t: float | None
+    # The degrees of freedom of t. None for rows: they are so many that t is normal.
+    df: int | None = None
 
 
 def _precision(losses: np.ndarray) -> float:
@@ -96,7 +106,18 @@ def _precision(losses: np.ndarray) -> float:
     return float(np.finfo(losses.dtype).eps) if losses.dtype.kind == "f" else 0.0
 
 
-def measure(champion: np.ndarray, candidate: np.ndarray) -> PairedGain:
+def measure(
+    champion: np.ndarray, candidate: np.ndarray, *, whole_folds: bool = False
+) -> PairedGain:
+    """The gain and its noise, from a line per row and a column per seed.
+
+    With ``whole_folds`` a line is a fold. The seeds of one fold share its rows, so fold x seed is
+    not that many independent scores: taken as such, a change that is only noise passed 7 to 15
+    times in 100 in simulations, in place of 0.5. So each fold counts once, averaged over its seeds,
+    and t has one degree of freedom less than there are folds. The fits of two folds also share most
+    of their training rows. The second term below allows for that (Nadeau and Bengio, 2003): the
+    rows of a fold over those that it was trained on.
+    """
     precision = max(_precision(champion), _precision(candidate))
     # Before subtracting: unsigned integers would wrap around, and 0 - 1 would be a large gain.
     champion, candidate = champion.astype(np.float64), candidate.astype(np.float64)
@@ -114,8 +135,10 @@ def measure(champion: np.ndarray, candidate: np.ndarray) -> PairedGain:
     mean = clean(gains.mean())
     s_row = clean(gains.mean(axis=1).std(ddof=1))
     s_seed = clean(gains.mean(axis=0).std(ddof=1)) if seeds > 1 else None
-    se = math.sqrt(s_row**2 / rows + (s_seed or 0.0) ** 2 / seeds)
-    return PairedGain(mean, s_row, s_seed, se, mean / se if se > 0 else None)
+    shared = 1 / (rows - 1) if whole_folds else 0.0
+    se = math.sqrt(s_row**2 * (1 / rows + shared) + (s_seed or 0.0) ** 2 / seeds)
+    t = mean / se if se > 0 else None
+    return PairedGain(mean, s_row, s_seed, se, t, rows - 1 if whole_folds else None)
 
 
 def paired_gains(
@@ -126,10 +149,14 @@ def paired_gains(
         raise EvidenceError("the champion and the candidate were scored on other folds")
     if not np.array_equal(champion.row_ids, candidate.row_ids):
         raise EvidenceError("the champion and the candidate were scored on other rows")
+    for metric in metrics:
+        if (metric in champion.by_fold) != (metric in candidate.by_fold):
+            raise EvidenceError(f"only one of the two has {metric} for whole folds")
     return {
         metric: measure(
             champion.for_seeds(metric, candidate.seeds),
             candidate.for_seeds(metric, candidate.seeds),
+            whole_folds=metric in candidate.by_fold,
         )
         for metric in dict.fromkeys(metrics)
     }
@@ -243,6 +270,18 @@ class StatisticalRule:
         """The false-accept budget shared over the proposals: one-sided, Bonferroni."""
         return NormalDist().inv_cdf(1 - self.family_alpha / self.max_proposals)
 
+    @staticmethod
+    def limit(normal: float, df: int | None) -> float:
+        """What t must pass for the same chance as ``normal`` has when t is normal. It is higher
+        with few degrees of freedom.
+        """
+        if df is None:
+            return normal
+        # Imported late because it is slow to load, and only whole folds need it.
+        from scipy.stats import t
+
+        return float(t.ppf(NormalDist().cdf(normal), df))
+
     def first_seeds(self, planned: tuple[int, ...]) -> tuple[int, ...]:
         if self.screen_seeds >= len(planned):
             raise ConfigError(
@@ -262,10 +301,11 @@ class StatisticalRule:
             return Ruling(Decision.MORE_SEEDS, (reason,))
 
         problems = []
+        accept_t = self.limit(self.accept_t, gain.df)
         if gain.t is None:
             problems.append(f"the gain in {metric} has no spread, so it cannot be tested")
-        elif gain.t <= self.accept_t:
-            problems.append(f"t is {gain.t:.2f}, not above {self.accept_t:.2f}")
+        elif gain.t <= accept_t:
+            problems.append(f"t is {gain.t:.2f}, not above {accept_t:.2f}")
         if gain.mean < self.min_gain:
             problems.append(f"the gain {gain.mean:.4g} is below the minimum {self.min_gain:.4g}")
         for guard in self.guards:
@@ -278,7 +318,7 @@ class StatisticalRule:
     def _check_guard(self, guard: Guard, gain: PairedGain) -> list[str]:
         problems = []
         # Without spread there is no t: every row changed by the same amount.
-        if gain.mean < 0 if gain.t is None else gain.t < -self.guard_t:
+        if gain.mean < 0 if gain.t is None else gain.t < -self.limit(self.guard_t, gain.df):
             shown = "no spread" if gain.t is None else f"t {gain.t:.2f}"
             problems.append(f"guard {guard.metric} got worse by {-gain.mean:.4g} ({shown})")
         if -gain.mean > guard.hard_limit:

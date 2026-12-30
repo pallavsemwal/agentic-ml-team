@@ -1166,6 +1166,7 @@ def _gain(gain: acceptance.PairedGain) -> dict[str, float | None]:
         "s_seed": gain.s_seed,
         "se": gain.se,
         "t": gain.t,
+        **({} if gain.df is None else {"df": gain.df}),
     }
 
 

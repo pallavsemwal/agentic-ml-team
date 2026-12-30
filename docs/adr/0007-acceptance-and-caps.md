@@ -26,6 +26,7 @@ The rule:
 - Row noise `s_row`: average each row over the seeds, then take the standard deviation of those row averages. Seed noise `s_seed`: average each seed over the rows, then take the standard deviation of those seed averages.
 - `SE = sqrt(s_row² / rows + s_seed² / seeds)` and `t = mean gain / SE`.
 - Accept only if `t > accept_t`, the mean gain is at least `min_gain`, and no guard fails. If SE is zero, reject.
+- A metric that is one score for a whole fold, such as F1, is paired over folds: each fold's gain is averaged over its seeds, and `s_fold` is the standard deviation of those averages. `SE = sqrt(s_fold² × (1 / folds + 1 / (folds - 1)) + s_seed² / seeds)`, where the second fraction allows for the training rows that folds share (Nadeau and Bengio, 2003). `accept_t` and `guard_t` become the values with the same chance in a t distribution with `folds - 1` degrees of freedom: 4.60 and 2.13 with 5 folds. Fold x seed is not taken as independent scores: in simulations of a change that is only noise, with a target of 0.5 accepted of 100, that accepted 0.8 to 15, and 7 or more where a change's errors on rows persist over seeds. The rule here accepted at most 0.3. The cost is power: F1 needs a much larger gain than a per-row metric, and more folds help more than more seeds.
 - A guard fails if its own t is below `-guard_t`, or if it gets worse by more than its hard limit.
 
 The loop:

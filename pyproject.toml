@@ -62,7 +62,8 @@ files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
 module = [
-    "autogluon.*", "pandas.*", "pyarrow.*", "sentence_transformers.*", "sklearn.*", "torch.*",
+    "autogluon.*", "pandas.*", "pyarrow.*", "scipy.*", "sentence_transformers.*", "sklearn.*",
+    "torch.*",
 ]
 ignore_missing_imports = true
 
