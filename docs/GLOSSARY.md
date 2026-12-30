@@ -84,7 +84,7 @@
 
 **Rerun tolerance** — A fresh rerun must match the recorded score within 1% relative.
 
-**Spend cap** — $10 per run and $150 per month during the prototype, enforced outside the model. Unresolved reservations count against both until reconciled.
+**Spend cap** — $10 per run and $150 per month during the prototype, enforced outside the model. Unresolved reservations count against both until reconciled: they leave less for new work, but do not stop a job that runs.
 
 **Script-first node** — A node that runs a library of predetermined scripts with options (profiling, error slicing) and has the LLM read the output. If the data does not fit any script, it may fall back to writing code in the agent sandbox, and the fallback is logged in the lab notebook. Data detective and diagnostician are script-first.
 

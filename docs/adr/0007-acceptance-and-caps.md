@@ -56,7 +56,7 @@ The code (`approvals.py`, #17):
 
 ## Spend caps
 
-$10 per run and $150 per month during the prototype (config). Enforced outside the model; a breach kills the run. Unresolved reservations count against both caps until reconciled (ADR 0009).
+$10 per run and $150 per month during the prototype (config). Enforced outside the model; a breach kills the run. Unresolved reservations count against both caps until reconciled (ADR 0009): new work, model calls included, may only use what is neither spent nor reserved, and so may a budget request. Only real spend stops a job that runs, so a job is never stopped for its own reservation.
 
 Why: the rule is frozen before the first experiment so no agent can move the goalposts. Two noise terms are needed because a lucky seed lifts every row at once, which a row-only test cannot see. The run-level budget keeps the chance of accepting noise at about 5% over 10 proposals.
 Trade-off: 10 fits per proposal with 2 seeds, 25 with 5 (early dropping lowers this). `s_seed` from 2 seeds is a rough guess that is often far too small, which makes `t` too large, so `min_gain` is better measured with 5 seeds; the floor limits the harm when 2 seeds happen to agree. Folds share training data, so true noise is somewhat larger than SE suggests. The lead picks proposals after seeing earlier results on the same rows, so Bonferroni is not a full guarantee; the sealed test set is the final check. A separate confirmation set, alpha spending and nested cross-validation were left out for phase 1 (planning doc 6.1b, section 7).

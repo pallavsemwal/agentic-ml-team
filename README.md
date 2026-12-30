@@ -377,6 +377,12 @@ any regional surcharge your account pays. Cached input is counted at the full in
 A run's cost is its compute plus its LLM calls. A run stops when it has cost $10, or when all runs together have cost $150 in a calendar month
 (UTC). `--budget` can lower the cap for a run but not raise it. Local Docker time costs $0.
 
+A job reserves the most it can cost when it starts. What is reserved and not charged yet counts as
+spent for anything new, in this run and, for the monthly cap, in every other: a new job gets a
+shorter time limit or is refused, and models are not asked. A job that already runs is stopped only
+when the money is really spent. If a job's command died, its reservation stays until you repeat the
+command or stop the job with `mlteam cancel <run>`.
+
 ### Scoring a model package
 
 A model package is a Docker image that the evaluator runs itself, without network access. A run

@@ -43,7 +43,7 @@ from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.policy import BlockReason, Review
 from agentic_ml_team.proposals import GatedAction
 from agentic_ml_team.spec import TrainingSettings
-from agentic_ml_team.spend import Caps, month_total, remaining
+from agentic_ml_team.spend import Caps, month_left, remaining
 from agentic_ml_team.store import Decision, Experiment, Outcome, ProposalRecord, Run, lock_run
 
 # The step that requests and answers have in the lab notebook.
@@ -199,7 +199,7 @@ def request_budget(
         raise ValueError(f"{proposal} changes an experiment that is no longer the champion")
     if record.cost_usd <= remaining(session, run, caps):
         raise ValueError(f"{proposal} is within the budget: it needs no request")
-    if record.cost_usd > caps.month_usd - month_total(session):
+    if record.cost_usd > month_left(session, caps):
         raise ValueError(f"{proposal} does not fit the monthly cap, which no request can raise")
     _check_evidence(session, record, evidence)
     return _file(

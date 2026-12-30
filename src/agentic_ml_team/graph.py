@@ -58,7 +58,7 @@ from agentic_ml_team.spec import (
     Source,
     TrainingSettings,
 )
-from agentic_ml_team.spend import CapError, Caps, cap_reached
+from agentic_ml_team.spend import CapError, Caps, cap_reached, nothing_left
 from agentic_ml_team.store import ACTIVE, STEPS, Outcome, Run, RunStatus
 from agentic_ml_team.thresholds import NoiseRule
 from agentic_ml_team.worker import Limits
@@ -422,12 +422,15 @@ def _cross_validate(team: Team, state: State) -> State:
 
 
 def _check_active(team: Team) -> None:
-    """Stop if the run ended elsewhere, or has reached a spend cap."""
+    """Stop if the run ended elsewhere, or a spend cap leaves nothing for what comes next. If its
+    job already runs, the cost of that is reserved, and only spend that reached a cap stops it.
+    """
     run = team.executor.refresh(team.run_id)
     if run.status not in ACTIVE:
         raise RunEnded(f"the run is {run.status}")
     with Session(team.engine) as session:
-        cap = cap_reached(session, run, team.caps)
+        check = cap_reached if run.status == RunStatus.RUNNING else nothing_left
+        cap = check(session, run, team.caps)
     if cap is not None:
         team.executor.fail(team.run_id, cap, Outcome.STOPPED)
         raise RunEnded(cap)
