@@ -281,6 +281,51 @@ def test_runs_that_share_no_opening_are_refused_first(
     assert bench.query("SELECT id FROM decisions") == []
 
 
+def test_run_with_unfinished_cross_validation_is_refused(bench: Bench) -> None:  # noqa: F811
+    """It has no champion yet, and its own package saw only the training split."""
+    choice = {"preset": "medium_quality", "time_limit_s": 60, "drop_columns": [], "reason": "r"}
+    bench.claude.script("baseline", Reply(choice))
+    run = ("run", "--data", str(bench.data), "--brief", "b", "--seed", "7")
+    bench.stub.fault = lambda job: BROKEN if job.output.name.startswith("cv-f1") else None
+    stopped = mlteam(*run)
+    assert stopped.exit_code == 1 and "cross-validation stopped" in stopped.output
+    bench.stub.fault = lambda job: None
+    [half] = bench.query(f"SELECT * FROM runs WHERE id <> '{bench.run_id}'")
+    assert half["status"] == "succeeded" and half["package"] is not None
+    bench.stub.seen.clear()
+
+    for keys in ((half["run_key"],), (bench.key, half["run_key"])):
+        refused = final_test(bench, *keys)
+        assert refused.exit_code == 1
+        assert "cross-validation has not finished" in refused.output
+        assert "repeat its mlteam run command" in refused.output
+    assert bench.stub.seen == []  # The other run was not trained for it either.
+    assert bench.query("SELECT id FROM decisions") == []
+
+    finished = mlteam(*run)
+    assert finished.exit_code == 0, finished.output
+    asked = final_test(bench, half["run_key"])
+    assert "champion 1 (experiment 1), trained on all" in " ".join(asked.output.split())
+
+
+def test_run_that_is_never_cross_validated_gets_the_frozen_metric_only(
+    bench: Bench,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    numbers = tmp_path / "numbers.parquet"
+    pq.write_table(pq.read_table(bench.data).slice(1), numbers)
+    frozen = mlteam("freeze", "--data", str(numbers), "--target", "survived", "--metric", "mae")
+    assert frozen.exit_code == 0, frozen.output
+    key = another_run(bench, 7, numbers)
+    assert mlteam("final-test", key).exit_code == 1  # It needs no data.
+    approve(key)
+    scored = mlteam("final-test", key)
+    assert scored.exit_code == 0, scored.output
+    [run] = bench.query(f"SELECT package FROM runs WHERE run_key = '{key}'")
+    [(metric, score)] = scores_of(bench)[key].items()
+    assert (metric, score["row_losses"], score["package"]) == ("mae", None, run["package"])
+
+
 def test_two_commands_at_once_open_it_once(
     bench: Bench,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

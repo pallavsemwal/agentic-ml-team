@@ -468,7 +468,8 @@ A baseline is refused if mlteam's training code or the `MLTEAM_WORKER_*` limits 
 its cross-validation: it would be another model. Undo that, or make a new baseline.
 
 Runs that are [not cross-validated](#cross-validation-and-noise) have no champion. They are scored with
-their own package, and need no `--data`.
+their own package, and need no `--data`. A run whose cross-validation has not finished is refused:
+repeat its `mlteam run` command first.
 
 A champion gets the frozen metric, the log loss, the Brier score and the accuracy, all from one
 prediction. Postgres also keeps the losses of each test row, so that champions can be compared row by

@@ -13,7 +13,8 @@ in the lab notebook, which agents read.
 An agent wrote the code of a champion that came from a proposal, so a backend without a sandbox is
 refused before any of that (ADR 0011).
 
-A run without a champion was not cross-validated: its package is hand-built or a constant, or the
+A run whose cross-validation has not finished is refused: it has no champion yet. Any other run
+without a champion is not cross-validated at all: its package is hand-built or a constant, or the
 frozen metric is one of a number. It is scored with its own package.
 """
 
@@ -29,7 +30,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import engineer, graph, jobs, scoring
-from agentic_ml_team.cross_validation import without_dropped
+from agentic_ml_team.cross_validation import suits, without_dropped
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.frozen import development_folds, require_rules
@@ -55,6 +56,11 @@ NO_SANDBOX = (
     "champion {} came from a proposal. Agents write such code, and it runs only in a sandbox "
     "(ADR 0011).\nStart Docker Desktop, set MLTEAM_WORKER_BACKEND=docker in .env and repeat the "
     "command. Nothing was trained, and the test set stays sealed"
+)
+
+NOT_CROSS_VALIDATED = (
+    "this run's cross-validation has not finished, so it has no champion yet. Finish it first: "
+    "repeat its mlteam run command. The test set stays sealed"
 )
 
 # The first of the seeds that the champion was cross-validated with.
@@ -86,6 +92,7 @@ def score_champions(
         for run in runs:
             with scoring.naming(run, len(runs)):
                 _require_sandbox(engine, executor, run)
+                _require_cross_validated(engine, run)
         entries = []
         for run in runs:
             if len(runs) > 1:
@@ -102,6 +109,19 @@ def _require_sandbox(engine: Engine, executor: Executor, run: Run) -> None:
         champion = scoring.latest_champion(session, run.id)
         if champion is not None and champion.number > 1 and not executor.sandboxed:
             raise ScoringError(NO_SANDBOX.format(champion.number))
+
+
+def _require_cross_validated(engine: Engine, run: Run) -> None:
+    """Refuse a run whose cross-validation has not finished. It has no champion yet, and its own
+    package saw only the training split: the one opening would be wasted on it.
+    """
+    with Session(engine) as session:
+        if scoring.latest_champion(session, run.id) is not None:
+            return
+        # As the graph decides whether a run is cross-validated.
+        trained = session.get(Training, jobs.current(session, run.id).attempt.id) is not None
+        if trained and suits(require_rules(session, run.data_hash).metric):
+            raise ScoringError(NOT_CROSS_VALIDATED)
 
 
 def _refit(
