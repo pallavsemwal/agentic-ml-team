@@ -26,7 +26,7 @@ import json
 import re
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Protocol, Self
@@ -148,9 +148,11 @@ class EngineerReply(Strict):
     files: list[SourceFile]
 
 
-def check_reply(code: Mapping[str, str]) -> Callable[[EngineerReply], None]:
+def check_reply(
+    code: Mapping[str, str], only: Collection[str] = ()
+) -> Callable[[EngineerReply], None]:
     """Refuse files that are not the agent's to write, would replace a module that other code
-    imports, do not parse or leave ``code`` as it is.
+    imports, do not parse or leave ``code`` as it is. With ``only``, no other files may be written.
     """
     installed = {name.lower() for name in baseline.installed_modules()}
 
@@ -159,6 +161,8 @@ def check_reply(code: Mapping[str, str]) -> Callable[[EngineerReply], None]:
             raise ValueError("files must have at least one file")
         names = [file.name for file in reply.files]
         for file in reply.files:
+            if only and file.name not in only:
+                raise ValueError(f"files may not have {file.name}: only {' and '.join(only)}")
             if not re.fullmatch(r"[a-z_][a-z0-9_]*\.py", file.name):
                 raise ValueError(
                     f"files may not have {file.name}: only Python files next to train.py, named "
@@ -369,10 +373,10 @@ def prompt(
         f"The facts:\n{json.dumps(facts, indent=2, ensure_ascii=False)}",
     ]
     if problem is None:
-        parts.append(f"The champion's code:\n\n{_listing(code)}")
+        parts.append(f"The champion's code:\n\n{listing(code)}")
     else:
         parts += [
-            f"Your code so far:\n\n{_listing(code)}",
+            f"Your code so far:\n\n{listing(code)}",
             f"It differs from the champion's code in this:\n\n{diff(champion, code)}",
             f"On the sample it failed. Repair it, and still make only the change proposed. "
             f"Values of the data are hidden in the error.\n\n{problem}",
@@ -380,7 +384,7 @@ def prompt(
     return "\n\n".join(parts)
 
 
-def _listing(files: Mapping[str, str]) -> str:
+def listing(files: Mapping[str, str]) -> str:
     return "\n\n".join(f"===== {name}\n{content}" for name, content in sorted(files.items()))
 
 
@@ -560,7 +564,7 @@ def champion_files(
     """The files that the champion was cross-validated with, but for the seed. A baseline's are
     made again, with the ``limits`` of every training job, and must have the hash of what ran.
     """
-    built = _builds(session, experiment_id)
+    built = builds_of(session, experiment_id)
     if built and built[-1].package is not None:
         return dict(built[-1].files)
     training = session.scalar(
@@ -627,7 +631,7 @@ def _record_experiment(session: Session, run: Run, record: ProposalRecord) -> Ex
     return experiment
 
 
-def _builds(session: Session, experiment_id: UUID) -> list[Build]:
+def builds_of(session: Session, experiment_id: UUID) -> list[Build]:
     """The experiment's tries, oldest first."""
     return list(
         session.scalars(
@@ -642,13 +646,13 @@ def _builds(session: Session, experiment_id: UUID) -> list[Build]:
 
 def _tries(engine: Engine, experiment_id: UUID) -> list[Build]:
     with Session(engine) as session:
-        return _builds(session, experiment_id)
+        return builds_of(session, experiment_id)
 
 
 def built(session: Session, experiment_id: UUID) -> Candidate:
     """The candidate of a build that worked, whatever became of the experiment since."""
     experiment = session.get_one(Experiment, experiment_id)
-    last = _builds(session, experiment_id)[-1]
+    last = builds_of(session, experiment_id)[-1]
     assert last.package is not None, "the build did not work"
     return Candidate(experiment_id, experiment.status, last.package, last.files, last.diff)
 
@@ -702,7 +706,7 @@ def _earlier(engine: Engine, record: ProposalRecord) -> list[dict[str, str]]:
         ).scalars()
         earlier = []
         for experiment in found:
-            if not (builds := _builds(session, experiment.id)):
+            if not (builds := builds_of(session, experiment.id)):
                 continue
             last = builds[-1]
             told = {
@@ -858,7 +862,7 @@ def _record_success(
 ) -> None:
     with Session(engine) as session, session.begin():
         lock_run(session, work.run.id)
-        repairs = sum(b.problem is not None for b in _builds(session, work.experiment.id))
+        repairs = sum(b.problem is not None for b in builds_of(session, work.experiment.id))
         session.get_one(Build, tried.attempt_id).package = package
         experiment = session.get_one(Experiment, work.experiment.id)
         experiment.status = Outcome.PENDING  # Until its cross-validation.
