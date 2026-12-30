@@ -79,10 +79,14 @@ def drop(*columns: str) -> dict[str, Any]:
     return {"type": "drop_columns", "columns": list(columns)}
 
 
+def other(description: str, *columns: str) -> dict[str, Any]:
+    return {"type": "other", "description": description, "columns": list(columns)}
+
+
 FAMILY = features(add("family", "sum", "sibsp", "parch"))
-OTHER = {"type": "other", "description": "Stack a linear model on top"}
-SIGMOID = {"type": "other", "description": "Fit a sigmoid calibrator on out-of-fold predictions"}
-ISOTONIC = {"type": "other", "description": "Correct the probabilities by isotonic regression"}
+OTHER = other("Stack a linear model on top")
+SIGMOID = other("Fit a sigmoid calibrator on out-of-fold predictions")
+ISOTONIC = other("Correct the probabilities by isotonic regression")
 
 
 def content(change: dict[str, Any], **more: Any) -> dict[str, Any]:
@@ -115,6 +119,20 @@ def test_both_providers_accept_the_schema() -> None:
     ):
         assert "oneOf" not in json.dumps(schema)
         assert "discriminator" not in json.dumps(schema)
+
+
+def test_models_must_give_the_columns_of_a_change_in_words() -> None:
+    """They are optional only for old records."""
+    schema: Any
+    for schema in (
+        anthropic.transform_schema(ProposalDraft),
+        openai.pydantic_function_tool(ProposalDraft)["function"]["parameters"],
+    ):
+        form = schema["$defs"]["OtherChange"]
+        assert form["required"] == ["type", "description", "columns"]
+        assert form["properties"]["columns"]["type"] == "array"
+        assert form["properties"]["columns"]["items"] == {"type": "string"}
+        assert "null" not in json.dumps(form)
 
 
 def test_models_are_asked_only_for_what_an_operation_takes() -> None:
@@ -204,7 +222,12 @@ def test_an_agent_cannot_claim_what_code_works_out() -> None:
         (settings("best_quality"), "preset must be one of"),
         (settings(time_limit_s=121), "from 1 to 120"),
         ({"type": "change_split", "group_column": "cabin"}, "no column cabin"),
-        ({"type": "other", "description": " "}, "description"),
+        (other(" "), "description"),
+        (other("Calibrate", "cabin"), "no column cabin"),
+        (other("Calibrate", "survived"), "target"),
+        (other("Calibrate", "id"), "champion drops id"),
+        (other("Calibrate", "fare", "fare"), "fare twice"),
+        ({"type": "other", "description": "Calibrate"}, "columns is missing"),
         ({"type": "magic"}, "change"),
     ],
 )
@@ -511,7 +534,7 @@ def test_a_near_repeat_is_refused_with_the_earlier_idea_named(db: Engine, run: R
 @pytest.mark.parametrize(
     ("one", "near", "different"),
     [
-        (SIGMOID, ISOTONIC, {"type": "other", "description": "Calibrate by ticket"}),
+        (SIGMOID, ISOTONIC, other("Calibrate by ticket", "ticket")),
         (
             features(add("x", "bin", "fare", bins=4)),
             features(add("y", "bin", "fare", bins=5)),
@@ -535,8 +558,35 @@ def test_near_repeats_of_each_type(
 
 
 def test_a_column_that_the_champion_drops_does_not_tell_ideas_apart(db: Engine, run: Run) -> None:
-    without = {"type": "other", "description": "Calibrate with isotonic regression. Never use id"}
+    without = other("Calibrate with isotonic regression. Never use id")
     assert [p.repeats for p in propose(db, run, SIGMOID, without)] == [None, "P1"]
+
+
+def test_a_column_name_used_as_a_word_does_not_tell_ideas_apart(db: Engine, run: Run) -> None:
+    """In Bank Marketing, `previous`, `default` and `campaign` are columns (#140)."""
+    wordy = ISOTONIC | {"description": f"{ISOTONIC['description']}. Name it as before, at any age"}
+    assert [p.repeats for p in propose(db, run, SIGMOID, wordy)] == [None, "P1"]
+
+
+def test_other_columns_do_not_let_the_same_text_through(db: Engine, run: Run) -> None:
+    again = SIGMOID | {"columns": ["age"]}
+    assert [p.repeats for p in propose(db, run, SIGMOID, again)] == [None, "P1"]
+
+
+def test_a_change_recorded_without_its_columns_still_counts(db: Engine, run: Run) -> None:
+    propose(db, run, other("Calibrate over 5 folds by ticket", "ticket"))
+    with db.begin() as connection:  # As it was recorded before the field existed.
+        connection.execute(text("UPDATE proposals SET draft = draft #- '{change,columns}'"))
+    with Session(db) as session:
+        old = ProposalDraft.model_validate(session.query(ProposalRecord).one().draft)
+        [idea] = proposals.ideas(session, run.id)
+    assert old.change == proposals.OtherChange(
+        type="other", description="Calibrate over 5 folds by ticket"
+    )
+    assert "columns" not in idea.change
+    more_folds = other("Calibrate over 10 folds by ticket", "ticket")
+    # The technique alone is not enough: the old one may be for other columns.
+    assert [p.repeats for p in propose(db, run, more_folds, ISOTONIC, turn=2)] == ["P1", None]
 
 
 def finish(db: Engine, run: Run, status: Outcome, *, champion: bool = False) -> None:
@@ -567,7 +617,7 @@ def test_what_was_never_tested_is_no_near_repeat(db: Engine, run: Run, outcome: 
 
 
 def test_ideas_after_a_new_champion(db: Engine, run: Run) -> None:
-    bags = {"type": "other", "description": "Bag five models"}
+    bags = other("Bag five models")
     propose(db, run, FAMILY, SIGMOID)
     finish(db, run, Outcome.REJECTED)
     propose(db, run, bags, turn=2)
@@ -580,7 +630,7 @@ def test_ideas_after_a_new_champion(db: Engine, run: Run) -> None:
         ("P3", False, False),
     ]
     # What was rejected may work on this champion. What was accepted is already in it.
-    more_bags = {"type": "other", "description": "Use bagging with ten models"}
+    more_bags = other("Use bagging with ten models")
     made = propose(db, run, FAMILY, ISOTONIC, more_bags, round=2)
     assert [p.repeats for p in made] == [None, None, "P3"]
     with Session(db) as session:

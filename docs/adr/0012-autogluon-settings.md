@@ -45,5 +45,6 @@ An agent may rewrite `train.py`, and one candidate turned AutoGluon's messages o
 - The same check runs on the sample first, where the engineer can still repair its code.
 - A script is believed if it says that it was cut off, but not if an agent wrote it and it denies that.
 - The runner is added when a job starts and is not part of the configuration hash, as it changes how a fit is checked and not the fit. So a baseline from before can still be improved.
+- No file of the agent replaces a module that the runner or a library imports, such as `json.py` (added Dec 30, 2026, #139). The runner starts with `python -P`, and adds the folder with the agent's files as the last place to look for modules, after its own imports. The engineer's reply is also refused if a file is named after a module of Python's standard library or of a package in the baseline's requirements, as `predict` still looks in its own folder first.
 
 Trade-off: the runner watches from the same process, so it catches careless code, not an attack. Code that trains without AutoGluon has no such limit to check; there a job that took as long as the limit counts as cut off.

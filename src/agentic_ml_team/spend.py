@@ -2,6 +2,11 @@
 
 Costs are kept per run attempt, kind and calendar month (UTC). The caps are enforced here and
 in the executor, outside any model's control.
+
+They answer two questions. May new work start, and how much is left for it? ``check_caps`` and
+``remaining`` count what is spent and what open reservations still hold. Must running work stop?
+``cap_reached`` counts only what is spent, so a job is never stopped because of money set aside,
+and work that is reserved can finish.
 """
 
 from dataclasses import dataclass
@@ -10,12 +15,22 @@ from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
 
-from sqlalchemy import Engine, func, select
+from sqlalchemy import ColumnElement, Engine, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from agentic_ml_team.errors import MlteamError
-from agentic_ml_team.store import Cost, Run, lock_run
+from agentic_ml_team.store import (
+    Attempt,
+    Cost,
+    Reservation,
+    ReservationState,
+    Run,
+    lock_run,
+)
+
+# One for all runs. The locks that commands hold on a run are numbered by a hash of its ID.
+_BUDGET_LOCK = 7_461_302_137
 
 
 class CapError(MlteamError):
@@ -71,7 +86,7 @@ def month_total(session: Session) -> Decimal:
 
 
 def cap_reached(session: Session, run: Run, caps: Caps) -> str | None:
-    """Return which cap the run has reached, if any."""
+    """Return which cap the run's spend has reached, if any. It stops work that is running."""
     if run.cost_usd >= caps.for_run(run):
         return f"reached the run cap of ${caps.for_run(run):.2f}"
     if month_total(session) >= caps.month_usd:
@@ -80,15 +95,71 @@ def cap_reached(session: Session, run: Run, caps: Caps) -> str | None:
 
 
 def check_caps(session: Session, run: Run, caps: Caps) -> None:
-    """Refuse to start work for a run once a cap is reached."""
-    reason = cap_reached(session, run, caps)
+    """Refuse to start work for a run once nothing is left for it."""
+    reason = nothing_left(session, run, caps)
     if reason is not None:
         raise CapError(f"not started: {reason}")
 
 
+def nothing_left(session: Session, run: Run, caps: Caps) -> str | None:
+    """Return which cap leaves nothing for new work of the run, if any."""
+    if (reason := cap_reached(session, run, caps)) is not None:
+        return reason
+    if run_left(session, run, caps) <= 0:
+        cap = f"run cap of ${caps.for_run(run):.2f}"
+    elif month_left(session, caps) <= 0:
+        cap = f"monthly cap of ${caps.month_usd:.2f}"
+    else:
+        return None
+    return f"what is left of the {cap} is reserved for jobs that have not ended"
+
+
 def remaining(session: Session, run: Run, caps: Caps) -> Decimal:
-    """What the run may still spend under both caps."""
-    return min(caps.for_run(run) - run.cost_usd, caps.month_usd - month_total(session))
+    """What new work of the run may cost under both caps."""
+    return min(run_left(session, run, caps), month_left(session, caps))
+
+
+def run_left(session: Session, run: Run, caps: Caps) -> Decimal:
+    """What the run's cap leaves, with what the run's open reservations hold counted as spent."""
+    held = session.scalar(select(_held()).where(Reservation.run_id == run.id, *_open()))
+    return caps.for_run(run) - run.cost_usd - (held or Decimal(0))
+
+
+def month_left(session: Session, caps: Caps) -> Decimal:
+    """What the monthly cap leaves, with what every open reservation holds counted as spent in this
+    month, whenever its job began.
+    """
+    # One statement, so that a charge committed meanwhile is seen in both sums or in neither.
+    taken = session.scalar(
+        select(
+            select(func.coalesce(func.sum(Cost.usd), 0))
+            .where(Cost.month == _this_month())
+            .scalar_subquery()
+            + select(_held()).where(*_open()).scalar_subquery()
+        )
+    )
+    return caps.month_usd - (taken or Decimal(0))
+
+
+def lock_budget(session: Session) -> None:
+    """Keep other runs from reserving until the transaction ends, so that what is left is still
+    left when it is reserved.
+
+    Take it while holding the run's row lock, never before, and lock no other run after it: every
+    command then takes the two in the same order, and none can wait for another in a circle.
+    """
+    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _BUDGET_LOCK})
+
+
+def _held() -> ColumnElement[Decimal]:
+    """The sum of what reservations still hold: a job is charged while it runs, and what it was
+    charged is in the costs.
+    """
+    return func.coalesce(func.sum(func.greatest(Reservation.usd - Attempt.cost_usd, 0)), 0)
+
+
+def _open() -> tuple[ColumnElement[bool], ...]:
+    return Attempt.id == Reservation.attempt_id, Reservation.state == ReservationState.OPEN
 
 
 def _add(session: Session, run: Run, kind: CostKind, usd: Decimal) -> None:

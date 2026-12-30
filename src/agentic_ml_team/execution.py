@@ -28,6 +28,7 @@ from agentic_ml_team.spend import (
     cap_reached,
     charge_compute,
     check_caps,
+    lock_budget,
     remaining,
 )
 from agentic_ml_team.store import (
@@ -193,11 +194,9 @@ class Executor:
         def change(session: Session, run: Run) -> None:
             if run.status != RunStatus.CREATED:
                 return
-            check_caps(session, run, self._caps)
-            allowed = replace(limits, timeout_s=self._affordable_s(session, run, limits))
             records = jobs.current(session, run.id)
             attempt = records.attempt
-            jobs.reserve(session, run, attempt, self._cost(allowed.timeout_s))
+            allowed = self._reserve(session, run, attempt, limits)
             command = (*step, *arguments)
             files = package
             if package is not None and training is not None:
@@ -315,7 +314,7 @@ class Executor:
         return self._worker.sandboxed
 
     def check_caps(self, run_id: UUID) -> None:
-        """Raise ``CapError`` if the run has reached a spend cap."""
+        """Raise ``CapError`` if a spend cap leaves nothing for new work of the run."""
         with Session(self._engine) as session:
             check_caps(session, session.get_one(Run, run_id), self._caps)
 
@@ -340,7 +339,6 @@ class Executor:
             run = lock_run(session, run_id)
             if run.status != RunStatus.SUCCEEDED:
                 raise FitError(f"the run is {run.status}")
-            check_caps(session, run, self._caps)
             experiment = session.get_one(Experiment, experiment_id)
             records = jobs.build_job(session, run, experiment)
             attempt = records.attempt
@@ -385,7 +383,6 @@ class Executor:
             run = lock_run(session, run_id)
             if run.status != RunStatus.SUCCEEDED:
                 raise FitError(f"the run is {run.status}")
-            check_caps(session, run, self._caps)
             records = jobs.refit_job(session, run, session.get_one(Experiment, experiment_id))
             attempt = records.attempt
             attempt_id, number = attempt.id, attempt.number
@@ -454,7 +451,6 @@ class Executor:
             run = lock_run(session, run_id)
             if run.status != RunStatus.SUCCEEDED:
                 raise FitError(f"the run is {run.status}")
-            check_caps(session, run, self._caps)
             own = jobs.current(session, run.id)
             experiment = own.experiment
             if experiment_id is not None:
@@ -489,10 +485,14 @@ class Executor:
         image: str,
         name: str,
     ) -> None:
-        """Submit a new attempt's training job. The caller must hold the run's row lock."""
+        """Submit a new attempt's training job, unless a cap leaves nothing for it. The caller must
+        hold the run's row lock.
+
+        A job that already runs is not checked: its cost is reserved, and ``_follow_fit`` stops it
+        if a cap is reached.
+        """
         attempt = records.attempt
-        allowed = replace(limits, timeout_s=self._affordable_s(session, run, limits))
-        jobs.reserve(session, run, attempt, self._cost(allowed.timeout_s))
+        allowed = self._reserve(session, run, attempt, limits)
         # This attempt is new, so any job or files under its name are from a submit that was
         # killed before it was recorded, perhaps with other settings. Nothing waits for it.
         output = self._runs_dir / str(run.id) / "outputs" / name
@@ -698,14 +698,29 @@ class Executor:
         hours = Decimal(seconds) / 3600
         return (self._usd_per_hour * hours).quantize(Decimal("0.000001"))
 
-    def _affordable_s(self, session: Session, run: Run, limits: Limits) -> int:
-        """Shorten the time limit to what the caps allow.
+    def _reserve(self, session: Session, run: Run, attempt: Attempt, limits: Limits) -> Limits:
+        """Set aside the most that a new attempt's job may cost, and return the job's limits. Raises
+        ``CapError`` if nothing is left. The caller must hold the run's row lock, and submits the
+        job in the same transaction.
+        """
+        if self._usd_per_hour > 0:  # Free jobs reserve nothing, so they need not take turns.
+            lock_budget(session)
+        check_caps(session, run, self._caps)
+        # An LLM call of another run may have been charged since the check.
+        left = max(remaining(session, run, self._caps), Decimal(0))
+        allowed = replace(limits, timeout_s=self._affordable_s(left, limits))
+        # Never more than is left: a job that is watched is stopped at the cap, before the grace.
+        jobs.reserve(session, run, attempt, min(self._cost(allowed.timeout_s), left))
+        return allowed
+
+    def _affordable_s(self, left: Decimal, limits: Limits) -> int:
+        """Shorten the time limit to what is left under the caps.
 
         Normally ``refresh`` stops the job at a cap. This bounds the spend if mlteam dies.
         """
         if self._usd_per_hour == 0:
             return limits.timeout_s
-        affordable = remaining(session, run, self._caps) / self._usd_per_hour * 3600
+        affordable = left / self._usd_per_hour * 3600
         return min(limits.timeout_s, math.ceil(affordable) + _UNWATCHED_GRACE_S)
 
     def _update(self, run_id: UUID, change: Callable[[Session, Run], None]) -> Run:

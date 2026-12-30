@@ -19,7 +19,7 @@
 **Statuses** — How an experiment ends when it does not pass (planning doc 8.3). Only a valid evaluation can be `REJECTED`, so the notebook never records a broken implementation as a rejected hypothesis. None of these changes the champion.
 - `REJECTED` — a valid evaluation that fails the acceptance rule.
 - `IMPLEMENTATION_FAILED` — the agent's code could not be built or run within its repair limit.
-- `INVALID_PACKAGE` — the model package broke its output contract.
+- `INVALID_PACKAGE` — the model package broke its output contract, or a training job left no regular package folder (a link is never followed).
 - `INFRASTRUCTURE_FAILED` — a backend, sandbox or network fault; it advances no agent-failure or no-progress counter.
 - `EVALUATION_FAILED` — the evaluator or the data failed, not the candidate; the run pauses.
 - `UNDETERMINED` — a scoring failure whose cause the evidence cannot settle; the run pauses for review and no agent failure is charged.
@@ -58,7 +58,7 @@
 
 **Fingerprint** — A hash of a proposal's parent, type, change in normal form and effective configuration (planning doc 7.2). An equal one is an exact repeat. A change given only in words has none; it can only be a near-repeat.
 
-**Near-repeat** — The idea of an earlier proposal with another number (a feature's bins, a time limit within 10%) or in other words (nearly the same words, or the same named technique, such as calibration, on the same columns). Code compares it with what was tried or is queued for the same champion, and with changes in words that were accepted (`near_repeats.py`).
+**Near-repeat** — The idea of an earlier proposal with another number (a feature's bins, a time limit within 10%) or in other words (nearly the same words, or the same named technique, such as calibration, for the same columns). Code compares it with what was tried or is queued for the same champion, and with changes in words that were accepted (`near_repeats.py`). A change in words gives its columns in a field of its own, as a column's name can be an everyday word; the very same words are a repeat whatever columns it gives.
 
 **Refusal** — A proposal turned down because it repeats an earlier one of the run, exactly or nearly. The notebook names the earlier one. It is not evaluated and uses no proposal slot. 3 in a row end the round without progress; 10 in all end the campaign (config). An idea whose experiment failed for technical reasons may be proposed again.
 
@@ -86,7 +86,7 @@
 
 **Rerun tolerance** — A fresh rerun must match the recorded score within 1% relative.
 
-**Spend cap** — $10 per run and $150 per month during the prototype, enforced outside the model. Unresolved reservations count against both until reconciled.
+**Spend cap** — $10 per run and $150 per month during the prototype, enforced outside the model. Unresolved reservations count against both until reconciled: they leave less for new work, but do not stop a job that runs.
 
 **Script-first node** — A node that runs a library of predetermined scripts with options (profiling, error slicing) and has the LLM read the output. If the data does not fit any script, it may fall back to writing code in the agent sandbox, and the fallback is logged in the lab notebook. Data detective and diagnostician are script-first.
 

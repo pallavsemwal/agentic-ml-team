@@ -74,6 +74,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | Module | What it does |
 | --- | --- |
 | `store.py` | The Postgres tables |
+| `schema.py` | Checks that the database is at the newest migration, before a command or the page uses it |
 | `jobs.py` | Experiments, logical jobs, attempts and results |
 | `notebook.py` | The lab notebook: `record` adds an entry; the compact view and the searches read it |
 | `spend.py` | Costs and caps |
