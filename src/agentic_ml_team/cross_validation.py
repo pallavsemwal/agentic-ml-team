@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 
 from agentic_ml_team import baseline, jobs, notebook, thresholds
 from agentic_ml_team.errors import MlteamError
-from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
+from agentic_ml_team.evaluator import EvaluationError, Evaluator, cause_of
 from agentic_ml_team.execution import Executor, Fit, FitError, StaleAttempt
 from agentic_ml_team.frozen import development_folds, require_rules
 from agentic_ml_team.metrics import ROW_LOSSES
@@ -200,11 +200,7 @@ def _score_fold(
             package, artifacts, table, held_out, rules.target, classes
         )
     except EvaluationError as error:
-        # As for the run's own package: a vanished job says nothing about the package, and
-        # nothing checks yet whether the package or the evaluator is to blame for the rest.
-        lost = isinstance(error, ScoringJobLost)
-        cause = Outcome.INFRASTRUCTURE_FAILED if lost else Outcome.UNDETERMINED
-        _record_failure(engine, run, fit, cause, str(error).splitlines()[0])
+        _record_failure(engine, run, fit, cause_of(error), str(error).splitlines()[0])
         raise EvaluationError(f"fold {fold + 1} with seed {seed}: {error}") from error
     names = {name: index for index, name in enumerate(classes)}
     truth = np.array([names[str(label)] for label in labels.take(pa.array(held_out)).to_pylist()])
