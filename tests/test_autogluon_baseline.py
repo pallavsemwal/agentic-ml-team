@@ -324,8 +324,12 @@ def check_installed_modules(python: str) -> None:
     found = {
         module.lower()
         for module, packages in json.loads(done.stdout).items()
-        # pip came with the environment. mypyc's helpers have a hash for a name.
-        if packages != ["pip"] and module.isidentifier() and not module.endswith("__mypyc")
+        # pip came with the environment. mypyc's helpers have a hash for a name. The compiled files
+        # of packages that are a single file are in a folder that is not a module.
+        if packages != ["pip"]
+        and module.isidentifier()
+        and not module.endswith("__mypyc")
+        and module != "__pycache__"
     }
     assert "autogluon" in found
     assert found <= {name.lower() for name in baseline.installed_modules()}
