@@ -420,7 +420,7 @@ def _go_by_measured(team: Team, run: Run, found: cross_validation.Report) -> Non
     and nothing is judged by them before ``_fix_criteria``.
     """
     if few := thresholds.too_few_seeds(team.settings, found.n_seeds, found.frozen_seeds):
-        raise ConfigError(f"{few}. Nothing was asked of a model or spent")
+        raise ConfigError(f"{few}. This command asked no model and spent nothing")
     rule = thresholds.NoiseRule.from_settings(team.settings)
     with Session(team.engine) as session, session.begin():
         # A baseline from before thresholds were stored has none yet.
