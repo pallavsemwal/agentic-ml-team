@@ -56,6 +56,26 @@ DEFAULT_REPLIES: dict[str, dict[str, Any]] = {
 }
 
 
+def audited(body: dict[str, Any], **unknown: str) -> dict[str, Any]:
+    """The auditor's reply: every column that it was asked about is known at prediction time, but
+    for those in ``unknown``, each with its answer.
+    """
+    [message] = body["messages"]
+    content = message["content"]
+    text = content if isinstance(content, str) else "".join(part["text"] for part in content)
+    facts = json.loads(text[text.index("{") :])
+    return {
+        "answers": [
+            {
+                "column": column["name"],
+                "known_at_prediction": unknown.get(column["name"], "yes"),
+                "reason": "Its name says when it comes to exist.",
+            }
+            for column in facts["columns"]
+        ]
+    }
+
+
 @dataclass
 class Reply:
     """A reply to send. ``content`` is turned into JSON unless it is already text."""
@@ -90,7 +110,9 @@ class FakeClaude:
 
     def answer(self, body: dict[str, Any]) -> dict[str, Any]:
         properties = body["output_config"]["format"]["schema"]["properties"]
-        if "proposal_id" in properties:
+        if "answers" in properties:
+            node = "audit"
+        elif "proposal_id" in properties:
             node = "lead"
         elif "failures" in properties:
             node = "diagnose"
@@ -106,7 +128,9 @@ class FakeClaude:
             self.requests.append((node, body))
             reply = self._script[node].popleft() if self._script[node] else Reply()
         time.sleep(reply.delay_s)
-        content = DEFAULT_REPLIES[node] if reply.content is None else reply.content
+        content = reply.content
+        if content is None:
+            content = audited(body) if node == "audit" else DEFAULT_REPLIES[node]
         text = content if isinstance(content, str) else json.dumps(content)
         return {
             "id": f"msg_{len(self.requests)}",

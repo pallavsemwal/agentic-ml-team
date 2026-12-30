@@ -1,5 +1,11 @@
 """The proposal loop: rounds that try to improve a run's champion (ADR 0008), checkpointed.
 
+First, once, ``audit`` looks for columns that leak the target (``audit``), and each one that it
+flags waits for the user at the drop-column gate. The acceptance rule cannot judge such a drop: the
+score gets worse without a leak, so it would always say no. So if the user approves any, ``rescore``
+scores the champion again without them, and that is the champion that the rounds start from. It is a
+new starting point, like the baseline, and uses none of the campaign's proposals.
+
 One round is a fixed path::
 
     begin -> diagnose -> propose -> lead -> build -> score -> decide -> critique -> begin ...
@@ -33,7 +39,7 @@ repeating it asks again.
 is asked or spent (ADR 0011). The ML engineer refuses it as well.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -48,6 +54,7 @@ from sqlalchemy.orm import Session
 from agentic_ml_team import (
     acceptance,
     approvals,
+    audit,
     baseline,
     critic,
     cross_validation,
@@ -68,14 +75,15 @@ from agentic_ml_team.diagnostician import Diagnosis
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator
 from agentic_ml_team.execution import Executor, FitError
-from agentic_ml_team.frozen import require_rules
+from agentic_ml_team.frozen import development_folds, require_rules
 from agentic_ml_team.llm import Llm, LlmAccess
 from agentic_ml_team.noise import measure
 from agentic_ml_team.policy import Action
-from agentic_ml_team.proposals import Proposal, ProposalDraft
+from agentic_ml_team.proposals import DropColumns, GatedAction, Proposal, ProposalDraft
 from agentic_ml_team.spec import DroppedColumn, ModelSpec, TrainingSettings
 from agentic_ml_team.spend import CapError, Caps, remaining
 from agentic_ml_team.store import (
+    AUDIT_STEPS,
     LOOP_STEPS,
     Champion,
     Experiment,
@@ -105,11 +113,16 @@ _FIXED = (
 # The notebook step of a round that repeats ended. ``counters`` counts these entries.
 _ROUND_ENDED = "end_round"
 
+# The round of what comes before the first one.
+_BEFORE = 0
+
 
 class State(TypedDict, total=False):
     """Where the round is. Results are in Postgres, except the diagnosis, which is kept here too."""
 
     criteria: dict[str, Any]
+    # The columns that the leakage audit flagged, and why.
+    flagged: dict[str, str]
     round: int
     turn: int
     # The champion that ``diagnosis`` is about.
@@ -128,6 +141,7 @@ class Models:
     lead: str
     engineer: str
     critique: str
+    audit: str
 
     @classmethod
     def of(cls, settings: Settings) -> "Models":
@@ -137,10 +151,11 @@ class Models:
             lead=settings.lead_model,
             engineer=settings.engineer_model,
             critique=settings.critique_model,
+            audit=settings.audit_model or settings.critique_model,
         )
 
     def check(self, access: LlmAccess) -> None:
-        for model in (self.diagnose, self.propose, self.lead, self.engineer, self.critique):
+        for model in vars(self).values():
             access.check(model)
 
 
@@ -163,6 +178,8 @@ class Team:
     options: baseline.Options
     # The user has looked at the experiment whose scoring failed for no known reason.
     reviewed: bool = False
+    # What the user says the columns are, for the audit.
+    descriptions: Mapping[str, str] = field(default_factory=dict)
     # Tells the user how it is getting on.
     say: Callable[[str], None] = lambda message: None
     # Set by ``drive``.
@@ -368,6 +385,8 @@ def _require_same(fixed: dict[str, Any], now: dict[str, Any]) -> None:
 def _build(team: Team, saver: PostgresSaver) -> Any:
     builder: StateGraph[State] = StateGraph(State)
     steps: dict[str, Callable[[Team, State], State]] = {
+        "audit": _audit,
+        "rescore": _rescore,
         "diagnose": _diagnose,
         "propose": _propose,
         "lead": _lead,
@@ -378,6 +397,9 @@ def _build(team: Team, saver: PostgresSaver) -> Any:
     }
     # Where each step can lead. Every step that spends can also end the campaign, at a cap.
     leads_to = {
+        "audit": ["settle", "begin", "end"],
+        "settle": ["rescore", "begin"],
+        "rescore": ["begin", "end"],
         "begin": ["diagnose", "wait", "end"],
         "diagnose": ["propose", "end"],
         "propose": ["lead", "end"],
@@ -387,14 +409,15 @@ def _build(team: Team, saver: PostgresSaver) -> Any:
         "decide": ["critique"],
         "critique": ["begin", "end"],
     }
-    for name in LOOP_STEPS:
+    for name in (*AUDIT_STEPS, *LOOP_STEPS):
         builder.add_node(name, _recorded(team, name, steps[name]))
     # Not steps: they do no work, so waiting there is not a step that failed.
+    builder.add_node("settle", lambda state: _settle(team, state))
     builder.add_node("begin", lambda state: _begin(team, state))
     builder.add_node("wait", lambda state: _wait(team, state))
     builder.add_node("hold", lambda state: _hold(team, state))
     builder.add_node("end", lambda state: _end(team, state))
-    builder.add_edge(START, "begin")
+    builder.add_edge(START, "audit")
     for name, targets in leads_to.items():
         builder.add_conditional_edges(name, lambda state: state["next"], targets)
     builder.add_edge("wait", "lead")
@@ -420,7 +443,221 @@ def _stop(reason: str) -> State:
     return {"next": "end", "reason": reason}
 
 
-# The steps.
+# Before the first round.
+
+
+def _audit(team: Team, state: State) -> State:
+    """Look for columns that leak the target, and ask the user about each one that is flagged."""
+    with Session(team.engine, expire_on_commit=False) as session:
+        run = session.get_one(Run, team.run_id)
+        champion = proposals.load_parent(session, run).experiment_id
+        done = session.scalar(
+            select(NotebookEntry.details).where(
+                NotebookEntry.experiment_id == champion, NotebookEntry.step == "audit"
+            )
+        )
+        if done is None:
+            evidence = diagnostics.load(session, run, team.data)
+            rules = require_rules(session, run.data_hash)
+    if done is not None:  # The command stopped right after it.
+        flagged: dict[str, str] = done["flagged"]
+        return {"next": "settle" if flagged else "begin", "flagged": flagged}
+    columns = evidence.features.column_names
+    if unknown := sorted(set(team.descriptions) - {c.name for c in team.spec.data.columns}):
+        raise MlteamError(f"--descriptions names what is not a column: {', '.join(unknown)}")
+    team.say(f"Leakage audit: {len(columns)} columns, each scored alone and then reviewed")
+    folds = development_folds(team.evaluation_dir, rules)
+    options = audit.Options.from_settings(team.settings)
+    found = audit.run_node(
+        team.ask(),
+        team.models.audit,
+        run_id=team.run_id,
+        brief=run.brief,
+        target=rules.target,
+        found=audit.scan(evidence, folds.fold, options, team.descriptions),
+    )
+    flagged = found.flagged
+    unclear = [a.column for a in found.answers if a.known_at_prediction == "cannot_tell"]
+    said = f"The leakage audit flagged {', '.join(flagged) or 'no column'}, of {len(columns)}"
+    if unclear:
+        said += f". The auditor could not tell for {', '.join(unclear)}"
+    with Session(team.engine) as session, session.begin():
+        lock_run(session, team.run_id)
+        details = found.model_dump(mode="json") | {"flagged": flagged}
+        kind = notebook.EntryKind.RESULT
+        notebook.record(session, champion, kind, "audit", said, details=details)
+        for column, why in flagged.items():
+            approvals.audited_drop(session, team.run_id, column, why)
+    team.say(f"  {said}")
+    for column, why in flagged.items():
+        team.say(f"    {column}: {why}")
+    return {"next": "settle" if flagged else "begin", "flagged": flagged}
+
+
+def _approved_drops(team: Team, state: State) -> list[str]:
+    """The flagged columns that the user agreed to drop. Pauses while any has no answer."""
+    with Session(team.engine) as session, session.begin():
+        verdicts = {
+            column: approvals.audited_drop(session, team.run_id, column, why).verdict
+            for column, why in state["flagged"].items()
+        }
+    if waiting := [column for column, verdict in verdicts.items() if verdict is None]:
+        raise approvals.Paused(
+            f"the leakage audit flagged {', '.join(waiting)}. Approve to drop a column, or reject "
+            "to keep it. After your answer, repeat the command"
+        )
+    return [name for name, verdict in verdicts.items() if verdict == approvals.Verdict.APPROVED]
+
+
+def _settle(team: Team, state: State) -> State:
+    return {"next": "rescore" if _approved_drops(team, state) else "begin"}
+
+
+def _rescore(team: Team, state: State) -> State:
+    """Score the champion without the leaks, on all its folds and seeds, and make that the champion.
+
+    It goes the way of a proposal, of round 0, so that all that works on a champion works on it.
+    Whatever fails here stops the command, and repeating it goes on: the rounds must not start from
+    a champion with a leak that the user wanted gone.
+    """
+    with Session(team.engine) as session:
+        latest = session.scalar(
+            select(ProposalRecord)
+            .where(ProposalRecord.run_id == team.run_id, ProposalRecord.round == _BEFORE)
+            .order_by(ProposalRecord.turn.desc())
+            .limit(1)
+        )
+        experiment = None
+        if latest is not None and latest.experiment_id is not None:
+            experiment = session.get_one(Experiment, latest.experiment_id)
+        if experiment is not None and session.scalar(
+            select(Champion.number).where(Champion.experiment_id == experiment.id)
+        ):
+            return {"next": "begin"}  # The command stopped right after it.
+        failed = experiment is not None and policy.has_ended(experiment.status)
+        turn = 1 if latest is None else latest.turn + failed
+        built = experiment is not None and not failed and experiment.package is not None
+        name = None if latest is None or failed else f"P{latest.number}"
+    if name is None:
+        dropped = _approved_drops(team, state)
+        features = {c.name for c in team.spec.data.columns} - {team.spec.problem.target}
+        with Session(team.engine) as session:
+            run = session.get_one(Run, team.run_id)
+            gone = {*proposals.load_parent(session, run).config.drop_columns, *dropped}
+        if gone >= features:
+            return _stop("no column is left once those that may leak the target are dropped")
+        name = _record_drop(team, dropped, turn)
+    if not built:
+        team.say(f"Scoring the champion without what may leak ({name}), on a sample first...")
+        made = engineer.run_node(
+            team.engine,
+            team.ask(),
+            team.models.engineer,
+            team.executor,
+            team.evaluator,
+            team.evaluation_dir,
+            run_id=team.run_id,
+            proposal=name,
+            spec=team.spec,
+            limits=team.limits,
+            options=team.build,
+            approved=frozenset({GatedAction.DROP_COLUMN}),
+        )
+        if made.package is None:
+            with Session(team.engine) as session:
+                why = session.get_one(Experiment, made.experiment_id).status_reason
+            raise MlteamError(
+                f"could not score the champion without what may leak: {why}. To try again, repeat "
+                "the mlteam improve command"
+            )
+    scoring = _begin_scoring(team, name)
+    experiment_id = scoring.candidate.experiment_id
+    try:
+        _score_folds(team, scoring, team.judge.seeds)
+    except CapError as error:
+        _end_untested(team, experiment_id, Outcome.STOPPED, str(error))
+        raise
+    except cross_validation.CutOff as error:
+        _end_untested(team, experiment_id, Outcome.IMPLEMENTATION_FAILED, str(error))
+        raise
+    except (FitError, EvaluationError) as error:
+        raise MlteamError(
+            f"scoring the champion without what may leak stopped: {error}\nFinished folds are "
+            "kept. To go on from this one, repeat the mlteam improve command"
+        ) from error
+    _crown(team, name)
+    return {"next": "begin"}
+
+
+def _record_drop(team: Team, columns: list[str], turn: int) -> str:
+    names = ", ".join(columns)
+    draft = ProposalDraft(
+        hypothesis=f"Without {names}, which may leak the target, the score is one that new data "
+        "can reach",
+        change=DropColumns(type="drop_columns", columns=columns),
+        competing_explanation="The score gets worse, as a leak no longer helps it.",
+        explanation_kind="other",
+        disproof="None: the user decided this, and no rule judges it.",
+        finding_ids=[],
+    )
+    with Session(team.engine) as session, session.begin():
+        rules = proposals.Rules(
+            columns=frozenset(column.name for column in team.spec.data.columns),
+            target=team.spec.problem.target,
+            options=team.options,
+        )
+        [made] = proposals.record(
+            session, team.run_id, [draft], round=_BEFORE, turn=turn, rules=rules, price=team.price
+        )
+    return made.id
+
+
+def _crown(team: Team, name: str) -> None:
+    """Make it the champion, by the user's approval and not by a ruling. It is evaluated and not
+    accepted, as a baseline is.
+    """
+    with Session(team.engine) as session, session.begin():
+        run = lock_run(session, team.run_id)
+        record = proposals.find(session, run.id, name)
+        assert record.experiment_id is not None
+        if proposals.load_parent(session, run).experiment_id != record.parent_id:
+            raise MlteamError(f"{name} changed an experiment that is no longer the champion")
+        number = _champion_number(session, record.parent_id)
+        losses = {
+            experiment_id: measure(
+                cross_validation.loss_table(
+                    session, experiment_id, team.judge.primary_metric, team.judge.seeds
+                )[1]
+            ).mean
+            for experiment_id in (record.parent_id, record.experiment_id)
+        }
+        experiment = session.get_one(Experiment, record.experiment_id)
+        experiment.status, experiment.status_reason = Outcome.EVALUATED, None
+        notebook.record(
+            session,
+            experiment.id,
+            notebook.EntryKind.RESULT,
+            "rescore",
+            f"Cross-validated {_loss_name(team)} {losses[experiment.id]:.4f} without the columns "
+            f"that may leak, against {losses[record.parent_id]:.4f} with them",
+            status=Outcome.EVALUATED,
+        )
+        session.add(Champion(run_id=run.id, number=number + 1, experiment_id=experiment.id))
+        dropped = ", ".join(record.draft["change"]["columns"])
+        text = (
+            f"Champion {number + 1}: champion {number} without {dropped}. The user approved the "
+            "drop, so no rule had to judge it"
+        )
+        notebook.record(session, experiment.id, notebook.EntryKind.DECISION, "rescore", text)
+    team.say(f"  {text}")
+
+
+def _loss_name(team: Team) -> str:
+    metric = team.judge.primary_metric
+    return "error rate" if metric == "accuracy" else metric.replace("_", " ")
+
+
+# The steps of a round.
 
 
 def _begin(team: Team, state: State) -> State:
@@ -604,10 +841,20 @@ def _build_candidate(team: Team, state: State) -> State:
             return {"next": "begin", "reason": reason}
 
 
-def _score(team: Team, state: State) -> State:
+@dataclass(frozen=True)
+class _Scoring:
+    """What a candidate is scored with."""
+
+    run: Run
+    record: ProposalRecord
+    candidate: engineer.Candidate
+    training: TrainingSettings
+
+
+def _begin_scoring(team: Team, name: str) -> _Scoring:
     with Session(team.engine, expire_on_commit=False) as session, session.begin():
         run = lock_run(session, team.run_id)
-        record = proposals.find(session, run.id, state["pick"])
+        record = proposals.find(session, run.id, name)
         assert record.experiment_id is not None
         candidate = engineer.built(session, record.experiment_id)
         experiment = session.get_one(Experiment, record.experiment_id)
@@ -621,25 +868,36 @@ def _score(team: Team, state: State) -> State:
             DroppedColumn(name=name, reason="in the proposal or its champion")
             for name in config.drop_columns
         ],
-        reason=f"{state['pick']}: {record.hypothesis}",
+        reason=f"{name}: {record.hypothesis}",
     )
+    return _Scoring(run, record, candidate, training)
+
+
+def _score_folds(team: Team, scoring: _Scoring, seeds: tuple[int, ...]) -> None:
+    name = f"P{scoring.record.number}"
+    team.say(f"  Scoring {name}: {team.n_folds} folds, {len(seeds)} seed(s)")
+    cross_validation.score_candidate(
+        team.engine,
+        team.executor,
+        team.evaluator,
+        team.evaluation_dir,
+        run=scoring.run,
+        data=team.data,
+        experiment_id=scoring.candidate.experiment_id,
+        files=scoring.candidate.files,
+        training=scoring.training,
+        limits=team.limits,
+        seeds=seeds,
+        say=team.say,
+    )
+
+
+def _score(team: Team, state: State) -> State:
+    scoring = _begin_scoring(team, state["pick"])
+    record, candidate = scoring.record, scoring.candidate
     for seeds in dict.fromkeys((team.judge.first_seeds(), team.judge.seeds)):
-        team.say(f"  Scoring {state['pick']}: {team.n_folds} folds, {len(seeds)} seed(s)")
         try:
-            cross_validation.score_candidate(
-                team.engine,
-                team.executor,
-                team.evaluator,
-                team.evaluation_dir,
-                run=run,
-                data=team.data,
-                experiment_id=candidate.experiment_id,
-                files=candidate.files,
-                training=training,
-                limits=team.limits,
-                seeds=seeds,
-                say=team.say,
-            )
+            _score_folds(team, scoring, seeds)
         except CapError as error:
             _end_untested(team, candidate.experiment_id, Outcome.STOPPED, str(error))
             raise

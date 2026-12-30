@@ -23,14 +23,14 @@ from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
-from agentic_ml_team import baseline, cli, loop, notebook, policy, worker
+from agentic_ml_team import baseline, cli, loop, notebook, policy, proposals, worker
 from agentic_ml_team.cli import app
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.local import LocalPackages
 from agentic_ml_team.packages import BUILD_LIMITS
 from agentic_ml_team.scoring import ScoringError, score_test_set
 from agentic_ml_team.spend import Caps
-from agentic_ml_team.store import LOOP_STEPS, Attempt, Run
+from agentic_ml_team.store import AUDIT_STEPS, LOOP_STEPS, Attempt, Run
 from agentic_ml_team.ui import page, queries, rounds
 from agentic_ml_team.worker import Job, JobState, JobStatus, Limits
 from fake_claude import FakeClaude, Reply
@@ -38,10 +38,11 @@ from fake_claude import FakeClaude, Reply
 FOLDS, SEEDS = 2, 2
 ROWS = 600
 
-# The whole "training code": which columns the stand-in model may use.
+# The whole "training code": which columns the stand-in model may use. Like AutoGluon's, it asks for
+# none that is not in the data.
 TRAIN = """\
 def columns(seed, rows):
-    return ["x"]
+    return ["x"] if "x" in GIVEN else []
 """
 GONE = JobStatus(JobState.FAILED, "it vanished", lost=True)
 
@@ -117,7 +118,7 @@ class StubWorker:
         self.seen.append((job.output.name, list(table.columns)))
         seed = settings.get("seed", 0)
         self.fits[job.output.name] = len(table), seed
-        code: dict[str, Any] = {}
+        code: dict[str, Any] = {"GIVEN": list(table.columns)}
         exec(compile((job.package / "train.py").read_text(), "train.py", "exec"), code)
         use = [
             name
@@ -152,9 +153,10 @@ class StubWorker:
         table = pq.read_table(job.data)
         assert "survived" not in table.column_names
         self.seen.append(("predict", table.column_names))
-        # A model that was trained without z gives the same for any z.
+        # A model that was trained without a column gives the same for any value of it.
         z = table["z"].to_pylist() if "z" in table.column_names else [0] * len(table)
-        rows = zip(table["x"].to_pylist(), z, strict=True)
+        x = table["x"].to_pylist() if "x" in table.column_names else [0] * len(table)
+        rows = zip(x, z, strict=True)
         ones = np.array([rates[f"{x}{z}"] for x, z in rows])
         out: dict[str, Any] = {"mlteam_row_id": table["mlteam_row_id"]}
         if "--artifacts" not in job.command:
@@ -296,6 +298,8 @@ def bench(
         "BASELINE_TIME_LIMIT_S": "60", "MIN_GAIN": "0.01", "GUARD_METRICS": "accuracy",
         "GUARD_HARD_LIMITS": "accuracy=0.05", "MAX_PROPOSALS": "1", "NO_PROGRESS_LIMIT": "1",
         "BUILD_REPAIRS": "1", "RUN_CAP_USD": "10", "MONTH_CAP_USD": "150",
+        # The baseline knows x alone, so x is as good as all of it. That is for the audit's tests.
+        "AUDIT_SOLO_SHARE": "100", "AUDIT_MODEL": "",
     }  # fmt: skip
     for name, value in settings.items():
         monkeypatch.setenv(f"MLTEAM_{name}", value)
@@ -324,7 +328,7 @@ def test_better_proposal_becomes_the_champion(bench: Bench) -> None:
     result = bench.improve()
 
     assert result.exit_code == 0, result.output
-    assert bench.claude.nodes() == ["diagnose", "propose", "lead", "engineer", "critique"]
+    assert bench.claude.nodes() == ["audit", "diagnose", "propose", "lead", "engineer", "critique"]
     assert "The campaign has ended: evaluated all 1 proposals" in result.output
     assert "Champion 2 of this run is experiment 2" in result.output
     # On a sample first, then every fold with the first seed, then with the other.
@@ -352,7 +356,7 @@ def test_better_proposal_becomes_the_champion(bench: Bench) -> None:
     [pick] = [note for note in bench.notes("lead") if note["kind"] == "decision"]
     assert "shadow" in json.dumps(pick["details"])
     ran = bench.query("SELECT name, error FROM steps ORDER BY started_at")
-    assert [row["name"] for row in ran][-7:] == list(LOOP_STEPS)
+    assert [row["name"] for row in ran][-8:] == ["audit", *LOOP_STEPS]
     assert all(row["error"] is None for row in ran)
 
     the_critic_sees_evidence_only(bench)
@@ -442,7 +446,7 @@ def the_page_shows_the_loop(bench: Bench) -> None:
     assert not test.exception
     tables = [table.value for table in test.dataframe]
     [steps] = [t for t in tables if "Took" in t.columns and "lead" in t["Step"].tolist()]
-    assert steps["Step"].tolist() == list(LOOP_STEPS)
+    assert steps["Step"].tolist() == ["audit", *LOOP_STEPS]
     assert set(steps["Status"]) == {"done"}
     [fits] = [table for table in tables if "Fold" in table.columns]
     assert fits["Experiment"].tolist() == [1] * 4 + [2] * 4
@@ -763,6 +767,162 @@ def test_package_of_a_former_champion_is_not_scored(bench: Bench) -> None:
     assert bench.query("SELECT id FROM decisions") == []
 
 
+# The leakage audit, before the first round.
+
+
+def unknown(**answers: str) -> Reply:
+    """The auditor's reply on x and z: known at prediction time, unless ``answers`` says else."""
+    return Reply(
+        {
+            "answers": [
+                {
+                    "column": name,
+                    "known_at_prediction": answers.get(name, "yes"),
+                    "reason": f"A reason of the auditor for {name}",
+                }
+                for name in ("x", "z")
+            ]
+        }
+    )
+
+
+def answer(bench: Bench, verdict: str, column: str) -> None:
+    [asked] = bench.query(f"SELECT id FROM decisions WHERE subject = 'column: {column}'")
+    result = mlteam(verdict, bench.key, "--request", str(asked["id"]))
+    assert result.exit_code == 0, result.output
+
+
+def test_flagged_column_is_dropped_only_with_approval_and_the_rounds_start_without_it(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MLTEAM_AUDIT_SOLO_SHARE", "")  # x alone nearly matches the baseline.
+    bench.claude.script("audit", unknown(z="no"))
+    for _ in range(2):  # The second command finds what the first one asked.
+        paused = bench.improve()
+        assert paused.exit_code == 1, paused.output
+        assert "Paused: the leakage audit flagged x, z" in " ".join(paused.output.split())
+        assert bench.claude.nodes() == ["audit"]
+        assert bench.stub.trained == []
+        asked = bench.query("SELECT * FROM decisions ORDER BY id")
+        assert [(row["gate"], row["subject"]) for row in asked] == [
+            ("drop_column", "column: x"),
+            ("drop_column", "column: z"),
+        ]
+    # Each check flags by itself: the script x, and the auditor z.
+    assert "solo score" in asked[0]["why"] and "review" not in asked[0]["why"]
+    assert "A reason of the auditor for z" in asked[1]["why"]
+    assert "solo score" not in asked[1]["why"]
+
+    answer(bench, "approve", "x")
+    half = bench.improve()  # One is still open.
+    assert half.exit_code == 1
+    assert "the leakage audit flagged z." in " ".join(half.output.split())
+    assert bench.stub.trained == []
+    answer(bench, "reject", "z")
+
+    bench.claude.script("lead", picks("P2"))  # P1 is what the audit dropped.
+    bench.claude.script("engineer", code('return ["z"]'))
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    assert bench.claude.nodes() == ["audit", "diagnose", "propose", "lead", "engineer", "critique"]
+    first, second, third = bench.query("SELECT * FROM experiments ORDER BY number")
+    assert [row["status"] for row in (first, second, third)] == [
+        "evaluated", "evaluated", "accepted",
+    ]  # fmt: skip
+    assert (second["parent_id"], third["parent_id"]) == (first["id"], second["id"])
+    assert bench.champions() == 3
+    # It took none of the campaign's one proposal, and has every fold and seed.
+    assert "The campaign has ended: evaluated all 1 proposals" in result.output
+    fits = [name for name in bench.stub.trained if name.startswith("cv-x2")]
+    assert len(fits) == FOLDS * SEEDS
+    for name, columns in bench.stub.seen:
+        assert "z" in columns and "x" not in columns, name
+    # The proposer is not told that the drop is an idea that was tried or is queued.
+    with Session(bench.db) as session:
+        ideas = {idea.id for idea in proposals.ideas(session, UUID(bench.run_id))}
+    assert "P1" not in ideas and "P2" in ideas
+    # The score got worse, and no rule turned that into a rejection.
+    [scored, crowned] = bench.notes("rescore")
+    now, before = map(float, re.findall(r"\d\.\d{4}", scored["summary"]))
+    assert now > before
+    assert "champion 1 without x" in crowned["summary"]
+    assert [note["experiment_id"] for note in bench.notes("decide")] == [third["id"]]
+    assert [note["experiment_id"] for note in bench.notes("diagnose")] == [second["id"]]
+
+    test = AppTest.from_file(str(Path(page.__file__)), default_timeout=30)
+    test.query_params["run"] = bench.run_id
+    test.run()
+    assert not test.exception
+    tables = [table.value for table in test.dataframe]
+    [steps] = [t for t in tables if "Took" in t.columns and "lead" in t["Step"].tolist()]
+    assert steps["Step"].tolist() == [*AUDIT_STEPS, *LOOP_STEPS]
+    view = queries.load_run(bench.db, UUID(bench.run_id))
+    assert view is not None and [one.number for one in view.rounds] == [1]
+
+
+def test_rejected_drop_keeps_the_column(bench: Bench) -> None:
+    bench.claude.script("audit", unknown(x="no", z="cannot_tell"))
+    assert bench.improve().exit_code == 1
+    [note] = bench.notes("audit")
+    assert "flagged x, of 2. The auditor could not tell for z" in note["summary"]
+    answer(bench, "reject", "x")
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    assert bench.champions() == 1
+    assert all({"x", "z"} <= set(columns) for _, columns in bench.stub.seen)
+    assert not bench.notes("rescore")
+
+
+def test_champion_without_a_leak_is_scored_again_after_a_failure(bench: Bench) -> None:
+    bench.claude.script("audit", unknown(z="no"))
+    assert bench.improve().exit_code == 1
+    answer(bench, "approve", "z")
+
+    # A build that vanished is tried afresh, and a lost fold alone is done again.
+    bench.stub.fault = lambda job: GONE if job.output.name.startswith("build") else None
+    lost = bench.improve()
+    assert lost.exit_code == 1 and "repeat the mlteam improve command" in lost.output
+    assert bench.outcomes() == ["infrastructure_failed"]
+    bench.stub.fault = lambda job: GONE if "cv-x3-f1" in job.output.name else None
+    assert "Finished folds are kept" in bench.improve().output
+    assert bench.champions() == 1
+    assert bench.claude.nodes() == ["audit"]
+
+    bench.stub.fault = lambda job: None
+    bench.claude.script("lead", picks("P3"))
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    assert bench.outcomes() == ["infrastructure_failed", "evaluated", "rejected"]
+    assert bench.champions() == 2
+    assert bench.claude.nodes().count("audit") == 1
+    builds = [name for name in bench.stub.trained if name.startswith("build-x3")]
+    fits = [name for name in bench.stub.trained if name.startswith("cv-x3")]
+    assert (len(builds), len(fits)) == (1, FOLDS * SEEDS)
+
+
+def test_campaign_ends_if_nothing_is_left_without_the_leaks(bench: Bench) -> None:
+    bench.claude.script("audit", unknown(x="no", z="no"))
+    assert bench.improve().exit_code == 1
+    for column in ("x", "z"):
+        answer(bench, "approve", column)
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    assert "no column is left" in result.output
+    assert bench.stub.trained == [] and bench.champions() == 1
+
+
+def test_auditor_reads_what_the_user_says_the_columns_are(bench: Bench, tmp_path: Path) -> None:
+    told = tmp_path / "columns.json"
+    told.write_text(json.dumps({"q": "no such column"}))
+    refused = bench.improve("--descriptions", str(told))
+    assert refused.exit_code == 1 and "not a column: q" in refused.output
+    assert bench.claude.requests == []
+    told.write_text(json.dumps({"z": "the deck number"}))
+    assert bench.improve("--descriptions", str(told)).exit_code == 0
+    [asked] = bench.prompts("audit")
+    assert "the deck number" in asked and "survived" in asked
+
+
 # What the policy, the lead and the user decide.
 
 
@@ -800,11 +960,11 @@ def test_approval_pauses_the_campaign_until_the_user_answers(bench: Bench) -> No
     assert paused.exit_code == 1, paused.output
     assert "Paused: every proposal is blocked" in paused.output
     assert "Waiting for your approval to" in paused.output
-    assert bench.claude.nodes() == ["diagnose", "propose"]
+    assert bench.claude.nodes() == ["audit", "diagnose", "propose"]
 
     waiting = bench.improve()  # Nothing changed, so nothing is asked again.
     assert waiting.exit_code == 1, waiting.output
-    assert bench.claude.nodes() == ["diagnose", "propose"]
+    assert bench.claude.nodes() == ["audit", "diagnose", "propose"]
 
     request = bench.query("SELECT id FROM decisions ORDER BY id")[0]["id"]
     approved = mlteam("approve", bench.key, "--request", str(request))
@@ -812,7 +972,7 @@ def test_approval_pauses_the_campaign_until_the_user_answers(bench: Bench) -> No
     result = bench.improve()
     assert result.exit_code == 0, result.output
     # Dropping a column needs no new code, so no engineer is asked.
-    assert bench.claude.nodes() == ["diagnose", "propose", "lead", "critique"]
+    assert bench.claude.nodes() == ["audit", "diagnose", "propose", "lead", "critique"]
     assert bench.outcomes() == ["rejected"]
     # The request that no one answered goes with the campaign.
     assert "Waiting for your approval" not in mlteam("status", bench.key).output

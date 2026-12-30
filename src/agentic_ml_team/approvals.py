@@ -50,6 +50,8 @@ from agentic_ml_team.store import Decision, Experiment, Outcome, ProposalRecord,
 STEP = "approval"
 # The subject of a request about the baseline, which is not a proposal.
 BASELINE = "baseline"
+# What begins the subject of one about a column that the leakage audit flagged (``audit``).
+_COLUMN = "column: "
 
 
 class ApprovalError(MlteamError):
@@ -140,6 +142,27 @@ def baseline_drops(session: Session, run_id: UUID, settings: TrainingSettings) -
     why = "; ".join(f"{column.name}: {column.reason}" for column in settings.drop_columns)
     what = f"drop {_columns(names)} from the baseline"
     return _ask(session, run_id, Gate.DROP_COLUMN, BASELINE, artifact, what=what, why=why)
+
+
+def audited_drop(session: Session, run_id: UUID, column: str, why: str) -> Decision:
+    """The request to drop a column that the leakage audit flagged. It is filed if it was not
+    before. Each column has its own, so that the user can keep one and drop another.
+    """
+    run = lock_run(session, run_id)
+    champion = proposals.load_parent(session, run)
+    artifact = _hash(
+        {
+            "gate": Gate.DROP_COLUMN,
+            "parent": str(champion.experiment_id),
+            "parent_config": champion.config_hash,
+            "column": column,
+        }
+    )
+    what = (
+        f"drop {_columns([column])}, which may leak the target, and score the champion without it"
+    )
+    subject = f"{_COLUMN}{column}"
+    return _ask(session, run_id, Gate.DROP_COLUMN, subject, artifact, what=what, why=why)
 
 
 def request_approvals(session: Session, run_id: UUID, reviewed: Review) -> None:
@@ -474,15 +497,18 @@ def _note(session: Session, decision: Decision, event: str, reason: str | None =
     # The request's ID keeps two alike apart.
     details = {"request": decision.id, "gate": decision.gate, "subject": decision.subject}
     experiment_id = jobs.current(session, decision.run_id).experiment.id
-    if decision.subject != BASELINE:
+    if decision.subject != BASELINE and not decision.subject.startswith(_COLUMN):
         experiment_id = proposals.find(session, decision.run_id, decision.subject).parent_id
     kind = notebook.EntryKind.DECISION
     notebook.record(session, experiment_id, kind, STEP, text, details=details)
 
 
 def _outdated(session: Session, run: Run, decision: Decision) -> bool:
-    """Whether a request about a proposal no longer fits it. The graph checks the baseline's."""
-    if decision.subject == BASELINE or decision.gate == Gate.OPEN_TEST_SET:
+    """Whether a request about a proposal no longer fits it. The graph checks the baseline's, and
+    the loop goes past the audit only once all of the audit's have an answer.
+    """
+    about_proposal = decision.subject != BASELINE and not decision.subject.startswith(_COLUMN)
+    if not about_proposal or decision.gate == Gate.OPEN_TEST_SET:
         return False
     record = proposals.find(session, run.id, decision.subject)
     if _proposal_hash(session, record, Gate(decision.gate)) != decision.artifact_hash:
