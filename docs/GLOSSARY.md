@@ -78,6 +78,8 @@
 
 **Primary metric** — The per-row score the acceptance rule tests. Log loss by default, swappable in config to any per-row score, such as Brier.
 
+**Metric plugin** — A score that the gate can use: its name, whether higher or lower is better, the unit it has a loss for (row, query or fold), and the function that gives those losses. The gate compares losses, so lower is always better there.
+
 **Guard metric** — A metric that must not get significantly worse (its t below `-guard_t`) or worse by more than its hard limit. Accuracy by default, plus at most 2 more.
 
 **False-accept budget** — `family_alpha`: the run's allowed chance of accepting at least one change that is only noise (default 0.05). Split across `max_proposals` (default 10), it gives `accept_t` (2.58).
