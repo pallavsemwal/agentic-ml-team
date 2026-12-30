@@ -376,7 +376,8 @@ def improve(
         engine = _engine(settings)
         with Session(engine) as session:
             record = _find_run(session, run)
-        fine_tune = _fine_tune_settings(settings) if data.is_dir() else None
+        retrieval = (data / "queries.parquet").is_file()
+        fine_tune = _fine_tune_settings(settings) if retrieval else None
         executor = _executor(settings, engine, neural=fine_tune is not None)
         if settings.worker_backend == "docker" and (problem := docker_problem()) is not None:
             raise MlteamError(f"{loop.NO_SANDBOX}. ({problem})")
