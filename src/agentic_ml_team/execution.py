@@ -24,10 +24,13 @@ from agentic_ml_team.spec import TrainingSettings
 from agentic_ml_team.spend import (
     CapError,
     Caps,
+    GpuCapError,
     add_compute,
     cap_reached,
     charge_compute,
     check_caps,
+    gpu_cap_reached,
+    gpu_seconds_left,
     lock_budget,
     remaining,
 )
@@ -150,10 +153,12 @@ class Executor:
         warn: Callable[[str], None],
         build: Callable[[Path, str, Limits], str] = build_package,
         prepare: Callable[[str, Limits], str] = prepare_environment,
+        gpu: bool = False,
     ) -> None:
         """Without a ``tracker``, results stay in Postgres and the run's directory. ``build`` turns
         a folder into a model package for the worker's backend, and returns its ID. ``prepare``
-        installs requirements, and returns the image of a job that runs with them.
+        installs requirements, and returns the image of a job that runs with them. With ``gpu``,
+        every training job gets the GPU, and counts towards the run's GPU hours (``Caps``).
         """
         self._engine = engine
         self._worker = worker
@@ -165,6 +170,7 @@ class Executor:
         self._warn = warn
         self._build = build
         self._prepare = prepare
+        self._gpu = gpu
 
     def submit(
         self,
@@ -197,7 +203,8 @@ class Executor:
                 return
             records = jobs.current(session, run.id)
             attempt = records.attempt
-            allowed = self._reserve(session, run, attempt, limits)
+            gpu = self._gpu and training is not None
+            allowed = self._reserve(session, run, attempt, limits, gpu)
             command = (*step, *arguments)
             files = package
             if package is not None and training is not None:
@@ -211,6 +218,7 @@ class Executor:
                 self._output(run),
                 allowed,
                 package=staged,
+                gpu=gpu,
             )
             if training is not None:
                 session.add(_training_record(attempt, training))
@@ -318,6 +326,12 @@ class Executor:
         """Raise ``CapError`` if a spend cap leaves nothing for new work of the run."""
         with Session(self._engine) as session:
             check_caps(session, session.get_one(Run, run_id), self._caps)
+
+    def check_gpu_hours(self, run_id: UUID) -> None:
+        """Raise ``GpuCapError`` if the run's training needs the GPU and has no hours left."""
+        with Session(self._engine) as session:
+            if self._gpu and (reason := gpu_cap_reached(session, run_id, self._caps)) is not None:
+                raise GpuCapError(f"not started: {reason}")
 
     def build(
         self,
@@ -492,14 +506,14 @@ class Executor:
         image: str,
         name: str,
     ) -> None:
-        """Submit a new attempt's training job, unless a cap leaves nothing for it. The caller must
-        hold the run's row lock.
+        """Submit a new attempt's training job, unless a cap leaves nothing for it: that raises
+        ``CapError``, or ``GpuCapError``. The caller must hold the run's row lock.
 
         A job that already runs is not checked: its cost is reserved, and ``_follow_fit`` stops it
         if a cap is reached.
         """
         attempt = records.attempt
-        allowed = self._reserve(session, run, attempt, limits)
+        allowed = self._reserve(session, run, attempt, limits, self._gpu)
         # This attempt is new, so any job or files under its name are from a submit that was
         # killed before it was recorded, perhaps with other settings. Nothing waits for it.
         output = self._runs_dir / str(run.id) / "outputs" / name
@@ -516,6 +530,7 @@ class Executor:
             output,
             allowed,
             package=self._stage(run, baseline.with_runner(files), name),
+            gpu=self._gpu,
         )
         try:
             attempt.backend_id = self._worker.submit(job)
@@ -543,10 +558,10 @@ class Executor:
             status = self._advance_fit(session, run, attempt, stop, Outcome.STOPPED)
             if status is None:
                 return None
-            cap = cap_reached(session, run, self._caps)
+            cap = self._cap_reached(session, run, attempt)
         self._worker.remove(ref)
         if cap is not None and status.state is not JobState.SUCCEEDED:
-            raise CapError(cap)
+            raise cap
         return status
 
     def _advance_fit(
@@ -561,9 +576,10 @@ class Executor:
         cost = self._cost(status.runtime_s)
         add_compute(session, run, cost - attempt.cost_usd)
         attempt.cost_usd = max(attempt.cost_usd, cost)
-        cap = cap_reached(session, run, self._caps)
+        _count_gpu(attempt, status)
+        cap = self._cap_reached(session, run, attempt)
         if status.state is JobState.RUNNING:
-            if (reason := stop or cap) is None:
+            if (reason := stop or _reason(cap)) is None:
                 return None
             self._worker.cancel(ref)
             status = JobStatus(JobState.FAILED, reason, status.runtime_s)
@@ -645,7 +661,7 @@ class Executor:
         attempt = records.attempt
         job = self._worker.status(_job_ref(attempt))
         self._charge(session, run, attempt, job)
-        cap = cap_reached(session, run, self._caps)
+        cap = self._cap_reached(session, run, attempt)
         if job.state is JobState.RUNNING:
             if cap is None:
                 return
@@ -657,7 +673,7 @@ class Executor:
             jobs.set_outcome(records, Outcome.FINISHED)
             self._record_package(session, run, records)
         else:
-            state, reason = AttemptState.FAILED, cap or job.reason
+            state, reason = AttemptState.FAILED, _reason(cap) or job.reason
             if job.lost:
                 state, reason = AttemptState.LOST, job.reason
                 outcome = Outcome.INFRASTRUCTURE_FAILED
@@ -690,9 +706,10 @@ class Executor:
             run.package = package
 
     def _charge(self, session: Session, run: Run, attempt: Attempt, job: JobStatus) -> None:
-        """Bring the compute charged for the attempt up to what it has cost so far. Once its job
-        has ended, also record how long a training took.
+        """Bring the compute charged for the attempt up to what it has cost so far, and its GPU
+        time. Once its job has ended, also record how long a training took.
         """
+        _count_gpu(attempt, job)
         cost = self._cost(job.runtime_s)
         charge_compute(session, run, cost)
         attempt.cost_usd = max(attempt.cost_usd, cost)
@@ -705,20 +722,48 @@ class Executor:
         hours = Decimal(seconds) / 3600
         return (self._usd_per_hour * hours).quantize(Decimal("0.000001"))
 
-    def _reserve(self, session: Session, run: Run, attempt: Attempt, limits: Limits) -> Limits:
+    def _cap_reached(
+        self, session: Session, run: Run, attempt: Attempt
+    ) -> CapError | GpuCapError | None:
+        """Which cap stops the attempt's job, if any. GPU hours stop only a job with the GPU."""
+        if (reason := cap_reached(session, run, self._caps)) is not None:
+            return CapError(reason)
+        if attempt.gpu_s is None:
+            return None
+        reason = gpu_cap_reached(session, run.id, self._caps)
+        return None if reason is None else GpuCapError(reason)
+
+    def _reserve(
+        self, session: Session, run: Run, attempt: Attempt, limits: Limits, gpu: bool
+    ) -> Limits:
         """Set aside the most that a new attempt's job may cost, and return the job's limits. Raises
-        ``CapError`` if nothing is left. The caller must hold the run's row lock, and submits the
-        job in the same transaction.
+        ``CapError`` if nothing is left, or ``GpuCapError`` if it needs the GPU and no hours are
+        left. The caller must hold the run's row lock, and submits the job in the same transaction.
         """
         if self._usd_per_hour > 0:  # Free jobs reserve nothing, so they need not take turns.
             lock_budget(session)
         check_caps(session, run, self._caps)
         # An LLM call of another run may have been charged since the check.
         left = max(remaining(session, run, self._caps), Decimal(0))
+        if gpu:
+            limits = self._gpu_limits(session, run, limits)
+            attempt.gpu_s = 0
         allowed = replace(limits, timeout_s=self._affordable_s(left, limits))
         # Never more than is left: a job that is watched is stopped at the cap, before the grace.
         jobs.reserve(session, run, attempt, min(self._cost(allowed.timeout_s), left))
         return allowed
+
+    def _gpu_limits(self, session: Session, run: Run, limits: Limits) -> Limits:
+        """Hold a job with the GPU to the limit for one, and to the hours that are left. As in
+        ``_affordable_s``, the latter only matters if nothing watches the job.
+        """
+        if (reason := gpu_cap_reached(session, run.id, self._caps)) is not None:
+            raise GpuCapError(f"not started: {reason}")
+        timeout_s = min(limits.timeout_s, self._caps.gpu_fit_s or limits.timeout_s)
+        left_s = gpu_seconds_left(session, run.id, self._caps)
+        if left_s < timeout_s:
+            timeout_s = min(timeout_s, math.ceil(left_s) + _UNWATCHED_GRACE_S)
+        return replace(limits, timeout_s=timeout_s)
 
     def _affordable_s(self, left: Decimal, limits: Limits) -> int:
         """Shorten the time limit to what is left under the caps.
@@ -791,6 +836,21 @@ class Executor:
 
     def _log_path(self, run: Run) -> Path:
         return _log_file(self._runs_dir, run.id, run.attempt)
+
+
+def _reason(cap: CapError | GpuCapError | None) -> str | None:
+    """What the records say about work that a cap stopped."""
+    if cap is None:
+        return None
+    return cap.reason if isinstance(cap, GpuCapError) else str(cap)
+
+
+def _count_gpu(attempt: Attempt, job: JobStatus) -> None:
+    """Bring the attempt's GPU time up to date. A job that disappeared reports none, and what was
+    counted before then stays.
+    """
+    if attempt.gpu_s is not None:
+        attempt.gpu_s = max(attempt.gpu_s, job.runtime_s)
 
 
 def _note_end(session: Session, run: Run, experiment: Experiment, before: Outcome) -> None:

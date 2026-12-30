@@ -402,6 +402,7 @@ Git; never commit credentials.
 | `MLTEAM_BASELINE_PRESETS` | The AutoGluon presets the agent may choose, separated by commas: `medium_quality` (default), `good_quality`, `high_quality`, `best_quality` |
 | `MLTEAM_BASELINE_TIME_LIMIT_S` | The longest AutoGluon may train, in seconds: a [safety cap](#cross-validation-and-noise). Default: 120 |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
+| `MLTEAM_GPU_CAP_H`, `MLTEAM_GPU_FIT_LIMIT_S` | The GPU hours of one run, and the longest that one job may hold the GPU, in seconds. Defaults: 24 and 1800 |
 | `MLTEAM_BUDGET_REQUEST_EXPIRY_H` | Hours a run's request for more budget waits for you. Default: 24 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DIAGNOSE_*` | What `mlteam diagnose` looks for and reports. See `.env.example` |
@@ -454,6 +455,12 @@ spent for anything new, in this run and, for the monthly cap, in every other: a 
 shorter time limit or is refused, and models are not asked. A job that already runs is stopped only
 when the money is really spent. If a job's command died, its reservation stays until you repeat the
 command or stop the job with `mlteam cancel <run>`.
+
+GPU time on your own machine costs $0 too, so it has a cap in hours: `MLTEAM_GPU_CAP_H` for each run.
+All of a run's training jobs that have the GPU count. Scoring a package does not. When the hours run
+out, the job that runs is stopped and the campaign pauses; it does not end. Finished folds are kept, and
+the candidate stays untested. Raise the cap and repeat the command to go on. A job that holds the GPU
+for longer than `MLTEAM_GPU_FIT_LIMIT_S` is stopped by itself and recorded as failed.
 
 ### Scoring a model package
 

@@ -47,7 +47,7 @@ from agentic_ml_team.packages import (
 from agentic_ml_team.run_key import BASELINE_HYPOTHESIS, Rung, RunKey, dataset_name, hash_data
 from agentic_ml_team.runs import RunError, RunRequest, retry_failed_run, start_run
 from agentic_ml_team.schema import open_database
-from agentic_ml_team.spend import Caps
+from agentic_ml_team.spend import Caps, gpu_seconds
 from agentic_ml_team.store import (
     ACTIVE,
     Champion,
@@ -1179,7 +1179,12 @@ def _with_se(mean: float, se: float | None) -> str:
 
 
 def _caps(settings: Settings) -> Caps:
-    return Caps(settings.run_cap_usd, settings.month_cap_usd)
+    return Caps(
+        settings.run_cap_usd,
+        settings.month_cap_usd,
+        gpu_hours=settings.gpu_cap_h,
+        gpu_fit_s=settings.gpu_fit_limit_s,
+    )
 
 
 def _limits(settings: Settings) -> Limits:
@@ -1208,8 +1213,11 @@ def _report(engine: Engine, record: Run) -> None:
     typer.echo(f"Status: {record.status}{reason} (attempt {record.attempt})")
     with Session(engine) as session:
         experiment = current(session, record.id).experiment
+        gpu_s = gpu_seconds(session, record.id)
     typer.echo(f"Outcome: {experiment.status}")
     typer.echo(f"Cost: ${record.cost_usd:.2f}")
+    if gpu_s:
+        typer.echo(f"GPU hours: {gpu_s / 3600:.2f}")
 
 
 @contextmanager

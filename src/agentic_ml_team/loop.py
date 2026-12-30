@@ -86,7 +86,7 @@ from agentic_ml_team.noise import measure
 from agentic_ml_team.policy import Action
 from agentic_ml_team.proposals import DropColumns, GatedAction, Proposal, ProposalDraft
 from agentic_ml_team.spec import DroppedColumn, ModelSpec, TrainingSettings
-from agentic_ml_team.spend import CapError, Caps, remaining
+from agentic_ml_team.spend import CapError, Caps, GpuCapError, remaining
 from agentic_ml_team.store import (
     AUDIT_STEPS,
     LOOP_STEPS,
@@ -528,6 +528,9 @@ def _recorded(team: Team, name: str, step: Callable[[Team, State], State]) -> An
                 return step(team, state)
         except CapError as error:
             return _stop(str(error))
+        except GpuCapError as error:
+            # The step runs again after the pause, and its experiment goes on where it was.
+            raise approvals.Paused(str(error)) from error
 
     return run
 
@@ -759,6 +762,11 @@ def _begin(team: Team, state: State) -> State:
     number = state["round"] + 1
     with Session(team.engine) as session:
         step = policy.before_round(team.campaign(session, number), team.policy_limits)
+    if step.action == Action.CONTINUE:
+        try:  # Before models are asked for ideas that could not be tried.
+            team.executor.check_gpu_hours(team.run_id)
+        except GpuCapError as error:
+            raise approvals.Paused(str(error)) from error
     after: State = {"round": number, "turn": 1, "reason": step.reason}
     if number == 1:
         after["criteria"] = _fix_criteria(team, state)

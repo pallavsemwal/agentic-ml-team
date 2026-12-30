@@ -7,8 +7,13 @@ They answer two questions. May new work start, and how much is left for it? ``ch
 ``remaining`` count what is spent and what open reservations still hold. Must running work stop?
 ``cap_reached`` counts only what is spent, so a job is never stopped because of money set aside,
 and work that is reserved can finish.
+
+GPU time on the user's own machine costs no money, so it has a cap of its own, in hours for each
+run. Only jobs with the GPU use it up and are stopped by it. A run out of hours can go on once the
+user raises the cap, so that is ``GpuCapError`` and not ``CapError``, which ends a campaign.
 """
 
+import math
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -23,6 +28,8 @@ from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.store import (
     Attempt,
     Cost,
+    Experiment,
+    LogicalJob,
     Reservation,
     ReservationState,
     Run,
@@ -37,6 +44,17 @@ class CapError(MlteamError):
     """Starting this work would go past a spend cap."""
 
 
+class GpuCapError(MlteamError):
+    """The run has used its GPU hours. Nothing is wrong with the work that was stopped."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(
+            f"{reason}. Finished folds are kept. To go on, raise MLTEAM_GPU_CAP_H in .env and "
+            "repeat the command"
+        )
+        self.reason = reason  # For the records, where the advice would soon be out of date.
+
+
 class CostKind(StrEnum):
     COMPUTE = "compute"
     LLM = "llm"
@@ -46,6 +64,10 @@ class CostKind(StrEnum):
 class Caps:
     run_usd: Decimal
     month_usd: Decimal
+    # For each run, over all its jobs that have the GPU. None: no cap.
+    gpu_hours: float | None = None
+    # The longest that one job may hold the GPU. None: as long as any other job.
+    gpu_fit_s: int | None = None
 
     def for_run(self, run: Run) -> Decimal:
         """A run's budget can lower the run cap but not raise it. Only a top-up that the user
@@ -92,6 +114,30 @@ def cap_reached(session: Session, run: Run, caps: Caps) -> str | None:
     if month_total(session) >= caps.month_usd:
         return f"reached the monthly cap of ${caps.month_usd:.2f}"
     return None
+
+
+def gpu_seconds(session: Session, run_id: UUID) -> float:
+    """How long the run's jobs have held the GPU, those of every attempt."""
+    total = session.scalar(
+        select(func.sum(Attempt.gpu_s))
+        .join(LogicalJob, LogicalJob.id == Attempt.logical_job_id)
+        .join(Experiment, Experiment.id == LogicalJob.experiment_id)
+        .where(Experiment.run_id == run_id)
+    )
+    return total or 0.0
+
+
+def gpu_seconds_left(session: Session, run_id: UUID, caps: Caps) -> float:
+    if caps.gpu_hours is None:
+        return math.inf
+    return caps.gpu_hours * 3600 - gpu_seconds(session, run_id)
+
+
+def gpu_cap_reached(session: Session, run_id: UUID, caps: Caps) -> str | None:
+    """Say so if the run has used its GPU hours."""
+    if gpu_seconds_left(session, run_id, caps) > 0:
+        return None
+    return f"used all {caps.gpu_hours:g} GPU hours of this campaign"
 
 
 def check_caps(session: Session, run: Run, caps: Caps) -> None:

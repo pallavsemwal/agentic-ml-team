@@ -240,6 +240,7 @@ class Attempt(Base):
         UniqueConstraint("id", "logical_job_id", name="uq_attempts_id_logical_job_id"),
         CheckConstraint("number >= 1", name="ck_attempts_number"),
         CheckConstraint("cost_usd >= 0", name="ck_attempts_cost_usd"),
+        CheckConstraint("gpu_s >= 0", name="ck_attempts_gpu_s"),
         Index(
             "uq_attempts_one_active",
             "logical_job_id",
@@ -262,6 +263,8 @@ class Attempt(Base):
     reason: Mapped[str | None] = mapped_column(Text)
     # Compute charged for this attempt so far.
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default="0")
+    # How long its job has held the GPU so far. NULL if it has none.
+    gpu_s: Mapped[float | None] = mapped_column(Double)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
