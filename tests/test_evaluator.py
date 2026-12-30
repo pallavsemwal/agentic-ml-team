@@ -259,7 +259,8 @@ def test_other_data_and_unknown_packages_are_refused(
     assert scores(db) == ran
 
 
-def test_package_command_builds_a_package(tmp_path: Path) -> None:
+def test_package_command_builds_a_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql://unused")
     folder = tmp_path / "model"
     folder.mkdir()
     assert "has no predict.py" in mlteam("package", str(folder), "--tag", "x").output

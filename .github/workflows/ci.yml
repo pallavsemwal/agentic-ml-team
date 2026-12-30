@@ -53,6 +53,7 @@ jobs:
           MLTEAM_BASELINE_PRESETS=best_quality
           MLTEAM_RUN_CAP_USD=0.07
           MLTEAM_MONTH_CAP_USD=0.07
+          MLTEAM_AUDIT_MODEL=openai:odd-model
           MLTEAM_DETECT_MODEL=openai:odd-model
           MLTEAM_BASELINE_MODEL=openai:odd-model
           MLTEAM_LEAD_MODEL=openai:odd-model

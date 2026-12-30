@@ -299,7 +299,7 @@ def bench(
         "GUARD_HARD_LIMITS": "accuracy=0.05", "MAX_PROPOSALS": "1", "NO_PROGRESS_LIMIT": "1",
         "BUILD_REPAIRS": "1", "RUN_CAP_USD": "10", "MONTH_CAP_USD": "150",
         # The baseline knows x alone, so x is as good as all of it. That is for the audit's tests.
-        "AUDIT_SOLO_SHARE": "100", "AUDIT_MODEL": "",
+        "AUDIT_SOLO_SHARE": "100",
     }  # fmt: skip
     for name, value in settings.items():
         monkeypatch.setenv(f"MLTEAM_{name}", value)
@@ -795,7 +795,7 @@ def answer(bench: Bench, verdict: str, column: str) -> None:
 def test_flagged_column_is_dropped_only_with_approval_and_the_rounds_start_without_it(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("MLTEAM_AUDIT_SOLO_SHARE", "")  # x alone nearly matches the baseline.
+    monkeypatch.delenv("MLTEAM_AUDIT_SOLO_SHARE")  # x alone nearly matches the baseline.
     bench.claude.script("audit", unknown(z="no"))
     for _ in range(2):  # The second command finds what the first one asked.
         paused = bench.improve()
