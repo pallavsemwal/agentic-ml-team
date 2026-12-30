@@ -42,7 +42,7 @@ from agentic_ml_team import (
     records,
 )
 from agentic_ml_team.errors import MlteamError
-from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
+from agentic_ml_team.evaluator import EvaluationError, Evaluator, cause_of
 from agentic_ml_team.execution import Executor, FitError
 from agentic_ml_team.frozen import require_rules, training_rows
 from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
@@ -371,13 +371,7 @@ def _evaluate(team: Team, state: State) -> State:
             team.engine, team.evaluation_dir, team.evaluator, run=run, data=team.data
         )
     except (EvaluationError, PackageError) as error:
-        if isinstance(error, PackageError):
-            cause = Outcome.INVALID_PACKAGE
-        elif isinstance(error, ScoringJobLost):
-            cause = Outcome.INFRASTRUCTURE_FAILED
-        else:
-            # Nothing checks yet whether the package or the evaluator is to blame.
-            cause = Outcome.UNDETERMINED
+        cause = Outcome.INVALID_PACKAGE if isinstance(error, PackageError) else cause_of(error)
         reason = f"validation failed: {str(error).splitlines()[0]}"
         team.executor.fail(team.run_id, reason, cause)
         raise RunEnded(str(error)) from error

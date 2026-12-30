@@ -493,6 +493,15 @@ called with `--input <parquet> --output <parquet>`. The input holds the features
 `mlteam_row_id` column, but not the target. The output must hold two columns,
 `mlteam_row_id` and `prediction`, with one row for each input row.
 
+#### Encoder packages
+
+For retrieval, a package is a folder with `encode.py`, called with `--input <parquet> --output
+<parquet>`, and with `--artifacts <folder>` when it should use a model that training left there. The
+input holds `id`, `text` and `role` (`query` or `passage`); the output must hold `id` and `vector`. The
+evaluator checks the vectors and ranks the passages itself. The package is built on the neural base
+image (see [GPU jobs](#gpu-jobs)) and may not have a `requirements.txt`. mlteam's own is
+`src/agentic_ml_team/neural_baseline/`. See [ADR 0004](docs/adr/0004-model-package-contract.md).
+
 ### The sealed test set
 
 `freeze` sets the test rows and their labels aside. No run or model package is given the labels.
@@ -599,6 +608,19 @@ change, a new one is built and the old one can be deleted.
 Only models listed in `model_cache.py` can be fetched, each at one revision and checked against the
 hash of every file. No checkpoint trained on FiQA's train split may be listed.
 
+#### Neural training jobs
+
+Every neural training job starts with mlteam's runner, which runs the `train.py` next to it in a process
+of its own. At the time limit it kills that process and all that it started, removes what it left as its
+package, and fails the job. Its report, `mlteam_fit.json`, has the time taken as seen from outside, the
+limit, whether the script was cut off, and the peak VRAM.
+
+`train.py` gets the training folds' questions and relevance pairs and the whole corpus in `/data`, the
+model cache in `/models` and its settings in `settings.json` next to it. It leaves its model in
+`/output/package`, which the encoder package gets later as `--artifacts`. The held-out questions are
+not in the job. mlteam's own `train.py` fine-tunes bge-small with an in-batch contrastive loss: see
+`src/agentic_ml_team/neural_baseline/`, and `neural.py` for the settings.
+
 ### Phase 0 gate
 
 The phase 0 gate checks the foundations on real data. It fetches Titanic with
@@ -630,6 +652,7 @@ uv run mlteam --help            # CLI
 uv run pytest                   # quick tests, in parallel (no Docker, Postgres or API key)
 uv run pytest --full            # every test, as CI runs them (start Postgres first, below)
 uv run pytest tests/test_run.py # just the tests named, slow or not
+uv run pytest -m gpu            # jobs on a real GPU; needs the model cache (see GPU jobs)
 uv run ruff check .             # lint
 uv run ruff format .            # format
 uv run mypy                     # type-check
@@ -686,6 +709,10 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/tracking.py` | Copying results to MLflow |
 | `src/agentic_ml_team/spend.py` | Costs and spend caps |
 | `src/agentic_ml_team/evaluator.py` | Running and scoring model packages |
+| `src/agentic_ml_team/encoders.py` | Running encoder packages, checking their vectors and ranking passages |
+| `src/agentic_ml_team/neural.py` | Neural training jobs: their inputs, settings and report |
+| `src/agentic_ml_team/neural_runner/` | Holds a neural `train.py` to its time limit |
+| `src/agentic_ml_team/neural_baseline/` | mlteam's bge-small fine-tune and its `encode` |
 | `src/agentic_ml_team/scoring.py` | Frozen evaluation rules and recorded scores |
 | `src/agentic_ml_team/cross_validation.py` | A fit per fold and seed, per-row losses, lineage, champion 1 |
 | `src/agentic_ml_team/query_folds.py` | Folds over queries, the sealed test queries, and what a fit gets of them |
