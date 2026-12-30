@@ -257,11 +257,11 @@ def test_no_model_is_asked_for_ideas_without_hours(
 ) -> None:
     monkeypatch.setattr(cli, "Executor", partial(Executor, gpu=True))
     with bench.db.begin() as connection:
-        connection.execute(text("UPDATE attempts SET gpu_s = 86400 WHERE number = 1"))
+        connection.execute(text("UPDATE attempts SET gpu_s = 21600 WHERE number = 1"))
 
     paused = bench.improve()
 
     assert paused.exit_code == 1, paused.output
-    assert "used all 24 GPU hours" in " ".join(paused.output.split())
+    assert "used all 6 GPU hours" in " ".join(paused.output.split())
     assert not set(bench.claude.nodes()) & {"diagnose", "propose", "lead"}
     assert bench.stub.trained == []

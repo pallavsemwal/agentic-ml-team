@@ -402,7 +402,7 @@ Git; never commit credentials.
 | `MLTEAM_BASELINE_PRESETS` | The AutoGluon presets the agent may choose, separated by commas: `medium_quality` (default), `good_quality`, `high_quality`, `best_quality` |
 | `MLTEAM_BASELINE_TIME_LIMIT_S` | The longest AutoGluon may train, in seconds: a [safety cap](#cross-validation-and-noise). Default: 120 |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
-| `MLTEAM_GPU_CAP_H`, `MLTEAM_GPU_FIT_LIMIT_S` | The GPU hours of one run, and the longest that one job may hold the GPU, in seconds. Defaults: 24 and 1800 |
+| `MLTEAM_GPU_CAP_H`, `MLTEAM_GPU_FIT_LIMIT_S` | The GPU hours of one run, and the longest that one job may hold the GPU, in seconds. Defaults: 6 and 1800 |
 | `MLTEAM_BUDGET_REQUEST_EXPIRY_H` | Hours a run's request for more budget waits for you. Default: 24 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DIAGNOSE_*` | What `mlteam diagnose` looks for and reports. See `.env.example` |

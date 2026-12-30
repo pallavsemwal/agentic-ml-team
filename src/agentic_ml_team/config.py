@@ -137,7 +137,7 @@ class Settings(BaseSettings):
     # GPU time on this machine is free, so its cap is in hours, for each run: the campaign pauses
     # once they are used, and goes on if this is raised. One job may hold the GPU for at most
     # `gpu_fit_limit_s`, or `worker_timeout_s` if that is shorter.
-    gpu_cap_h: float = Field(default=24, gt=0, allow_inf_nan=False)
+    gpu_cap_h: float = Field(default=6, gt=0, allow_inf_nan=False)
     gpu_fit_limit_s: int = Field(default=1800, ge=1)
 
     # What an hour of compute costs on each worker backend.
