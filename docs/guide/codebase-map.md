@@ -64,10 +64,13 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `proposals.py` | What an agent may propose; finds repeats, refuses and counts them |
 | `near_repeats.py` | When two changes are the same idea with another number or in other words |
 | `diagnostics.py` | Scripts that find where the champion fails. Reports aggregates only; `mlteam diagnose` shows them |
+| `query_diagnostics.py` | The same for an embedding model: groups of queries that it does worse on |
 | `diagnostician.py` | The agent that reads their report and names likely causes |
 | `proposer.py` | The agent that turns the diagnosis into two or three proposals, knowing what was tried before |
+| `neural_changes.py`, `neural_brief.py` | For a retrieval run: what a proposal may change, and what agents are told |
 | `policy.py` | Which proposals may run, and when the campaign ends |
 | `engineer.py` | The agent that writes a candidate's code. Tries it on a sample and repairs it |
+| `neural_engineer.py` | How a candidate embedding model is built and tried |
 | `lead.py` | The agent that picks the next proposal from the policy's allowed list, or stops. A fixed shadow rule picks too, and the notebook shows where they differ |
 | `acceptance.py` | Whether a proposal becomes the champion. The deciding policy is swappable |
 | `critic.py` | The agent that looks for leakage and other reasons not to trust a scored proposal. It flags concerns in the notebook and never decides |
