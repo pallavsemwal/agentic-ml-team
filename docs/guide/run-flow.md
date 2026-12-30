@@ -36,16 +36,17 @@ The last step of a run trains and scores on the folds.
 | **evaluate** | The evaluator runs that image, with no network, on validation rows without the target. It compares the predictions with the labels and saves the score | `evaluator.py`, `scoring.py` |
 | **cross_validate** | For each fold and each of the first `MLTEAM_CV_SEEDS` frozen seeds (2 by default), trains on the other folds, then has the evaluator run the package with that model on the fold's rows. Saves probabilities and per-row losses | `cross_validation.py`, `noise.py` |
 
-The agents never see values from the data. With `--package`, the run skips detect and baseline.
+These agents never see values from the data. With `--package`, the run skips detect and baseline.
 
 ## The rounds of `mlteam improve`
 
 ```text
-begin -> diagnose -> propose -> lead -> build -> score -> decide -> critique -> begin ...
+audit -> begin -> diagnose -> propose -> lead -> build -> score -> decide -> critique -> begin ...
 ```
 
 | Step | What happens | Code |
 | --- | --- | --- |
+| **audit** | Once, before round 1. A script scores each column alone, and an agent says which are not known when a prediction is made. You are asked about each flagged column. If you approve any drop, a **rescore** step scores the champion again without those columns | `audit.py` |
 | **diagnose** | Scripts find where the champion fails, and an agent names likely causes. Once per champion | `diagnostics.py`, `diagnostician.py` |
 | **propose** | Two or three typed changes. Exact and near-repeats are refused | `proposer.py`, `proposals.py` |
 | **lead** | Asks you for the approvals that are missing, then picks from what the policy allows, or stops. The notebook also has the shadow rule's pick | `lead.py`, `policy.py`, `approvals.py` |

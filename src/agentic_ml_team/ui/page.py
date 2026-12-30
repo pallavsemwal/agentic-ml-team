@@ -608,7 +608,9 @@ def scores_tab(engine: Engine, view: queries.RunView) -> None:
     st.text(spread.proposal.hypothesis)
     if any(fit.cut_off for fit in view.fits if fit.experiment == spread.candidate.number):
         st.warning("The time limit cut off a fit of this candidate, so its score is not complete.")
-    if spread.ruling is None:
+    if spread.ruling is None and spread.proposal.round == 0:
+        st.write("No rule judged it: you approved dropping what may leak the target.")
+    elif spread.ruling is None:
         st.write("Not decided.")
     else:
         block(spread.ruling.summary)

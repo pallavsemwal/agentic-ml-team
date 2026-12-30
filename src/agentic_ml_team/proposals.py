@@ -802,11 +802,12 @@ def ideas(session: Session, run_id: UUID) -> list[Idea]:
 
     Refused proposals are left out, as they repeat one of these, and so are ideas that were never
     tested for technical reasons. So is what was never picked while an earlier champion stood: the
-    lead does not get it any more, so it may be proposed again.
+    lead does not get it any more, so it may be proposed again. What the leakage audit dropped, in
+    round 0, was the user's decision and no idea to test.
     """
     champion = load_parent(session, session.get_one(Run, run_id)).experiment_id
     found = []
-    for row, status in session.execute(_standing(run_id)):
+    for row, status in session.execute(_standing(run_id).where(ProposalRecord.round >= 1)):
         current = row.parent_id == champion
         if status is None and not current:
             continue
