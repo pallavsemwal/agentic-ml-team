@@ -334,7 +334,7 @@ class Bench:
             return [dict(row) for row in connection.execute(text(sql)).mappings()]
 
 
-OTHER = {"type": "other", "description": "Use the sum of x and z"}
+OTHER = {"type": "other", "description": "Use the sum of x and z", "columns": ["x", "z"]}
 FASTER = {"type": "training_settings", "preset": None, "time_limit_s": 30}
 
 
@@ -630,7 +630,7 @@ def test_agent_sees_builds_of_the_same_type_only(bench: Bench, claude: FakeClaud
     bench.build(bench.propose(FASTER, turn=2))
     claude.requests.clear()
     claude.script("engineer", Reply(WORKS), Reply(WORKS))
-    another = {"type": "other", "description": "Another way"}
+    another = {"type": "other", "description": "Another way", "columns": []}
     bench.build(bench.propose(another, turn=3))
     bench.build(bench.propose(another | {"description": "A third"}, turn=4))
     first, second = (json.dumps(body["messages"]) for _, body in claude.requests)

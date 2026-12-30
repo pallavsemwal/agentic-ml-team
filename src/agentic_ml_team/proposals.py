@@ -266,13 +266,27 @@ class SplitChange(Strict):
     group_column: str
 
 
+def _always_ask_for_columns(schema: dict[str, Any]) -> None:
+    """Show models ``OtherChange`` with its columns required: only old records lack them."""
+    asked = schema["properties"]["columns"]
+    [form] = [form for form in asked.pop("anyOf") if form != {"type": "null"}]
+    del asked["default"]
+    asked |= form
+    schema["required"] = list(schema["properties"])
+
+
 class OtherChange(Strict):
-    """Any change the others cannot express. It has no fingerprint: only its words say whether it
-    is a near-repeat.
+    """Any change the others cannot express. It has no fingerprint: only its words and columns say
+    whether it is a near-repeat.
     """
+
+    model_config = ConfigDict(json_schema_extra=_always_ask_for_columns)
 
     type: Literal["other"]
     description: Text
+    # Those that it works on or is made for. Empty: all alike, or none in particular. None: it was
+    # recorded before the field existed (#140), and ``apply`` refuses it in a new proposal.
+    columns: list[str] | None = None
 
 
 Change = Annotated[
@@ -416,6 +430,11 @@ def apply(draft: ProposalDraft, parent: Parent, rules: Rules) -> Config:
                 raise ValueError(f"there is no column {change.group_column}")
             config.group_column = change.group_column
         case OtherChange():
+            if change.columns is None:
+                raise ValueError("columns is missing: give an empty list for none in particular")
+            _no_repeats("columns", change.columns)
+            for name in change.columns:
+                _require_usable(name, config, rules)
             config.other.append(change.description)
     if config == parent.config:
         raise ValueError("the change changes nothing: the champion already has it")
@@ -614,7 +633,7 @@ def record(
         key = fingerprint(draft, parent, rules)
         repeated, why = None if key is None else _find_repeated(session, run_id, key), None
         if repeated is None:
-            repeated, why = _find_nearly_repeated(session, run_id, draft, config, parent, rules)
+            repeated, why = _find_nearly_repeated(session, run_id, draft, config, parent)
         row = ProposalRecord(
             id=uuid4(),
             run_id=run_id,
@@ -749,7 +768,6 @@ def _find_nearly_repeated(
     draft: ProposalDraft,
     config: Config,
     parent: Parent,
-    rules: Rules,
 ) -> tuple[ProposalRecord | None, str | None]:
     """The first such proposal that the draft nearly repeats, and why it counts as the same."""
     same_type = _standing(run_id).where(ProposalRecord.type == draft.change.type)
@@ -758,9 +776,11 @@ def _find_nearly_repeated(
         why = None
         if isinstance(draft.change, OtherChange):
             if same_champion or status == Outcome.ACCEPTED:
-                usable = rules.columns - {rules.target, *parent.config.drop_columns}
-                earlier = row.draft["change"]["description"]
-                why = near_repeats.why_words(draft.change.description, earlier, usable)
+                earlier = OtherChange.model_validate(row.draft["change"])
+                why = near_repeats.why_words(
+                    (draft.change.description, draft.change.columns),
+                    (earlier.description, earlier.columns),
+                )
         elif same_champion:
             before = Config.model_validate(row.config)
             if isinstance(draft.change, FeatureChange):

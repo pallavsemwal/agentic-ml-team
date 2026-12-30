@@ -58,7 +58,7 @@
 
 **Fingerprint** — A hash of a proposal's parent, type, change in normal form and effective configuration (planning doc 7.2). An equal one is an exact repeat. A change given only in words has none; it can only be a near-repeat.
 
-**Near-repeat** — The idea of an earlier proposal with another number (a feature's bins, a time limit within 10%) or in other words (nearly the same words, or the same named technique, such as calibration, on the same columns). Code compares it with what was tried or is queued for the same champion, and with changes in words that were accepted (`near_repeats.py`).
+**Near-repeat** — The idea of an earlier proposal with another number (a feature's bins, a time limit within 10%) or in other words (nearly the same words, or the same named technique, such as calibration, for the same columns). Code compares it with what was tried or is queued for the same champion, and with changes in words that were accepted (`near_repeats.py`). A change in words gives its columns in a field of its own, as a column's name can be an everyday word; the very same words are a repeat whatever columns it gives.
 
 **Refusal** — A proposal turned down because it repeats an earlier one of the run, exactly or nearly. The notebook names the earlier one. It is not evaluated and uses no proposal slot. 3 in a row end the round without progress; 10 in all end the campaign (config). An idea whose experiment failed for technical reasons may be proposed again.
 

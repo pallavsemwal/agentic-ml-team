@@ -24,7 +24,7 @@ DEFAULT_REPLIES: dict[str, dict[str, Any]] = {
         "proposals": [
             {
                 "hypothesis": f"{model} helps",
-                "change": {"type": "other", "description": f"Stack a {model}"},
+                "change": {"type": "other", "description": f"Stack a {model}", "columns": []},
                 "competing_explanation": "The gain may be luck.",
                 "explanation_kind": "luck",
                 "disproof": "No gain in the weak slice.",
