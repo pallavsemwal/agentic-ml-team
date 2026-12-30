@@ -720,6 +720,43 @@ def test_final_test_scores_the_champion_trained_on_every_development_row(bench: 
     assert bench.query("SELECT id FROM notebook_entries") == notes
 
 
+def test_final_test_runs_no_agent_code_without_a_sandbox(bench: Bench) -> None:
+    bench.claude.script("engineer", BETTER)
+    assert bench.improve().exit_code == 0
+
+    def refused() -> None:
+        jobs = list(bench.stub.seen)
+        decisions = bench.query("SELECT * FROM decisions")
+        bench.stub.sandboxed = False
+        result = bench.final_test()
+        bench.stub.sandboxed = True
+        assert result.exit_code == 1
+        assert "champion 2 came from a proposal" in result.output
+        assert "MLTEAM_WORKER_BACKEND=docker" in result.output
+        assert bench.stub.seen == jobs  # Nothing was trained, and no package ran.
+        assert bench.query("SELECT * FROM decisions") == decisions
+        assert bench.query("SELECT 1 FROM scores WHERE split = 'test'") == []
+
+    refused()
+    assert bench.query("SELECT id FROM decisions") == []
+    # Nor once the package is there, before and after the approval.
+    assert "needs your approval" in bench.final_test().output
+    refused()
+    assert mlteam("approve", bench.key).exit_code == 0
+    refused()
+    scored = bench.final_test()
+    assert scored.exit_code == 0, scored.output
+
+
+def test_final_test_of_a_baseline_needs_no_sandbox(bench: Bench) -> None:
+    bench.stub.sandboxed = False
+    assert "needs your approval" in bench.final_test().output
+    assert mlteam("approve", bench.key).exit_code == 0
+    scored = bench.final_test()
+    assert scored.exit_code == 0, scored.output
+    assert len(bench.query("SELECT 1 FROM scores WHERE split = 'test'")) == 1
+
+
 def test_failed_refit_is_tried_again_and_opens_nothing(bench: Bench) -> None:
     bench.claude.script("engineer", BETTER)
     assert bench.improve().exit_code == 0

@@ -53,8 +53,10 @@ read your files, including the sealed test labels, and change them. Each command
 something warns about this. It gets none of the keys in mlteam's environment. Only the time limit is
 enforced, not memory or CPU. Requirements are installed from wheels into a virtual environment
 under `runs/.local/`, which can be deleted when no run is active; a deleted package cannot be scored
-again. Use it for development only, and let a run finish before switching backends: a package
-belongs to the backend that built it. See [ADR 0011](docs/adr/0011-local-backend.md).
+again. Code that agents wrote never runs this way: `mlteam improve` refuses it, and so does
+`mlteam final-test` once a proposal has become the champion. Both need Docker. A baseline or a
+package you built yourself works. Use it for development only, and let a run finish before switching
+backends: a package belongs to the backend that built it. See [ADR 0011](docs/adr/0011-local-backend.md).
 
 ## Usage
 
@@ -460,6 +462,7 @@ It scores the run's champion. If that came from `mlteam improve`, add `--data` w
 the first time: cross-validation left only a model for each fold, so the champion's code first trains
 on every development row (all but the test rows). That happens before you are asked, once for each
 champion, and the approval covers exactly the package that came of it. The score is of this package.
+All of this needs Docker for such a champion, because agents wrote its code.
 
 If the package fails before giving a score, the approval still stands and the test set stays sealed.
 
