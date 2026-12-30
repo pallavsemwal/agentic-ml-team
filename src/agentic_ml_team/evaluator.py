@@ -10,6 +10,7 @@
   one fold and seed left. It then uses that model and writes ``probability_<class>`` for each class
   in place of ``prediction`` (contract v2, ADR 0004).
 - The evaluator sandbox has no network access. The local backend has no sandbox.
+- Encoder packages, for retrieval, have a contract of their own; see ``encoders``.
 - Every run is scored on validation; the sealed test set is opened once, after approval.
 """
 
@@ -28,6 +29,7 @@ import pyarrow.parquet as pq
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.metrics import METRICS, ROW_LOSSES, MetricError, mean_score
 from agentic_ml_team.packages import resolve_package
+from agentic_ml_team.store import Outcome
 from agentic_ml_team.untrusted import is_plain_file
 from agentic_ml_team.worker import Job, JobState, Limits, Worker, run_job
 
@@ -57,6 +59,30 @@ class EvaluationError(MlteamError):
 
 class ScoringJobLost(EvaluationError):
     """The scoring job disappeared, which says nothing about the package."""
+
+
+class InvalidPackage(EvaluationError):
+    """What the package wrote breaks its contract, so the package is to blame."""
+
+
+def cause_of(error: EvaluationError) -> Outcome:
+    """How an experiment or a fit ends whose package could not be scored."""
+    if isinstance(error, ScoringJobLost):
+        return Outcome.INFRASTRUCTURE_FAILED
+    if isinstance(error, InvalidPackage):
+        return Outcome.INVALID_PACKAGE
+    # Nothing checks yet whether the package or the evaluator is to blame for the rest.
+    return Outcome.UNDETERMINED
+
+
+def run_package(worker: Worker, job: Job) -> None:
+    """Run a job of a model package to its end, and raise if it failed."""
+    status, logs = run_job(worker, job)
+    if status.state is JobState.FAILED:
+        details = logs.strip()[-2000:]
+        if status.lost:
+            raise ScoringJobLost(status.reason)
+        raise EvaluationError(f"the model package {status.reason}\n{details}".strip(), logs)
 
 
 @dataclass(frozen=True)
@@ -197,12 +223,7 @@ class Evaluator:
         command = ("predict", *(part for option in paths.items() for part in option))
         name = f"mlteam-evaluation-{uuid4()}"
         job = Job(name, package, command, source, output, self._limits, package=mounted)
-        status, logs = run_job(self._worker, job)
-        if status.state is JobState.FAILED:
-            details = logs.strip()[-2000:]
-            if status.lost:
-                raise ScoringJobLost(status.reason)
-            raise EvaluationError(f"the model package {status.reason}\n{details}".strip(), logs)
+        run_package(self._worker, job)
 
 
 def read_predictions(path: Path, rows: int) -> pa.ChunkedArray:

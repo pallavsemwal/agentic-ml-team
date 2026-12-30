@@ -36,8 +36,12 @@ packages = ["src/agentic_ml_team"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # The phase 0 gate downloads Titanic, so it runs only on demand: uv run pytest -m gate
-addopts = "-ra --strict-markers --strict-config -m 'not gate'"
-markers = ["gate: phase gates on real data; not part of CI"]
+addopts = "-ra --strict-markers --strict-config -m 'not gate and not gpu'"
+# Tests marked gpu need an NVIDIA GPU and the neural base image: uv run pytest -m gpu
+markers = [
+    "gate: phase gates on real data; not part of CI",
+    "gpu: jobs on a real GPU; not part of CI",
+]
 # pytest-xdist workers for a bare `uv run pytest`, and when slow tests run; -n overrides both.
 # Fixed numbers: "auto" (a worker per CPU) started 32 on a 16 GB PC and ran it out of memory.
 quick_workers = "8"

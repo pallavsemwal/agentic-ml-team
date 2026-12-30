@@ -36,7 +36,7 @@ ROOT = Path(__file__).parent.parent
 
 # A test that uses these needs Postgres, or MLflow in Docker, so it is slow without saying so.
 SLOW_FIXTURES = {"migrated_url", "mlflow_server"}
-DEFAULT_MARKS = "not gate"  # addopts in pyproject.toml
+DEFAULT_MARKS = "not gate and not gpu"  # addopts in pyproject.toml
 
 # Settings and keys that a developer may have in the shell.
 DEVELOPER_SETTINGS = (
@@ -48,7 +48,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--full",
         action="store_true",
-        help="run every test, slow ones included, as CI does (the gate still needs -m gate)",
+        help="run every test, slow ones included, as CI does (gate and gpu tests still need -m)",
     )
     parser.addini("quick_workers", "pytest-xdist workers for the quick set", default="8")
     parser.addini("full_workers", "pytest-xdist workers when slow tests run", default="4")
