@@ -263,7 +263,7 @@ class Attempt(Base):
     reason: Mapped[str | None] = mapped_column(Text)
     # Compute charged for this attempt so far.
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default="0")
-    # How long its job has held the GPU so far. NULL if it has none.
+    # How long its job has held the GPU so far, and scoring what it left. NULL if neither did.
     gpu_s: Mapped[float | None] = mapped_column(Double)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

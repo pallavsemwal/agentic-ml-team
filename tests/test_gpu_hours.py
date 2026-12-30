@@ -133,6 +133,23 @@ def test_running_out_stops_the_fit_and_a_higher_cap_goes_on(db: Engine, data: Pa
     assert [fit["gpu_s"] for fit in desk.fits()] == [1800, 600]
 
 
+def test_scoring_on_the_gpu_counts_too(db: Engine, data: Path) -> None:
+    worker = Timed()
+    desk = GpuDesk(db, data, worker, hours=0.1)
+    run_id = desk.trained()
+    worker.seconds = [65, 65]
+
+    desk.executor.count_gpu(run_id, desk.fit(run_id, fold=0).attempt_id, 100)
+    desk.executor.check_gpu_hours(run_id)
+    second = desk.fit(run_id, fold=1).attempt_id
+    desk.executor.count_gpu(run_id, second, 100)
+    desk.executor.count_gpu(run_id, second, 30)
+
+    assert [fit["gpu_s"] for fit in desk.fits()] == [165, 195]
+    with pytest.raises(GpuCapError, match="not started"):
+        desk.fit(run_id, fold=2)
+
+
 def test_a_gpu_job_gets_its_own_limit_and_no_more_than_is_left(db: Engine, data: Path) -> None:
     worker = Timed()
     desk = GpuDesk(db, data, worker, hours=1, fit_s=1500)

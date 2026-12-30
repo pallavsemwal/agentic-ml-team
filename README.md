@@ -457,7 +457,7 @@ when the money is really spent. If a job's command died, its reservation stays u
 command or stop the job with `mlteam cancel <run>`.
 
 GPU time on your own machine costs $0 too, so it has a cap in hours: `MLTEAM_GPU_CAP_H` for each run.
-All of a run's training jobs that have the GPU count. Scoring a package does not. When the hours run
+All of a run's training jobs that have the GPU count, and so does scoring on it. When the hours run
 out, the job that runs is stopped and the campaign pauses; it does not end. Finished folds are kept, and
 the candidate stays untested. Raise the cap and repeat the command to go on. A job that holds the GPU
 for longer than `MLTEAM_GPU_FIT_LIMIT_S` is stopped by itself and recorded as failed.

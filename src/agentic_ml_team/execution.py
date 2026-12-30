@@ -154,11 +154,13 @@ class Executor:
         build: Callable[[Path, str, Limits], str] = build_package,
         prepare: Callable[[str, Limits], str] = prepare_environment,
         gpu: bool = False,
+        models: Path | None = None,
     ) -> None:
         """Without a ``tracker``, results stay in Postgres and the run's directory. ``build`` turns
         a folder into a model package for the worker's backend, and returns its ID. ``prepare``
         installs requirements, and returns the image of a job that runs with them. With ``gpu``,
         every training job gets the GPU, and counts towards the run's GPU hours (``Caps``).
+        ``models`` is the model cache that they all see.
         """
         self._engine = engine
         self._worker = worker
@@ -171,6 +173,7 @@ class Executor:
         self._build = build
         self._prepare = prepare
         self._gpu = gpu
+        self._models = models
 
     def submit(
         self,
@@ -219,6 +222,7 @@ class Executor:
                 allowed,
                 package=staged,
                 gpu=gpu,
+                models=None if training is None else self._models,
             )
             if training is not None:
                 session.add(_training_record(attempt, training))
@@ -332,6 +336,16 @@ class Executor:
         with Session(self._engine) as session:
             if self._gpu and (reason := gpu_cap_reached(session, run_id, self._caps)) is not None:
                 raise GpuCapError(f"not started: {reason}")
+
+    def count_gpu(self, run_id: UUID, attempt_id: UUID, seconds: float) -> None:
+        """Count GPU time that scoring an attempt's model took, such as encoding a corpus, towards
+        the run's GPU hours. Call it once for each such job, also for one that failed. It stops
+        nothing: hours that are used up refuse the next training job.
+        """
+        with Session(self._engine) as session, session.begin():
+            lock_run(session, run_id)
+            attempt = session.get_one(Attempt, attempt_id)
+            attempt.gpu_s = (attempt.gpu_s or 0) + seconds
 
     def build(
         self,
@@ -531,6 +545,7 @@ class Executor:
             allowed,
             package=self._stage(run, baseline.with_runner(files), name),
             gpu=self._gpu,
+            models=self._models,
         )
         try:
             attempt.backend_id = self._worker.submit(job)
