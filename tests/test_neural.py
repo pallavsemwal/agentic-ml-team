@@ -97,7 +97,7 @@ def test_settings_outside_what_is_allowed_are_refused(changed: dict[str, Any]) -
 def test_the_baseline_gets_its_settings_and_seed() -> None:
     files = baseline_files(NeuralSettings(epochs=3), seed=4)
 
-    assert files.keys() == {"train.py", "settings.json"}
+    assert files.keys() == {"train.py", "encode.py", "settings.json"}
     settings = json.loads(files["settings.json"])
     assert (settings["epochs"], settings["seed"]) == (3, 4)
     assert settings["start_model"] == "bge-small-en-v1.5"

@@ -13,7 +13,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
 import psycopg
@@ -1262,6 +1262,9 @@ def _executor(settings: Settings, engine: Engine, *, neural: bool = False) -> Ex
 
     backend = _backend(settings)
     local = settings.worker_backend == "local"
+    options: dict[str, Any] = {}
+    if neural:
+        options = {"gpu": True, "models": load_model_settings().models_dir.resolve()}
     return Executor(
         engine,
         backend.worker,
@@ -1273,8 +1276,7 @@ def _executor(settings: Settings, engine: Engine, *, neural: bool = False) -> Ex
         warn=lambda message: typer.echo(f"Warning: {message}", err=True),
         build=backend.build,
         prepare=(lambda *_: neural_base_image()) if neural else backend.prepare,
-        gpu=neural,
-        models=load_model_settings().models_dir.resolve() if neural else None,
+        **options,
     )
 
 
