@@ -315,7 +315,7 @@ def test_blank_text_is_refused(field: str) -> None:
 
 
 def test_model_is_a_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MLTEAM_CRITIQUE_MODEL", "")
+    monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql://unused")
     assert load_settings().critique_model == MODEL
     monkeypatch.setenv("MLTEAM_CRITIQUE_MODEL", "openai:some-model")
     assert load_settings().critique_model == "openai:some-model"

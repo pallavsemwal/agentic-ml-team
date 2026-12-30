@@ -130,7 +130,7 @@ def data(
     monkeypatch.setenv("MLTEAM_N_SEEDS", str(FROZEN_SEEDS))
     monkeypatch.setenv("MLTEAM_CV_SEEDS", str(SEEDS))
     monkeypatch.setenv("MLTEAM_THRESHOLD_MIN_SEEDS", str(SEEDS))
-    for name in ("DETECT", "BASELINE"):  # whatever .env says
+    for name in ("DETECT", "BASELINE"):
         monkeypatch.setenv(f"MLTEAM_{name}_MODEL", "claude-sonnet-5-5")
     claude.script("baseline", *[Reply(CHOICE)] * 2)
 

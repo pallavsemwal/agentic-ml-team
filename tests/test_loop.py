@@ -327,16 +327,16 @@ def bench(
     nodes = ("DETECT", "BASELINE", "DIAGNOSE", "PROPOSE", "LEAD", "ENGINEER", "CRITIQUE")
     settings = {f"{node}_MODEL": "claude-sonnet-5-5" for node in nodes} | {
         "BASELINE": "autogluon", "N_FOLDS": str(folds), "N_SEEDS": str(FROZEN),
-        "CV_SEEDS": str(SEEDS), "THRESHOLD_MIN_SEEDS": str(SEEDS), "GROUP_COLUMN": "",
-        "MLFLOW_URL": "", "BASELINE_PRESETS": "",
+        "CV_SEEDS": str(SEEDS), "THRESHOLD_MIN_SEEDS": str(SEEDS),
         "BASELINE_TIME_LIMIT_S": "60", "MIN_GAIN": "0.01", "GUARD_METRICS": "accuracy",
         "GUARD_HARD_LIMITS": "accuracy=0.05", "MAX_PROPOSALS": "1", "NO_PROGRESS_LIMIT": "1",
         "BUILD_REPAIRS": "1", "RUN_CAP_USD": "10", "MONTH_CAP_USD": "150",
         # The baseline knows x alone, so x is as good as all of it. That is for the audit's tests.
-        "AUDIT_SOLO_SHARE": "100", "AUDIT_MODEL": "",
+        "AUDIT_SOLO_SHARE": "100",
     }  # fmt: skip
     for name, value in settings.items():
         monkeypatch.setenv(f"MLTEAM_{name}", value)
+    monkeypatch.delenv("MLTEAM_MLFLOW_URL")  # Off.
 
     # The target follows x + z, so a model of x alone fails where z differs from it. Above 0.5,
     # ``mixed`` makes z count for more than x there, so that knowing it also gets more rows right.
@@ -964,7 +964,7 @@ def answer(bench: Bench, verdict: str, column: str) -> None:
 def test_flagged_column_is_dropped_only_with_approval_and_the_rounds_start_without_it(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("MLTEAM_AUDIT_SOLO_SHARE", "")  # x alone nearly matches the baseline.
+    monkeypatch.delenv("MLTEAM_AUDIT_SOLO_SHARE")  # x alone nearly matches the baseline.
     bench.claude.script("audit", unknown(z="no"))
     for _ in range(2):  # The second command finds what the first one asked.
         paused = bench.improve()
@@ -1351,7 +1351,7 @@ def test_thresholds_come_from_the_dataset_unless_they_are_set(
     # As for a baseline from before thresholds were stored.
     with bench.db.begin() as connection:
         connection.execute(text("DELETE FROM dataset_thresholds"))
-    monkeypatch.setenv("MLTEAM_MIN_GAIN", "")
+    monkeypatch.delenv("MLTEAM_MIN_GAIN")
     monkeypatch.setenv("MLTEAM_THRESHOLD_FLOOR", "0")
     result = bench.improve()
 
@@ -1378,7 +1378,7 @@ def test_every_run_on_the_data_uses_the_stored_thresholds(
     kept = bench.query("SELECT * FROM dataset_thresholds ORDER BY metric")
     assert len(kept) == 3
     for name in ("MIN_GAIN", "GUARD_HARD_LIMITS"):
-        monkeypatch.setenv(f"MLTEAM_{name}", "")
+        monkeypatch.delenv(f"MLTEAM_{name}")
     monkeypatch.setenv("MLTEAM_THRESHOLD_MULTIPLIER", "1000")
     result = second_run(bench)
     assert result.exit_code == 0, result.output
@@ -1411,7 +1411,7 @@ def test_min_gain_is_needed_first(bench: Bench, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("MLTEAM_CV_SEEDS", "1")
     assert second_run(bench).exit_code == 0
     assert bench.query("SELECT 1 FROM dataset_thresholds") == []
-    monkeypatch.setenv("MLTEAM_MIN_GAIN", "")
+    monkeypatch.delenv("MLTEAM_MIN_GAIN")
     result = bench.improve()
     assert result.exit_code == 1
     assert "MLTEAM_MIN_GAIN" in result.output

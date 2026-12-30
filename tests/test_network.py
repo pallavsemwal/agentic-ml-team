@@ -177,8 +177,9 @@ def collect_with(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
     ],
 )
 def test_package_build_reaches_only_pypi(
-    package_folder: WriteFolder, requirement: str, blocked: str
+    package_folder: WriteFolder, monkeypatch: pytest.MonkeyPatch, requirement: str, blocked: str
 ) -> None:
+    monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql://unused")
     folder = package_folder(requirement)
 
     result = CliRunner().invoke(
@@ -230,6 +231,7 @@ def test_package_build_has_the_job_limits(
     package_folder: WriteFolder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     collect_with(monkeypatch, "import time; time.sleep(60)")
+    monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql://unused")
     monkeypatch.setenv("MLTEAM_WORKER_TIMEOUT_S", "3")
 
     result = CliRunner().invoke(

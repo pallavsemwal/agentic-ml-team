@@ -26,6 +26,45 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: cp .env.example .env # placeholders; this Postgres lasts only for the job
+      # Odd values, so that a test which reads .env fails here. The tests need only the database's
+      # address, and Compose the values above it.
+      - run: |
+          cat >> .env <<'END'
+          MLTEAM_MLFLOW_URL=http://127.0.0.1:1
+          MLTEAM_RUNS_DIR=odd-runs
+          MLTEAM_EVALUATION_DIR=odd-evaluation
+          MLTEAM_DATA_DIR=odd-data
+          MLTEAM_N_FOLDS=9
+          MLTEAM_N_SEEDS=8
+          MLTEAM_CV_SEEDS=7
+          MLTEAM_GROUP_COLUMN=odd-column
+          MLTEAM_MIN_GAIN=0.77
+          MLTEAM_GUARD_METRICS=brier
+          MLTEAM_GUARD_HARD_LIMITS=brier=0.77
+          MLTEAM_THRESHOLD_MULTIPLIER=77
+          MLTEAM_THRESHOLD_FLOOR=0.77
+          MLTEAM_MAX_PROPOSALS=77
+          MLTEAM_PROPOSE_MIN=7
+          MLTEAM_PROPOSE_MAX=7
+          MLTEAM_BUILD_REPAIRS=7
+          MLTEAM_WORKER_BACKEND=local
+          MLTEAM_WORKER_TIMEOUT_S=7
+          MLTEAM_BASELINE=autogluon
+          MLTEAM_BASELINE_PRESETS=best_quality
+          MLTEAM_RUN_CAP_USD=0.07
+          MLTEAM_MONTH_CAP_USD=0.07
+          MLTEAM_AUDIT_MODEL=openai:odd-model
+          MLTEAM_DETECT_MODEL=openai:odd-model
+          MLTEAM_BASELINE_MODEL=openai:odd-model
+          MLTEAM_LEAD_MODEL=openai:odd-model
+          MLTEAM_DIAGNOSE_MODEL=openai:odd-model
+          MLTEAM_PROPOSE_MODEL=openai:odd-model
+          MLTEAM_CRITIQUE_MODEL=openai:odd-model
+          MLTEAM_ENGINEER_MODEL=openai:odd-model
+          ANTHROPIC_API_KEY=not-a-key
+          OPENAI_API_KEY=not-a-key
+          KAGGLE_API_TOKEN=not-a-key
+          END
       - run: docker compose up -d --wait postgres
       # One process: on this 2-CPU runner, 4 workers were slower than serial and hit the time limit.
       - run: uv run pytest --full -n 0 # every test, slow ones included

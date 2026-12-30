@@ -1,13 +1,12 @@
 """Phase 0 gate (#9): a hand-built Titanic model package, through the normal commands.
 
 Not part of CI, as it downloads Titanic from Kaggle. Run it on demand, with Postgres and Docker
-running and a Kaggle key in ``.env``:
+running and a Kaggle key in ``~/.kaggle`` (tests do not read ``.env``):
 
     uv run pytest -m gate
 
-Like the other tests, it uses a throwaway database, evaluation folder and MLflow, so it adds
-nothing to the real ones. Only ``data/titanic/`` is shared: fetching again checks it against its
-recorded hashes.
+Like the other tests, it uses a throwaway database, evaluation folder and MLflow, and downloads
+Titanic to a temporary folder, so it adds nothing to the real ones.
 
 Benchmark isolation: freezing the real Titanic file in a throwaway folder still picks the same
 rows for testing as a real campaign would, as the split depends only on the data and the seed.

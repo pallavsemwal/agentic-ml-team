@@ -10,13 +10,12 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Engine, make_url, text
+from sqlalchemy import URL, Engine, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 from typer.testing import CliRunner, Result
 
 from agentic_ml_team.cli import app
-from agentic_ml_team.config import load_settings
 from agentic_ml_team.proposals import ProposalDraft
 from agentic_ml_team.scoring import ScoringError, _refuse_if_opened
 from agentic_ml_team.store import Outcome, connect
@@ -285,9 +284,9 @@ def test_a_reservation_is_settled_at_what_the_job_cost(
 
 
 @pytest.fixture
-def old_schema() -> Iterator[Engine]:
+def old_schema(postgres_server: URL) -> Iterator[Engine]:
     """A throwaway database at the revision before job records."""
-    server = make_url(load_settings().database_url.get_secret_value())
+    server = postgres_server
     name = f"mlteam_test_{uuid4().hex}"
     url = server.set(database=name).render_as_string(hide_password=False)
     admin = connect(server.render_as_string(hide_password=False)).execution_options(

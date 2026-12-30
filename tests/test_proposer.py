@@ -212,8 +212,6 @@ def test_a_cut_off_reply_without_a_complete_proposal_has_nothing_to_keep(text: s
 @pytest.fixture
 def no_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql://unused")
-    for name in ("MODEL", "MIN", "MAX"):
-        monkeypatch.setenv(f"MLTEAM_PROPOSE_{name}", "")
     return monkeypatch
 
 

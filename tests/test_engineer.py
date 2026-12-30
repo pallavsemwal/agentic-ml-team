@@ -270,9 +270,7 @@ def test_long_error_is_shortened() -> None:
 
 
 def test_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    names = ("ENGINEER_MODEL", "BUILD_ROWS", "BUILD_TIME_LIMIT_S", "BUILD_TIMEOUT_S")
-    for name in (*names, "BUILD_REPAIRS"):
-        monkeypatch.setenv(f"MLTEAM_{name}", "")
+    monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql://unused")
     settings = load_settings()
     assert settings.engineer_model == MODEL
     assert BuildOptions.of(settings) == BuildOptions(200, 20, 300, 3)
