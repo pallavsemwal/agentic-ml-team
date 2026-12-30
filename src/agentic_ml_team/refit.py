@@ -1,4 +1,4 @@
-"""The final test, and the refit of the champion that it scores.
+"""The final test, and the refit of each champion that it scores.
 
 Cross-validation leaves a champion without a model to score: it has one for each fold. Its package
 holds another: a proposal's, that of the sample, and the baseline's, that of the training split. So
@@ -19,7 +19,8 @@ frozen metric is one of a number. It is scored with its own package.
 
 import json
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from pathlib import Path
 
 import pyarrow as pa
@@ -33,7 +34,7 @@ from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.frozen import development_folds, require_rules
 from agentic_ml_team.run_key import hash_data
-from agentic_ml_team.scoring import Refit, ScoringError
+from agentic_ml_team.scoring import Entry, Refit, ScoringError
 from agentic_ml_team.spec import DroppedColumn, TrainingSettings
 from agentic_ml_team.splits import read_table
 from agentic_ml_team.store import (
@@ -60,27 +61,39 @@ NO_SANDBOX = (
 SEED = 0
 
 
-def score_champion(
+def score_champions(
     engine: Engine,
     executor: Executor,
     evaluator: Evaluator,
     evaluation_dir: Path,
     *,
-    run: Run,
+    runs: Sequence[Run],
     data: Path | None,
     limits: Limits,
     say: Callable[[str], None],
     waiting: Callable[[], None],
-) -> Score:
-    """Score the run's champion on the sealed test set, once, if the user approved that. ``data``
-    is needed for the refit, so not once that is done, or for a run without a champion.
+) -> list[Score]:
+    """Score the champions of runs on the same data on its sealed test set, in its one opening, if
+    the user approved that. ``data`` is needed for a refit, so not once each is done, or for a run
+    without a champion.
     """
-    scoring.check_sealed(engine, evaluation_dir, run)
-    # A campaign that is still running could make another champion meanwhile.
-    with graph._run_lock(engine, run.id, waiting):
-        _require_sandbox(engine, executor, run)
-        refit = _refit(engine, executor, evaluation_dir, run, data, limits, say)
-        return scoring.score_test_set(engine, evaluation_dir, evaluator, run=run, refit=refit)
+    scoring.check_sealed(engine, evaluation_dir, runs)
+    with ExitStack() as locks:
+        # A campaign that is still running could make another champion meanwhile. The locks are
+        # taken in the order of the IDs, so that two commands cannot wait for each other.
+        for run in sorted(runs, key=lambda run: run.id):
+            locks.enter_context(graph._run_lock(engine, run.id, waiting))
+        for run in runs:
+            with scoring.naming(run, len(runs)):
+                _require_sandbox(engine, executor, run)
+        entries = []
+        for run in runs:
+            if len(runs) > 1:
+                say(f"Run {run.run_key}")
+            with scoring.naming(run, len(runs)):
+                refit = _refit(engine, executor, evaluation_dir, run, data, limits, say)
+            entries.append(Entry(run, refit))
+        return scoring.score_test_set(engine, evaluation_dir, evaluator, entries)
 
 
 def _require_sandbox(engine: Engine, executor: Executor, run: Run) -> None:

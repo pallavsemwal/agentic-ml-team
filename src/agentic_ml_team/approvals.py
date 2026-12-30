@@ -23,6 +23,11 @@ Each time the lead is to pick, ``loop`` does this: ``apply_top_up``; ``policy.re
 Requests and answers are in the lab notebook, on the champion they are about and without a status:
 they say nothing about an idea. The sealed test set is the exception: agents read the notebook, so
 opening it leaves no trace there. Postgres has that request and its answer.
+
+**One opening for several runs.** The test set is opened once for each data version, so
+``mlteam final-test`` can score several runs then. Each run has its own request, whose hash covers
+the whole list: every run and its package. So no approval counts for another list, or for a run on
+its own, and one for a run on its own counts for no list.
 """
 
 import hashlib
@@ -102,28 +107,62 @@ def how_to_answer(run_key: str, decision: Decision) -> str:
 # Asking.
 
 
-def require_approval(
-    engine: Engine, run_id: UUID, gate: Gate, subject: str, why: str | None = None
-) -> None:
-    """Return if the user approved exactly this. Otherwise make sure they are asked, and refuse.
-
-    For the sealed test set: ``subject`` is the image ID of the model package, which is its hash.
-    ``why`` tells the user more about it. After a rejection, asking again makes a new request; the
-    rejection stays on record.
+@dataclass(frozen=True)
+class Scoring:
+    """A model package to be scored on the sealed test set. It is named by its image ID, which is
+    its hash. ``why`` tells the user more about it.
     """
+
+    run_id: UUID
+    package: str
+    why: str | None = None
+
+
+def require_opening(engine: Engine, scorings: Sequence[Scoring]) -> None:
+    """Return if the user approved opening the sealed test set for exactly these packages, for
+    each of their runs. Otherwise make sure they are asked for every one that is missing, and
+    refuse.
+
+    After a rejection, asking again makes a new request; the rejection stays on record.
+    """
+    gate, missing = Gate.OPEN_TEST_SET, []
     with Session(engine, expire_on_commit=False) as session, session.begin():
-        run = lock_run(session, run_id)
-        latest = _latest(session, run_id, gate, subject, subject)
-        if latest is not None and latest.verdict == Verdict.APPROVED:
-            return
-        if latest is None or latest.verdict is not None:
-            what = f"open the sealed test set and score model package {subject} on it, once"
-            latest = _file(session, run_id, gate, subject, subject, what=what, why=why)
-    reason = "" if latest.why is None else f"{latest.why}\n"
-    raise ApprovalError(
-        f"this needs your approval to {describe(latest)}\n{reason}"
-        f"{how_to_answer(run.run_key, latest)}"
+        # In the order of their IDs, so that two commands cannot wait for each other.
+        runs = {run_id: lock_run(session, run_id) for run_id in sorted(s.run_id for s in scorings)}
+        packages = {str(scoring.run_id): scoring.package for scoring in scorings}
+        for scoring in scorings:
+            run_id, package = scoring.run_id, scoring.package
+            what = f"open the sealed test set and score model package {package} on it, once"
+            artifact = package
+            if len(scorings) > 1:
+                artifact = _hash({"gate": gate, "packages": packages})
+                others = ", ".join(
+                    f"{runs[other.run_id].run_key} (model package {other.package})"
+                    for other in scorings
+                    if other.run_id != run_id
+                )
+                what += f", together with {others}"
+            latest = _latest(session, run_id, gate, package, artifact)
+            if latest is not None and latest.verdict == Verdict.APPROVED:
+                continue
+            if latest is None or latest.verdict is not None:
+                _replace_waiting(session, run_id, gate, package)
+                latest = _file(session, run_id, gate, package, artifact, what=what, why=scoring.why)
+            missing.append((runs[run_id].run_key, latest))
+    if not missing:
+        return
+    asked = "\n".join(
+        f"this needs your approval to {describe(request)}\n"
+        + ("" if request.why is None else f"{request.why}\n")
+        + how_to_answer(run_key, request)
+        for run_key, request in missing
     )
+    if len(scorings) > 1:
+        asked += (
+            f"\n{len(scorings) - len(missing)} of {len(scorings)} runs are approved for this list. "
+            "The test set stays sealed until all are. Then repeat the command"
+        )
+    raise ApprovalError(asked)
 
 
 def baseline_drops(session: Session, run_id: UUID, settings: TrainingSettings) -> Decision:
@@ -439,13 +478,18 @@ def _ask(
     """
     if (latest := _latest(session, run_id, gate, subject, artifact)) is not None:
         return latest
+    _replace_waiting(session, run_id, gate, subject)
+    return _file(session, run_id, gate, subject, artifact, what=what, why=why)
+
+
+def _replace_waiting(session: Session, run_id: UUID, gate: Gate, subject: str) -> None:
+    """Withdraw a request that waits about this subject, as another takes its place."""
     same_subject = select(Decision).where(
         Decision.run_id == run_id, Decision.gate == gate, Decision.subject == subject, *_waiting()
     )
     for decision in session.scalars(same_subject).all():
         _withdraw(session, decision, "what it was about has changed since")
     session.flush()
-    return _file(session, run_id, gate, subject, artifact, what=what, why=why)
 
 
 def _file(

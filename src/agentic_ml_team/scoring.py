@@ -1,5 +1,7 @@
 """Freezing how a dataset is evaluated, and recording the scores of runs."""
 
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -12,9 +14,9 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import jobs, notebook
-from agentic_ml_team.approvals import Gate, require_approval
+from agentic_ml_team.approvals import Scoring, require_opening
 from agentic_ml_team.errors import MlteamError
-from agentic_ml_team.evaluator import ROW_ID, Evaluator
+from agentic_ml_team.evaluator import ROW_ID, Evaluator, Measured
 from agentic_ml_team.frozen import (
     folds_path,
     manifest_path,
@@ -44,6 +46,7 @@ from agentic_ml_team.store import (
     Run,
     RunStatus,
     Score,
+    TestOpening,
     lock_run,
 )
 
@@ -292,94 +295,147 @@ def latest_champion(session: Session, run_id: UUID) -> Champion | None:
     ).one_or_none()
 
 
-def check_sealed(engine: Engine, evaluation_dir: Path, run: Run) -> None:
-    """Refuse a run that cannot be scored on the sealed test set, before any work for it."""
-    _check_succeeded(run)
-    _package_of(run)
+@dataclass(frozen=True)
+class Entry:
+    """A run to be scored on the test set: its champion's refit, or without one its own package."""
+
+    run: Run
+    refit: Refit | None = None
+
+
+@contextmanager
+def naming(run: Run, runs: int) -> Iterator[None]:
+    """Say which run an error is about, if there are several."""
+    try:
+        yield
+    except MlteamError as error:
+        if runs == 1:
+            raise
+        raise ScoringError(f"run {run.run_key}: {error}") from error
+
+
+def check_sealed(engine: Engine, evaluation_dir: Path, runs: Sequence[Run]) -> None:
+    """Refuse runs that cannot be scored on the sealed test set together, before any work for it."""
+    if len({run.id for run in runs}) < len(runs):
+        raise ScoringError("the same run is named twice")
+    if len({run.data_hash for run in runs}) > 1:
+        raise ScoringError(
+            "these runs used different data, so they have no test set in common. "
+            "Name only runs on the same data"
+        )
+    for run in runs:
+        with naming(run, len(runs)):
+            _check_succeeded(run)
+            _package_of(run)
+    data_hash = runs[0].data_hash
     with Session(engine, expire_on_commit=False) as session:
-        rules = require_rules(session, run.data_hash)
-        _refuse_if_opened(session, run.data_hash)
+        rules = require_rules(session, data_hash)
+        _refuse_if_opened(session, data_hash)
     sealed_test_set(evaluation_dir, rules)
 
 
 def score_test_set(
-    engine: Engine,
-    evaluation_dir: Path,
-    evaluator: Evaluator,
-    *,
-    run: Run,
-    refit: Refit | None = None,
-) -> Score:
-    """Score the champion's model package on the sealed test set, if the user approved exactly that.
-    It is that of the champion's ``refit``, or for a run without a champion the run's own.
+    engine: Engine, evaluation_dir: Path, evaluator: Evaluator, entries: Sequence[Entry]
+) -> list[Score]:
+    """Score the champions of these runs on the sealed test set, if the user approved exactly
+    that. A champion is scored in the frozen metric and by the losses of its rows; a run without
+    one only in the frozen metric, as its own package gives no probabilities.
 
-    This happens once per dataset version. Only a recorded score uses up that one time: if the
-    package fails, nothing about the labels was revealed, and the approval still stands.
+    This happens once per dataset version, for all runs in one transaction. Only recorded scores
+    use up that one time: if a package fails, nothing is recorded or said about the others, and
+    the approvals still stand.
     """
-    _check_succeeded(run)
-    package = _package_of(run)
+    check_sealed(engine, evaluation_dir, [entry.run for entry in entries])
+    data_hash = entries[0].run.data_hash
     with Session(engine, expire_on_commit=False) as session:
-        rules = require_rules(session, run.data_hash)
-        _refuse_if_opened(session, run.data_hash)
-        champion = latest_champion(session, run.id)
+        test_set = sealed_test_set(evaluation_dir, require_rules(session, data_hash))
+        for entry in entries:
+            with naming(entry.run, len(entries)):
+                _check_champion(session, entry)
+    packages = [_package_to_score(entry) for entry in entries]
+    require_opening(engine, packages)
+
+    with Session(engine, expire_on_commit=False) as session, session.begin():
+        # Held until the scores are recorded, so two commands cannot both open the test set. If
+        # this process dies, Postgres releases it.
+        locked = session.scalars(
+            select(EvaluationRules)
+            .where(EvaluationRules.data_hash == data_hash)
+            .with_for_update(skip_locked=True)
+        ).one_or_none()
+        if locked is None:
+            raise ScoringError("another command is scoring this data's test set right now")
+        _refuse_if_opened(session, data_hash)
+        table = pq.read_table(test_set)
+        scores = []
+        for entry, scored in zip(entries, packages, strict=True):
+            with naming(entry.run, len(entries)):
+                measured = _measure(evaluator, table, locked, scored.package, entry.refit)
+            scores += [
+                Score(
+                    run_id=entry.run.id,
+                    split=Split.TEST.value,
+                    data_hash=data_hash,
+                    package=scored.package,
+                    metric=metric,
+                    value=found.value,
+                    row_losses=None if found.losses is None else found.losses.tolist(),
+                )
+                for metric, found in measured.items()
+            ]
+        # Postgres takes test scores only in the transaction that made the opening.
+        session.add(TestOpening(data_hash=data_hash))
+        session.flush()
+        session.add_all(scores)
+    return scores
+
+
+def _check_champion(session: Session, entry: Entry) -> None:
+    champion = latest_champion(session, entry.run.id)
     number = None if champion is None else champion.number
-    if number != (None if refit is None else refit.champion):
+    if number != (None if entry.refit is None else entry.refit.champion):
         which = "none" if number is None else f"champion {number}"
         raise ScoringError(
             f"{which} is this run's champion now, and the model package is of another. "
             "The test set is opened only once, so it is not used on that one instead"
         )
-    test_set = sealed_test_set(evaluation_dir, rules)
-    why = None
-    if refit is not None:
-        package = refit.package
-        why = (
-            f"It is champion {refit.champion} (experiment {refit.experiment}), trained on all "
-            f"{refit.rows} development rows"
-        )
-    require_approval(engine, run.id, Gate.OPEN_TEST_SET, package, why)
 
-    with Session(engine, expire_on_commit=False) as session, session.begin():
-        # Held until the score is recorded, so two commands cannot both open the test set. If
-        # this process dies, Postgres releases it.
-        locked = session.scalars(
-            select(EvaluationRules)
-            .where(EvaluationRules.data_hash == run.data_hash)
-            .with_for_update(skip_locked=True)
-        ).one_or_none()
-        if locked is None:
-            raise ScoringError("another command is scoring this data's test set right now")
-        _refuse_if_opened(session, run.data_hash)
-        table = pq.read_table(test_set)
-        rows, resolved = np.arange(table.num_rows), evaluator.resolve(package)
-        if refit is None:
-            value = evaluator.score(resolved, table, rows, locked.target, locked.metric)
-        else:
-            table = table.drop_columns(list(refit.dropped))
-            value = evaluator.score_classes(
-                resolved, table, rows, locked.target, locked.metric, refit.classes
-            )
-        score = Score(
-            run_id=run.id,
-            split=Split.TEST.value,
-            data_hash=run.data_hash,
-            package=package,
-            metric=locked.metric,
-            value=value,
-        )
-        session.add(score)
-    return score
+
+def _package_to_score(entry: Entry) -> Scoring:
+    refit = entry.refit
+    if refit is None:
+        return Scoring(entry.run.id, _package_of(entry.run))
+    why = (
+        f"It is champion {refit.champion} (experiment {refit.experiment}), trained on all "
+        f"{refit.rows} development rows"
+    )
+    return Scoring(entry.run.id, refit.package, why)
+
+
+def _measure(
+    evaluator: Evaluator, table: pa.Table, rules: EvaluationRules, package: str, refit: Refit | None
+) -> dict[str, Measured]:
+    """The package's scores on the test set, by metric. It predicts once."""
+    rows, resolved = np.arange(table.num_rows), evaluator.resolve(package)
+    if refit is None:
+        value = evaluator.score(resolved, table, rows, rules.target, rules.metric)
+        return {rules.metric: Measured(value)}
+    table = table.drop_columns(list(refit.dropped))
+    return evaluator.score_classes(resolved, table, rows, rules.target, rules.metric, refit.classes)
 
 
 def _refuse_if_opened(session: Session, data_hash: str) -> None:
-    score = session.scalars(
-        select(Score).where(Score.data_hash == data_hash, Score.split == Split.TEST.value)
-    ).one_or_none()
-    if score is not None:
-        raise ScoringError(
-            "this data's test set was already scored, and that happens only once: "
-            f"{score.metric} {score.value:.6g} for run {score.run_id}"
-        )
+    if session.get(TestOpening, data_hash) is None:
+        return
+    scores = session.execute(
+        select(Score.run_id, Score.metric, Score.value)
+        .where(Score.data_hash == data_hash, Score.split == Split.TEST.value)
+        .order_by(Score.run_id, Score.metric)
+    )
+    found = "; ".join(f"{metric} {value:.6g} for run {run_id}" for run_id, metric, value in scores)
+    raise ScoringError(
+        f"this data's test set was already scored, and that happens only once: {found}"
+    )
 
 
 def _check_succeeded(run: Run) -> None:

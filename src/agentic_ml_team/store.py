@@ -573,21 +573,36 @@ class DatasetThreshold(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class TestOpening(Base):
+    """The one time that a data version's sealed test set was opened. Every test score is from it.
+
+    Postgres adds test scores only in the transaction that made the opening, and lets nobody change
+    or delete either. For that it also keeps the transaction's ID here, except for a test set that
+    was opened before this table was there (migration 0021).
+    """
+
+    __tablename__ = "test_openings"
+
+    data_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Score(Base):
     """A run's score on one split. ``package`` is the image ID of the model package.
 
-    The test set is scored once per dataset version, not once per run. Otherwise test scores
-    could be used to choose between runs.
+    On validation a run has one, in the frozen metric. On the test set it can have one for each
+    metric, all from one opening for each dataset version. Otherwise test scores could be used to
+    choose between runs.
     """
 
     __tablename__ = "scores"
     __table_args__ = (
         CheckConstraint("split IN ('validation', 'test')", name="ck_scores_split"),
         Index(
-            "uq_scores_one_test_score",
-            "data_hash",
+            "uq_scores_one_validation_score",
+            "run_id",
             unique=True,
-            postgresql_where=text("split = 'test'"),
+            postgresql_where=text("split = 'validation'"),
         ),
     )
 
@@ -597,9 +612,13 @@ class Score(Base):
     split: Mapped[str] = mapped_column(Text, primary_key=True)
     data_hash: Mapped[str] = mapped_column(Text)
     package: Mapped[str] = mapped_column(Text)
-    metric: Mapped[str] = mapped_column(Text)
+    metric: Mapped[str] = mapped_column(Text, primary_key=True)
     value: Mapped[float] = mapped_column(Double)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # On the test set, the loss of each row, in the order of the sealed file, so that two champions
+    # can be compared row by row. Null if the metric has none (``metrics.ROW_LOSSES``) or the
+    # package gave no probabilities. No agent may ever get these.
+    row_losses: Mapped[list[float] | None] = mapped_column(ARRAY(Double))
 
 
 class Cost(Base):

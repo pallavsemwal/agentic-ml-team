@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from typer.testing import CliRunner, Result
 
 from agentic_ml_team import approvals, baseline, notebook, policy, proposals, spend
-from agentic_ml_team.approvals import ApprovalError, Gate, Standing
+from agentic_ml_team.approvals import ApprovalError, Gate, Scoring, Standing
 from agentic_ml_team.cli import app
 from agentic_ml_team.config import Settings
 from agentic_ml_team.policy import Action, Campaign, Limits
@@ -412,9 +412,9 @@ def test_requests_and_answers_are_in_the_notebook(team: Campaigner) -> None:
 
 def test_the_test_set_request_stays_out_of_the_agents_notebook(team: Campaigner) -> None:
     with pytest.raises(ApprovalError):
-        approvals.require_approval(team.db, team.run_id, Gate.OPEN_TEST_SET, "sha256:made-up")
+        approvals.require_opening(team.db, [Scoring(team.run_id, "sha256:made-up")])
     mlteam("approve", team.key)
-    approvals.require_approval(team.db, team.run_id, Gate.OPEN_TEST_SET, "sha256:made-up")
+    approvals.require_opening(team.db, [Scoring(team.run_id, "sha256:made-up")])
 
     assert query(team.db, "SELECT * FROM notebook_entries") == []
     [answer] = team.decisions()
@@ -422,7 +422,7 @@ def test_the_test_set_request_stays_out_of_the_agents_notebook(team: Campaigner)
     assert "sealed test set" in answer["what"]
     # Another package needs its own approval, and this request does not hold up the campaign.
     with pytest.raises(ApprovalError):
-        approvals.require_approval(team.db, team.run_id, Gate.OPEN_TEST_SET, "sha256:other")
+        approvals.require_opening(team.db, [Scoring(team.run_id, "sha256:other")])
     assert not team.standing().request_waiting
 
 

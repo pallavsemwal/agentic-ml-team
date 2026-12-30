@@ -611,9 +611,11 @@ class Executor:
         if self._tracker is None:
             raise TrackingError("MLflow is off. Set MLTEAM_MLFLOW_URL in .env to use it")
         with Session(self._engine) as session:
-            # The test score may be of the champion's own package, and there is only ever one.
+            # Test scores may be of the champion's own package, and are of one opening only.
             counts = or_(Score.package == run.package, Score.split == "test")
-            recorded = session.scalars(select(Score).where(Score.run_id == run.id, counts))
+            # Without the losses of the test rows, which stay in Postgres.
+            columns = select(Score.split, Score.metric, Score.value)
+            recorded = session.execute(columns.where(Score.run_id == run.id, counts))
             scores = {f"{score.split}_{score.metric}": score.value for score in recorded}
         self._tracker.publish(run, self._output(run), scores)
 
