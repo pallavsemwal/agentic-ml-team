@@ -26,6 +26,7 @@ from agentic_ml_team.execution import read_job_logs, read_logs
 from agentic_ml_team.metrics import ROW_LOSSES
 from agentic_ml_team.noise import Noise
 from agentic_ml_team.records import clean, now
+from agentic_ml_team.schema import SchemaError, check_schema
 from agentic_ml_team.store import Decision, LlmCall, NotebookEntry, Training, connect
 from agentic_ml_team.ui import charts, explain, live, queries, rounds
 
@@ -81,6 +82,8 @@ def explained(draw: Callable[[], None]) -> Callable[[], None]:
             st.error(NO_POSTGRES)
         except ProgrammingError:
             st.error(OLD_SCHEMA)
+        except SchemaError as error:
+            st.error(str(error))
         except MlteamError as error:
             st.error("Something is wrong with the settings or the job backend.")
             block(str(error))
@@ -137,7 +140,8 @@ def run_page() -> None:
         st.query_params.clear()
         st.rerun()
     settings = load_settings()
-    view = find_run(database(settings), st.query_params.get("run", ""))
+    engine = database(settings)
+    view = find_run(engine, st.query_params.get("run", ""))
     if view is None:
         st.error("There is no such run.")
         return
@@ -178,13 +182,13 @@ def run_page() -> None:
     with steps:
         steps_tab(attempt)
     with timeline:
-        rounds_tab(database(settings), view)
+        rounds_tab(engine, view)
     with scores:
-        scores_tab(database(settings), view)
+        scores_tab(engine, view)
     with groups:
         groups_tab(view)
     with champions:
-        champions_tab(database(settings), view)
+        champions_tab(engine, view)
     with folds:
         folds_tab(view)
     with agents:
@@ -975,7 +979,10 @@ def _engine(url: str) -> Engine:
 
 
 def database(settings: Settings) -> Engine:
-    return _engine(settings.database_url.get_secret_value())
+    """Checked at each refresh, as the page can stay open while the database is updated."""
+    engine = _engine(settings.database_url.get_secret_value())
+    check_schema(engine)
+    return engine
 
 
 def find_run(engine: Engine, run_id: str) -> queries.RunView | None:

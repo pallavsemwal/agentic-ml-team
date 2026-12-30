@@ -17,7 +17,6 @@ from sqlalchemy import Engine, text
 from typer.testing import CliRunner
 
 from agentic_ml_team import approvals, cli, scoring, tools
-from agentic_ml_team.approvals import Gate
 from agentic_ml_team.cli import app
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.tools import ForbiddenTool, ToolRegistry
@@ -91,7 +90,7 @@ def calls_score_test_set(**kwargs: Any) -> None:
 
 
 def calls_the_cli_command(run: str) -> None:
-    cli.final_test(run)
+    cli.final_test([run])
 
 
 def calls_a_helper_that_approves(engine: Engine, run_id: Any) -> None:
@@ -183,7 +182,7 @@ def describe_columns(table: str) -> str:
 
 def ask_for_approval(run_id: str, package: str) -> None:
     """Ask the user to open the test set. Asking is allowed; only the user approves."""
-    approvals.require_approval(cli._engine(), UUID(run_id), Gate.OPEN_TEST_SET, package)
+    approvals.require_opening(cli._engine(), [approvals.Scoring(UUID(run_id), package)])
 
 
 def test_registry_accepts_other_tools_and_gives_claude_only_those() -> None:

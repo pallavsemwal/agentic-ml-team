@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from typer.testing import CliRunner, Result
 
 from agentic_ml_team import approvals, baseline, notebook, policy, proposals, spend
-from agentic_ml_team.approvals import ApprovalError, Gate, Standing
+from agentic_ml_team.approvals import ApprovalError, Gate, Scoring, Standing
 from agentic_ml_team.cli import app
 from agentic_ml_team.config import Settings
 from agentic_ml_team.policy import Action, Campaign, Limits
@@ -58,9 +58,9 @@ def query(db: Engine, sql: str) -> list[dict[str, Any]]:
         return [dict(row) for row in connection.execute(text(sql)).mappings()]
 
 
-def execute(db: Engine, sql: str) -> None:
+def execute(db: Engine, sql: str, **params: Any) -> None:
     with db.begin() as connection:
-        connection.execute(text(sql))
+        connection.execute(text(sql), params)
 
 
 # Without a database.
@@ -104,20 +104,21 @@ def test_only_the_operators_commands_decide() -> None:
 class Campaigner:
     """A run with a champion, and what the loop will do with its proposals."""
 
-    def __init__(self, db: Engine) -> None:
+    def __init__(self, db: Engine, key: str = "titanic/made-up", *, data_hash: str = "d") -> None:
         self.db = db
         self.run_id = uuid4()
         self.baseline_id = uuid4()
-        self.key = "titanic/made-up"
+        self.key = key
         self.turn = 0
-        job, attempt = uuid4(), uuid4()
+        self.attempt_id = uuid4()
+        job, attempt = uuid4(), self.attempt_id
         rows = (
             EvaluationRules(
-                data_hash="d", target="survived", metric="accuracy", seed=0, manifest_hash="m",
-                training_hash="t",
+                data_hash=data_hash, target="survived", metric="accuracy", seed=0,
+                manifest_hash="m", training_hash="t",
             ),
             Run(
-                id=self.run_id, run_key=self.key, data_hash="d", brief="b",
+                id=self.run_id, run_key=self.key, data_hash=data_hash, brief="b",
                 budget_usd=Decimal(10), status="succeeded", package="sha256:made-up",
             ),
             Experiment(
@@ -128,7 +129,7 @@ class Campaigner:
                 id=job, experiment_id=self.baseline_id, split=JobSplit.HOLDOUT, fold=0, seed=0
             ),
             Attempt(
-                id=attempt, logical_job_id=job, number=1, submission_id="s",
+                id=attempt, logical_job_id=job, number=1, submission_id=f"s {key}",
                 state=AttemptState.FINISHED,
             ),
             Training(
@@ -190,6 +191,15 @@ class Campaigner:
 
     def spent(self, usd: str) -> None:
         spend.record_llm_cost(self.db, self.run_id, Decimal(usd))
+
+    def reserve(self, usd: str) -> None:
+        """Set this much aside for a job of the run that has not ended."""
+        execute(self.db, "DELETE FROM reservations WHERE run_id = :run", run=self.run_id)
+        execute(
+            self.db,
+            "INSERT INTO reservations (attempt_id, run_id, usd) VALUES (:attempt, :run, :usd)",
+            attempt=self.attempt_id, run=self.run_id, usd=Decimal(usd),
+        )  # fmt: skip
 
     def scored(self, proposal: Proposal, *, champion: bool = False) -> int:
         """Record that a proposal's experiment was scored, and return its number."""
@@ -412,9 +422,9 @@ def test_requests_and_answers_are_in_the_notebook(team: Campaigner) -> None:
 
 def test_the_test_set_request_stays_out_of_the_agents_notebook(team: Campaigner) -> None:
     with pytest.raises(ApprovalError):
-        approvals.require_approval(team.db, team.run_id, Gate.OPEN_TEST_SET, "sha256:made-up")
+        approvals.require_opening(team.db, [Scoring(team.run_id, "sha256:made-up")])
     mlteam("approve", team.key)
-    approvals.require_approval(team.db, team.run_id, Gate.OPEN_TEST_SET, "sha256:made-up")
+    approvals.require_opening(team.db, [Scoring(team.run_id, "sha256:made-up")])
 
     assert query(team.db, "SELECT * FROM notebook_entries") == []
     [answer] = team.decisions()
@@ -422,7 +432,7 @@ def test_the_test_set_request_stays_out_of_the_agents_notebook(team: Campaigner)
     assert "sealed test set" in answer["what"]
     # Another package needs its own approval, and this request does not hold up the campaign.
     with pytest.raises(ApprovalError):
-        approvals.require_approval(team.db, team.run_id, Gate.OPEN_TEST_SET, "sha256:other")
+        approvals.require_opening(team.db, [Scoring(team.run_id, "sha256:other")])
     assert not team.standing().request_waiting
 
 
@@ -553,6 +563,28 @@ def test_a_budget_request_needs_a_reason_a_cheaper_test_and_a_need(
     with pytest.raises(ValueError, match="scored"):
         team.ask_budget(proposal, evidence)
     assert team.decisions() == []
+
+
+def test_what_another_run_has_reserved_counts_for_budget_requests(
+    team: Campaigner, dear: tuple[Proposal, int]
+) -> None:
+    proposal, evidence = dear
+    other = Campaigner(team.db, "titanic/other", data_hash="e")
+    other.reserve("138.5")  # Of the month's 150, 9 are spent, so 2.50 are left.
+    assert team.remaining() == 1  # The run's own cap is closer.
+    with pytest.raises(ValueError, match="monthly cap"):
+        team.ask_budget(proposal, evidence)
+
+    other.reserve("0")
+    team.ask_budget(proposal, evidence)
+    mlteam("approve", team.key)
+    other.reserve("138.5")
+    # The top-up is used, but the month no longer has room: that is said once, not asked again.
+    reviewed, step = team.review([proposal])
+    assert reviewed.blocked[0].blocks[0].detail == "it needs $4.00 and $2.50 is left"
+    assert step.action == Action.STOP
+    assert team.review([proposal])[1].action == Action.STOP
+    assert len(team.decisions()) == 1
 
 
 def test_an_approved_top_up_can_be_withdrawn_before_it_is_used(

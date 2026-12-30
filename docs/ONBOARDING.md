@@ -34,7 +34,8 @@ A few rules hold throughout:
   at most. Then the run fails with the reason.
 - **Every AI call is priced** and added to the run's cost before its reply is used. The run stops
   once its cost reaches its cap.
-- **The test set stays shut** until you approve `mlteam final-test`. It is scored once, ever.
+- **The test set stays shut** until you approve `mlteam final-test`. It is opened once, ever, for the
+  runs that you name together.
 
 The run key names a run: `titanic@7d118fef/ag-0a1b2c3d4e5f/s42/full` is the dataset and its hash, the
 hypothesis (`ag-...` is the AutoGluon baseline and a hash of its allowed settings), the seed, and the size of the run.
@@ -92,6 +93,7 @@ All in `src/agentic_ml_team/`. To follow one run, read `cli.py` (`run`), then `g
 | Module | Job |
 | --- | --- |
 | `store.py` | The Postgres tables |
+| `schema.py` | Checks that the database is at the newest migration, before a command or the page uses it |
 | `jobs.py` | Experiments, jobs, attempts, results and money set aside |
 | `spend.py` | Costs and caps |
 | `tracking.py` | Copies results to MLflow |
@@ -108,6 +110,7 @@ All in `src/agentic_ml_team/`. To follow one run, read `cli.py` (`run`), then `g
 | `trainings` | The settings an attempt trained with, why, and its train time |
 | `results` | The package an attempt left |
 | `scores` | Validation and test scores |
+| `test_openings` | Which data had its one test-set opening |
 | `costs` | Spend per attempt and month, AI calls (`llm`) apart from compute |
 | `reservations` | Money set aside while a job runs |
 | `evaluation_rules` | The frozen target, metric and split hashes |
@@ -187,5 +190,6 @@ Run it while a run is going and you see the steps finished so far; unfinished on
 | `without a price` | Add the model to `MLTEAM_MODEL_PRICES` in `.env` |
 | `cannot connect to Postgres` | Open Docker Desktop, then `docker compose up -d --wait` |
 | `schema is out of date` | Back up, then `uv run alembic upgrade head` |
+| `a migration that this code does not have` | Your code is older than the database: `git pull`, then `uv sync`. Do not downgrade the database |
 | A run stays `created` or `running` | Repeat its command; it continues where it stopped |
 | A run is `failed` | Read `mlteam logs`, then repeat the command with `--retry` |

@@ -12,10 +12,12 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import URL, Engine, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import Session
 from typer.testing import CliRunner, Result
 
 from agentic_ml_team.cli import app
 from agentic_ml_team.proposals import ProposalDraft
+from agentic_ml_team.scoring import ScoringError, _refuse_if_opened
 from agentic_ml_team.store import Outcome, connect
 from fake_claude import FakeClaude, Reply
 
@@ -499,6 +501,95 @@ def test_final_refit_migration_can_be_undone_after_a_refit(old_schema: Engine) -
     for table in ("logical_jobs", "attempts", "results", "trainings", "reservations"):
         assert query(old_schema, f"SELECT 1 FROM {table}") == [], table
     assert query(old_schema, "SELECT id FROM experiments") == [{"id": ids["experiment"]}]
+
+
+def test_openings_migration_counts_an_old_test_score_as_the_opening(old_schema: Engine) -> None:
+    ids = {name: uuid4() for name in ("old", "later", "first", "second")}
+    score = (
+        "INSERT INTO scores (run_id, split, data_hash, package, metric, value) "
+        "VALUES (:run, :split, :data, 'p', :metric, :value)"
+    )
+
+    def add(run: str, split: str, data: str, metric: str, value: float) -> None:
+        execute(old_schema, score, run=ids[run], split=split, data=data, metric=metric, value=value)
+
+    def tests() -> list[tuple[Any, ...]]:
+        found = query(
+            old_schema,
+            "SELECT run_id, data_hash, metric, value FROM scores WHERE split = 'test' "
+            "ORDER BY data_hash, run_id, metric",
+        )
+        return [tuple(row.values()) for row in found]
+
+    with pytest.MonkeyPatch.context() as patch:
+        url = old_schema.url.render_as_string(hide_password=False)
+        patch.setenv("MLTEAM_DATABASE_URL", url)
+        config = Config(ROOT / "alembic.ini")
+        command.upgrade(config, "0020")
+        for data in ("opened", "sealed"):
+            execute(
+                old_schema,
+                "INSERT INTO evaluation_rules (data_hash, target, metric, seed, manifest_hash, "
+                "training_hash) VALUES (:data, 'y', 'roc_auc', 1, 'm', 't')",
+                data=data,
+            )
+        for number, name in enumerate(ids):
+            execute(
+                old_schema,
+                "INSERT INTO runs (id, run_key, data_hash, brief, budget_usd) "
+                "VALUES (:run, :key, :data, 'b', 5)",
+                run=ids[name], key=f"k{number}", data="opened" if number < 2 else "sealed",
+            )  # fmt: skip
+        add("old", "validation", "opened", "roc_auc", 0.7)
+        add("old", "test", "opened", "roc_auc", 0.8)
+        before = query(old_schema, "SELECT * FROM scores ORDER BY split")
+
+        command.upgrade(config, "0021")
+
+        # The score is as it was, and its data's test set counts as opened then.
+        after = query(old_schema, "SELECT * FROM scores ORDER BY split")
+        assert after == [{**row, "row_losses": None} for row in before]
+        [opening] = query(old_schema, "SELECT * FROM test_openings")
+        assert opening == {
+            "data_hash": "opened",
+            "opened_at": before[0]["created_at"],
+            "transaction_id": None,
+        }
+        with Session(old_schema) as session, pytest.raises(ScoringError, match=r"roc_auc 0\.8 for"):
+            _refuse_if_opened(session, "opened")
+        with Session(old_schema) as session:
+            _refuse_if_opened(session, "sealed")
+        for run, data in (("old", "opened"), ("later", "opened"), ("first", "sealed")):
+            with pytest.raises(IntegrityError, match="only in the transaction that opens"):
+                add(run, "test", data, "log_loss", 0.4)
+        with pytest.raises(IntegrityError, match="pk_test_openings"):
+            execute(old_schema, "INSERT INTO test_openings (data_hash) VALUES ('opened')")
+        with pytest.raises(IntegrityError, match="uq_scores_one_validation_score"):
+            add("old", "validation", "opened", "accuracy", 0.7)
+
+        # The old schema keeps one score of an opening, in the frozen metric. That closes it too.
+        with old_schema.begin() as connection:
+            connection.execute(text("INSERT INTO test_openings (data_hash) VALUES ('sealed')"))
+            for run in ("first", "second"):
+                for metric, value in (("roc_auc", 0.9), ("log_loss", 0.3), ("accuracy", 0.8)):
+                    values = {"split": "test", "data": "sealed", "metric": metric, "value": value}
+                    connection.execute(text(score), {"run": ids[run], **values})
+        command.downgrade(config, "0020")
+        kept = min(ids["first"], ids["second"])
+        one_each = [(ids["old"], "opened", "roc_auc", 0.8), (kept, "sealed", "roc_auc", 0.9)]
+        assert tests() == one_each
+        with pytest.raises(IntegrityError, match="uq_scores_one_test_score"):
+            add("later", "test", "opened", "roc_auc", 0.9)
+
+        command.upgrade(config, "0021")
+        assert tests() == one_each
+        opened = query(old_schema, "SELECT data_hash FROM test_openings ORDER BY data_hash")
+        assert [row["data_hash"] for row in opened] == ["opened", "sealed"]
+
+        # An opening that the old schema could not hold is not forgotten.
+        execute(old_schema, "INSERT INTO test_openings (data_hash) VALUES ('no score')")
+        with pytest.raises(DBAPIError, match="opened without a score"):
+            command.downgrade(config, "0020")
 
 
 def test_explanation_kind_migration_keeps_old_proposals_open(old_schema: Engine) -> None:

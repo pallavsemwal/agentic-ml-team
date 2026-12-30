@@ -24,6 +24,7 @@ import ast
 import difflib
 import json
 import re
+import sys
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -147,7 +148,10 @@ class EngineerReply(Strict):
 
 
 def check_reply(code: Mapping[str, str]) -> Callable[[EngineerReply], None]:
-    """Refuse files that are not the agent's to write, do not parse or leave ``code`` as it is."""
+    """Refuse files that are not the agent's to write, would replace a module that other code
+    imports, do not parse or leave ``code`` as it is.
+    """
+    installed = {name.lower() for name in baseline.installed_modules()}
 
     def check(reply: EngineerReply) -> None:
         if not reply.files:
@@ -161,6 +165,15 @@ def check_reply(code: Mapping[str, str]) -> Callable[[EngineerReply], None]:
                 )
             if file.name == baseline.RUNNER:
                 raise ValueError(f"files may not have {file.name}: mlteam has a file of that name")
+            module = file.name.removesuffix(".py")
+            # The names of every platform's modules. The job's Python is the same version as ours.
+            standard = module in sys.stdlib_module_names
+            if standard or module in installed:
+                owner = "Python's standard library" if standard else "an installed package"
+                raise ValueError(
+                    f"files may not have {file.name}: {module} is a module of {owner}, which the "
+                    "file would replace. Give it another name"
+                )
             if names.count(file.name) > 1:
                 raise ValueError(f"files has {file.name} twice")
             try:
@@ -322,7 +335,8 @@ def prompt(
         "and drop_columns in settings.json is then an empty list. Code that reads one of them "
         "fails.\n"
         "- Python files next to predict.py in the package can be imported by it. If you add a "
-        "file that predict.py imports, train.py must copy it to the package too.\n\n"
+        "file that predict.py imports, train.py must copy it to the package too. Do not name a "
+        "file after a module of Python or of an installed package, such as json.py.\n\n"
         "Rules:\n"
         "- Prepare the rows in the same way in train.py and predict.py.\n"
         "- Whatever is learned from rows (a mean, a list of categories, the edges of a bin) is "
@@ -461,7 +475,7 @@ def _begin(
                 f"{name} needs code written by an agent, and that runs only in a sandbox: "
                 "set MLTEAM_WORKER_BACKEND=docker (ADR 0011)"
             )
-        champion = _champion_files(session, run, record.parent_id, limits)
+        champion = champion_files(session, run, record.parent_id, limits)
         start = _with_settings(champion, Config.model_validate(record.config))
         if experiment is None:
             experiment = _record_experiment(session, run, record)
@@ -493,10 +507,12 @@ def _check_allowed(
         raise NotBuildable(f"{name} changes an experiment that is no longer the champion")
 
 
-def _champion_files(
+def champion_files(
     session: Session, run: Run, experiment_id: UUID, limits: Limits
 ) -> dict[str, str]:
-    """The files that the champion was cross-validated with, but for the seed."""
+    """The files that the champion was cross-validated with, but for the seed. A baseline's are
+    made again, with the ``limits`` of every training job, and must have the hash of what ran.
+    """
     built = _builds(session, experiment_id)
     if built and built[-1].package is not None:
         return dict(built[-1].files)

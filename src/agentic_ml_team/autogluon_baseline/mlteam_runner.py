@@ -9,6 +9,11 @@ about running out of time, even if the script turned AutoGluon's messages off. I
 ``mlteam_fits.json`` after the script has ended, so nothing that the script wrote there stays.
 ``baseline`` compares it with the settings.
 
+Python runs it with ``-P``, so this folder is not where modules are looked for. It is added, as the
+last place, only once everything that the runner needs is imported. So the script can import the
+files next to it, but a file named like another module, say ``json.py``, replaces that for nobody:
+not for the runner, nor for a library that imports it later (#139).
+
 It guards against careless code, not against an attack: the script runs in the same process.
 """
 
@@ -139,6 +144,7 @@ def watch() -> list[dict[str, Any]]:
 def main() -> None:
     output = Path(os.environ.get("MLTEAM_JOB_OUTPUT", "/output"))
     fits = watch()
+    sys.path.append(str(SCRIPT.parent))  # Processes that a fit starts get it too.
     try:
         runpy.run_path(str(SCRIPT), run_name="__main__")
     except Exception as error:

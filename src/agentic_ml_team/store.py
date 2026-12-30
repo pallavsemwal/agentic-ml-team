@@ -41,6 +41,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from sqlalchemy.pool import NullPool
+from sqlalchemy.types import UserDefinedType
 
 
 class RunStatus(StrEnum):
@@ -543,7 +544,7 @@ class EvaluationRules(Base):
 
 class DatasetThreshold(Base):
     """How much of a change in one metric is worth noticing on a dataset version, from the seed
-    noise of its first complete baseline. Never changed once written. ``thresholds`` explains it.
+    noise of one of its baselines or champions. ``thresholds`` says which, and when it changes.
     """
 
     __tablename__ = "dataset_thresholds"
@@ -560,7 +561,7 @@ class DatasetThreshold(Base):
         primary_key=True,
     )
     metric: Mapped[str] = mapped_column(Text, primary_key=True)
-    # The baseline that was measured, and with how many seeds.
+    # What was measured, and with how many seeds. Only a baseline has no parent.
     experiment_id: Mapped[UUID] = mapped_column(
         ForeignKey("experiments.id", name="fk_dataset_thresholds_experiment_id")
     )
@@ -573,21 +574,48 @@ class DatasetThreshold(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class TransactionId(UserDefinedType[str]):
+    """Postgres's ID of a transaction, which it never uses twice."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **options: Any) -> str:
+        return "xid8"
+
+
+class Opening(Base):
+    """The one time that a data version's sealed test set was opened. Every test score is from it.
+
+    Postgres adds test scores only in the transaction that made the opening, and lets nobody change
+    or delete either (migration 0021).
+    """
+
+    __tablename__ = "test_openings"
+
+    data_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # The one that made it. Null for a test set that was opened before this table was there.
+    transaction_id: Mapped[str | None] = mapped_column(
+        TransactionId, server_default=func.pg_current_xact_id()
+    )
+
+
 class Score(Base):
     """A run's score on one split. ``package`` is the image ID of the model package.
 
-    The test set is scored once per dataset version, not once per run. Otherwise test scores
-    could be used to choose between runs.
+    On validation a run has one, in the frozen metric. On the test set it can have one for each
+    metric, all from one opening for each dataset version. Otherwise test scores could be used to
+    choose between runs.
     """
 
     __tablename__ = "scores"
     __table_args__ = (
         CheckConstraint("split IN ('validation', 'test')", name="ck_scores_split"),
         Index(
-            "uq_scores_one_test_score",
-            "data_hash",
+            "uq_scores_one_validation_score",
+            "run_id",
             unique=True,
-            postgresql_where=text("split = 'test'"),
+            postgresql_where=text("split = 'validation'"),
         ),
     )
 
@@ -597,9 +625,13 @@ class Score(Base):
     split: Mapped[str] = mapped_column(Text, primary_key=True)
     data_hash: Mapped[str] = mapped_column(Text)
     package: Mapped[str] = mapped_column(Text)
-    metric: Mapped[str] = mapped_column(Text)
+    metric: Mapped[str] = mapped_column(Text, primary_key=True)
     value: Mapped[float] = mapped_column(Double)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # On the test set, the loss of each row, in the order of the sealed file, so that two champions
+    # can be compared row by row. Null if the metric has none (``metrics.ROW_LOSSES``) or the
+    # package gave no probabilities. No agent may ever get these, so they are loaded only on demand.
+    row_losses: Mapped[list[float] | None] = mapped_column(ARRAY(Double), deferred=True)
 
 
 class Cost(Base):

@@ -23,7 +23,7 @@ from pathlib import Path
 from agentic_ml_team import local_job
 from agentic_ml_team.packages import BUILD_LIMITS, PackageError
 from agentic_ml_team.untrusted import is_plain_file, is_plain_folder
-from agentic_ml_team.worker import Job, JobState, JobStatus, Limits, WorkerError
+from agentic_ml_team.worker import Job, JobState, JobStatus, Limits, WorkerError, refuse_links
 
 WARNING = (
     "local mode runs jobs and model packages as plain processes: there is no sandbox and no "
@@ -222,6 +222,7 @@ class LocalWorker:
             return free
 
     def _prepare(self, folder: Path, job: Job) -> None:
+        refuse_links(job)
         if folder.exists():
             shutil.rmtree(folder)  # Left by a submit that was interrupted.
         # Copies, so that the job cannot change the originals through them. The data's own folder

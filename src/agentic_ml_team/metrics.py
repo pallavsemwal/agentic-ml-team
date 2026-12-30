@@ -94,6 +94,13 @@ ROW_LOSSES: dict[str, Callable[[np.ndarray, np.ndarray], np.ndarray]] = {
     "accuracy": _wrong,
 }
 
+
+def mean_score(metric: str, losses: np.ndarray) -> float:
+    """The score that goes with these losses of ``ROW_LOSSES``."""
+    mean = float(losses.mean())
+    return 1 - mean if metric == "accuracy" else mean
+
+
 METRICS = {
     "accuracy": Metric(Direction.HIGHER, sk.accuracy_score, numeric=False),
     "f1_macro": Metric(Direction.HIGHER, _f1_macro, numeric=False),
@@ -101,3 +108,8 @@ METRICS = {
     "mae": Metric(Direction.LOWER, sk.mean_absolute_error),
     "rmse": Metric(Direction.LOWER, sk.root_mean_squared_error),
 }
+
+
+def direction(metric: str) -> Direction:
+    """Also of the losses that are not a metric for freezing data."""
+    return METRICS[metric].direction if metric in METRICS else Direction.LOWER

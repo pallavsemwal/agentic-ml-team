@@ -20,6 +20,7 @@ from typing import Any, Protocol
 
 from agentic_ml_team import gateway
 from agentic_ml_team.errors import MlteamError
+from agentic_ml_team.untrusted import is_plain_file, is_plain_folder
 
 # Runs the gateway. Debian, so it has the same /usr/bin/timeout as every job image.
 GATEWAY_IMAGE = "python:3.12-slim-bookworm"
@@ -111,6 +112,17 @@ def run_job(worker: Worker, job: Job) -> tuple[JobStatus, str]:
         worker.remove(job.name)
 
 
+def refuse_links(job: Job) -> None:
+    """Raise if a path that the job is given is a link. An earlier job may have made it, and the
+    backend would follow it to other files on this machine.
+    """
+    for name, path in (("data", job.data), ("output", job.output), ("package", job.package)):
+        if path is None or not path.exists(follow_symlinks=False):
+            continue
+        if not is_plain_folder(path) and not (name == "data" and is_plain_file(path)):
+            raise WorkerError(f"the {name} folder of job {job.name} is a link or not a folder")
+
+
 class DockerWorker:
     """Runs each job in a locked-down local container.
 
@@ -121,8 +133,10 @@ class DockerWorker:
 
     def submit(self, job: Job) -> str:
         container = self._inspect(job.name)
-        if job.hosts and (container is None or container["State"]["Status"] == "created"):
-            _start_gateway(job)
+        if container is None or container["State"]["Status"] == "created":
+            refuse_links(job)
+            if job.hosts:
+                _start_gateway(job)
         if container is None:
             if docker("image", "inspect", job.image, check=False).returncode != 0:
                 docker("pull", "--quiet", job.image)
