@@ -307,6 +307,9 @@ The result becomes the champion even though its score is worse, because the old 
 leak. The smallest gain and the guards' limits are then measured again on it. A column whose request you reject stays. The audit runs once per campaign, and a campaign that
 began before the audit existed is not audited.
 
+`mlteam final-test` refuses a run until its audit is settled: the audit has finished, every flagged
+column has your answer, and the champion was scored again without the ones you agreed to drop.
+
 ### Debug page
 
 ```sh
@@ -486,7 +489,10 @@ its cross-validation: it would be another model. Undo that, or make a new baseli
 
 Runs that are [not cross-validated](#cross-validation-and-noise) have no champion. They are scored with
 their own package, and need no `--data`. A run whose cross-validation has not finished is refused:
-repeat its `mlteam run` command first.
+repeat its `mlteam run` command first. A run with [a leakage audit](#the-leakage-audit) that is still
+open is refused too, also after you approved the opening: answer its requests, and repeat
+`mlteam improve` if you agreed to a drop. If its campaign ended before that, use another run. With
+several runs, one of these stops them all.
 
 A champion gets the frozen metric, the log loss, the Brier score and the accuracy, all from one
 prediction. Postgres also keeps the losses of each test row, so that champions can be compared row by

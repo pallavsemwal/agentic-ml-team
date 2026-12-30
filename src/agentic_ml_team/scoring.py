@@ -13,8 +13,8 @@ from sqlalchemy import Engine, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import jobs, notebook
-from agentic_ml_team.approvals import Scoring, require_opening
+from agentic_ml_team import jobs, notebook, proposals
+from agentic_ml_team.approvals import Scoring, Verdict, audited, how_to_answer, require_opening
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import ROW_ID, Evaluator, Measured
 from agentic_ml_team.frozen import (
@@ -42,11 +42,14 @@ from agentic_ml_team.splits import (
 from agentic_ml_team.store import (
     Champion,
     EvaluationRules,
+    Experiment,
+    NotebookEntry,
     Opening,
     Outcome,
     Run,
     RunStatus,
     Score,
+    Step,
     lock_run,
 )
 
@@ -334,6 +337,56 @@ def check_sealed(engine: Engine, evaluation_dir: Path, runs: Sequence[Run]) -> N
     sealed_test_set(evaluation_dir, rules)
 
 
+def require_audit_settled(session: Session, run: Run) -> None:
+    """Refuse a run whose champion may still use a leak: one with a leakage audit that has not
+    finished, a flagged column without an answer, or an approved drop that its champion does not
+    have yet. A run that never had an audit passes, and so does a column that the user kept.
+    """
+    entries = (
+        select(NotebookEntry.summary)
+        .join(Experiment, Experiment.id == NotebookEntry.experiment_id)
+        .where(Experiment.run_id == run.id)
+        .limit(1)
+    )
+    ended = session.scalar(entries.where(NotebookEntry.step == "end"))
+    repeat = "Finish it first: repeat its mlteam improve command"
+    if ended is not None:
+        repeat = (
+            f"That cannot be done any more. {ended.rstrip('.')}. Use another run for the final test"
+        )
+    sealed = "The test set stays sealed"
+
+    started = session.scalar(
+        select(Step.id).where(Step.run_id == run.id, Step.name == "audit").limit(1)
+    )
+    # Written together with the requests, also if nothing was flagged.
+    if started and session.scalar(entries.where(NotebookEntry.step == "audit")) is None:
+        raise ScoringError(f"this run's leakage audit has not finished. {repeat}. {sealed}")
+
+    asked = audited(session, run.id)
+    if unanswered := {name: one for name, one in asked.items() if one.verdict is None}:
+        answers = "\n".join(
+            f"About {name}:\n{how_to_answer(run.run_key, one)}"
+            for name, one in unanswered.items()
+            if one.withdrawn_at is None  # Only mlteam improve can ask about it again.
+        )
+        raise ScoringError(
+            f"the leakage audit flagged {', '.join(unanswered)}, and you have not said yet whether "
+            f"to drop that. {sealed}\n{answers}\nAfter approving a drop, repeat the run's mlteam "
+            "improve command, which scores the champion again without the column"
+        )
+
+    approved = [name for name, one in asked.items() if one.verdict == Verdict.APPROVED]
+    dropped: list[str] = []
+    if approved and latest_champion(session, run.id) is not None:
+        dropped = proposals.load_parent(session, run).config.drop_columns
+    if left := [name for name in approved if name not in dropped]:
+        raise ScoringError(
+            f"you approved dropping {', '.join(left)}, which may leak the target, and the champion "
+            f"has not been scored again without that. {repeat}. {sealed}"
+        )
+
+
 def score_test_set(
     engine: Engine, evaluation_dir: Path, evaluator: Evaluator, entries: Sequence[Entry]
 ) -> list[Score]:
@@ -351,6 +404,7 @@ def score_test_set(
         test_set = sealed_test_set(evaluation_dir, require_rules(session, data_hash))
         for entry in entries:
             with naming(entry.run, len(entries)):
+                require_audit_settled(session, entry.run)
                 _check_champion(session, entry)
     packages = [_package_to_score(entry) for entry in entries]
     require_opening(engine, packages)

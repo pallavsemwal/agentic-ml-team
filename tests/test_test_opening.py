@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -19,14 +20,25 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typer.testing import Result
 
-from agentic_ml_team import cli, graph, refit
+from agentic_ml_team import approvals, audit, cli, graph, refit
 from agentic_ml_team.config import load_settings
 from agentic_ml_team.scoring import ScoringError
+from agentic_ml_team.spend import CapError
 from agentic_ml_team.store import Run
 from agentic_ml_team.ui import queries
 from agentic_ml_team.worker import Job, JobState, JobStatus
 from fake_claude import Reply
-from test_loop import BETTER, ROWS, Bench, bench, mlteam  # noqa: F401
+from test_loop import (  # noqa: F401
+    BETTER,
+    ROWS,
+    Bench,
+    answer,
+    bench,
+    code,
+    mlteam,
+    picks,
+    unknown,
+)
 
 BROKEN = JobStatus(JobState.FAILED, "exited with code 1", 1)
 METRICS = {"accuracy", "log_loss", "brier"}
@@ -426,3 +438,171 @@ def test_tracking_gets_each_test_metric_but_no_rows(bench: Bench) -> None:  # no
     assert test == {f"test_{metric}": score["value"] for metric, score in found.items()}
     assert set(test) == {"test_accuracy", "test_log_loss", "test_brier"}
     assert set(tracker.scores) - set(test) == {"validation_accuracy"}
+
+
+# The leakage audit has to be settled first.
+
+
+def refused(bench: Bench, *keys: str) -> str:  # noqa: F811
+    """What the final test says. It trains nothing, asks nothing and opens nothing."""
+    before, asked = len(bench.stub.seen), bench.query("SELECT * FROM decisions ORDER BY id")
+    result = final_test(bench, *(keys or (bench.key,)))
+    assert result.exit_code == 1, result.output
+    assert len(bench.stub.seen) == before
+    assert bench.query("SELECT * FROM decisions ORDER BY id") == asked
+    assert scores_of(bench) == {} and bench.query("SELECT * FROM test_openings") == []
+    return " ".join(result.output.split())
+
+
+def flag(bench: Bench, *columns: str) -> None:  # noqa: F811
+    """An audit that flags these columns of the bench's run, which then waits for the answers."""
+    bench.claude.script("audit", unknown(**dict.fromkeys(columns, "no")))
+    paused = bench.improve()
+    assert paused.exit_code == 1 and "the leakage audit flagged" in paused.output, paused.output
+
+
+def asks_for_approval(bench: Bench, champion: int) -> None:  # noqa: F811
+    asked = final_test(bench, bench.key)
+    said = " ".join(asked.output.split())
+    assert asked.exit_code == 1 and "needs your approval to open the sealed test set" in said, said
+    assert f"It is champion {champion} " in said
+
+
+def test_flagged_columns_need_an_answer_before_the_final_test(bench: Bench) -> None:  # noqa: F811
+    flag(bench, "x", "z")
+    said = refused(bench)
+    assert "leakage audit flagged x, z" in said
+    for row in bench.query("SELECT id FROM decisions"):
+        assert f"mlteam approve {bench.key} --request {row['id']}" in said
+        assert f"mlteam reject {bench.key} --request {row['id']}" in said
+
+    answer(bench, "reject", "x")
+    assert "leakage audit flagged z," in refused(bench)
+    answer(bench, "reject", "z")
+    asks_for_approval(bench, champion=1)
+
+
+def test_approved_drop_needs_its_rescored_champion_before_the_final_test(
+    bench: Bench,  # noqa: F811
+) -> None:
+    flag(bench, "x", "z")
+    answer(bench, "approve", "x")
+    answer(bench, "reject", "z")
+    assert "approved dropping x" in refused(bench)
+
+    # The build of the new champion fails, and then one of its folds.
+    bench.stub.fault = lambda job: BROKEN if job.output.name.startswith("build") else None
+    assert bench.improve().exit_code == 1
+    assert "repeat its mlteam improve command" in refused(bench)
+    bench.stub.fault = lambda job: BROKEN if "-f1" in job.output.name else None
+    assert bench.improve().exit_code == 1
+    assert "repeat its mlteam improve command" in refused(bench)
+
+    bench.stub.fault = lambda job: None
+    bench.claude.script("lead", picks(None))
+    assert bench.improve().exit_code == 0
+    asks_for_approval(bench, champion=2)
+    approve(bench.key)
+    assert final_test(bench, bench.key).exit_code == 0
+
+
+def test_champion_built_on_the_rescored_one_can_be_tested(bench: Bench) -> None:  # noqa: F811
+    flag(bench, "x")
+    answer(bench, "approve", "x")
+    bench.claude.script("lead", picks("P2"))  # P1 is what the audit dropped.
+    bench.claude.script("engineer", code('return ["z"]'))
+    assert bench.improve().exit_code == 0
+    asks_for_approval(bench, champion=3)
+
+
+def test_run_that_is_all_leaks_gets_no_final_test(bench: Bench) -> None:  # noqa: F811
+    flag(bench, "x", "z")
+    for column in ("x", "z"):
+        answer(bench, "approve", column)
+    assert bench.improve().exit_code == 0  # The campaign has ended.
+    said = refused(bench)
+    assert "approved dropping x, z" in said and "no column is left" in said
+    assert "another run" in said and "repeat its mlteam improve" not in said
+
+
+@pytest.mark.parametrize("stopped", [KeyboardInterrupt(), CapError("the run's cap is used up")])
+def test_unfinished_audit_blocks_the_final_test(
+    bench: Bench,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    stopped: BaseException,
+) -> None:
+    def stops(*args: Any, **kwargs: Any) -> Any:
+        raise stopped
+
+    with monkeypatch.context() as patch:
+        patch.setattr(audit, "run_node", stops)
+        bench.improve()
+    said = refused(bench)
+    assert "leakage audit has not finished" in said
+    if isinstance(stopped, CapError):  # That ended the campaign.
+        assert "the run's cap is used up" in said and "another run" in said
+        return
+    assert "repeat its mlteam improve command" in said
+    with bench.db.begin() as connection:  # As a killed command leaves it.
+        connection.execute(text("UPDATE steps SET ended_at = NULL, error = NULL"))
+    assert "leakage audit has not finished" in refused(bench)
+
+    bench.claude.script("lead", picks(None))
+    assert bench.improve().exit_code == 0
+    asks_for_approval(bench, champion=1)
+
+
+def test_campaign_from_before_the_audit_can_be_tested(bench: Bench) -> None:  # noqa: F811
+    bench.claude.script("lead", picks(None))
+    assert bench.improve().exit_code == 0
+    with bench.db.begin() as connection:
+        connection.execute(text("DELETE FROM llm_calls"))
+        connection.execute(text("DELETE FROM steps WHERE name = 'audit'"))
+        connection.execute(text("DELETE FROM notebook_entries WHERE step = 'audit'"))
+    asks_for_approval(bench, champion=1)
+
+
+def test_one_run_with_an_open_audit_stops_them_all(bench: Bench) -> None:  # noqa: F811
+    other = another_run(bench, 7)
+    flag(bench, "z")
+    said = refused(bench, other, bench.key)
+    assert f"run {bench.key}: " in said and "leakage audit flagged z" in said
+    assert f"run {other}: " not in said
+    answer(bench, "approve", "z")
+    assert f"run {bench.key}: " in refused(bench, other, bench.key)
+
+
+def test_audit_after_the_approval_still_blocks_the_opening(bench: Bench) -> None:  # noqa: F811
+    asks_for_approval(bench, champion=1)
+    approve(bench.key)
+    flag(bench, "z")
+    assert "leakage audit flagged z" in refused(bench)
+    answer(bench, "approve", "z")
+    assert "approved dropping z" in refused(bench)
+
+
+@pytest.mark.parametrize("verdict", [None, "approve"])
+def test_audit_is_checked_again_right_before_the_opening(
+    bench: Bench,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    verdict: str | None,
+) -> None:
+    asks_for_approval(bench, champion=1)
+    approve(bench.key)
+    real = refit._refit
+
+    def meanwhile(*args: Any) -> Any:
+        found = real(*args)
+        with Session(bench.db) as session, session.begin():
+            approvals.audited_drop(session, UUID(bench.run_id), "z", "It may leak")
+        if verdict is not None:
+            answer(bench, verdict, "z")
+        return found
+
+    monkeypatch.setattr(refit, "_refit", meanwhile)
+    result = final_test(bench, bench.key)
+    assert result.exit_code == 1
+    expected = "leakage audit flagged z" if verdict is None else "approved dropping z"
+    assert expected in " ".join(result.output.split())
+    assert predictions(bench) == 0 and scores_of(bench) == {}
+    assert bench.query("SELECT * FROM test_openings") == []

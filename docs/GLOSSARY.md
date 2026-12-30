@@ -102,7 +102,7 @@
 
 **Critic** — Runs after scoring, not before the run. It reviews the proposal, code diff, evaluation method, criteria, scores and guard measurements, and may flag concerns for review. It answers a fixed list of leakage questions, and every concern quotes the evidence. The deterministic acceptance rule decides.
 
-**Leakage audit** — Runs once per campaign, before round 1. A script scores each column alone, and the leakage auditor, an agent, says whether each is known when a prediction is made. Each flagged column goes to the approval gate; only the user drops one.
+**Leakage audit** — Runs once per campaign, before round 1. A script scores each column alone, and the leakage auditor, an agent, says whether each is known when a prediction is made. Each flagged column goes to the approval gate; only the user drops one. The final test refuses a run until every flagged column has an answer and the champion was scored again without the dropped ones.
 
 **Solo share** — How much of the baseline's gain over a constant prediction one column reaches by itself. At `MLTEAM_AUDIT_SOLO_SHARE` or more, the leakage audit flags it.
 
