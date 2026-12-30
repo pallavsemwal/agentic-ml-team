@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from agentic_ml_team import cross_validation as cv
 from agentic_ml_team import jobs, neural, query_folds, thresholds
 from agentic_ml_team.beir_data import CORPUS
-from agentic_ml_team.encoders import Vectors, rank
+from agentic_ml_team.encoders import Vectors, free_memory, rank
 from agentic_ml_team.evaluator import EvaluationError, cause_of
 from agentic_ml_team.execution import Executor, FitError
 from agentic_ml_team.frozen import development_folds, require_rules
@@ -272,6 +272,7 @@ def score_folds(
                 inputs.queries.column("query_id").to_pylist(),
                 Path(folder) / "data",
             )
+            free_memory()  # Also what scoring the last fold left.
             fit = executor.fit(
                 run.id, fold, seed, Path(folder) / "data", neural.with_seed(files, seed), limits,
                 training, config_hash, experiment_id=experiment_id,
