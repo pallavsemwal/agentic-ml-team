@@ -181,7 +181,7 @@ WORSE = code("return []")
 
 
 def other(description: str) -> dict[str, Any]:
-    return {"type": "other", "description": description}
+    return {"type": "other", "columns": [], "description": description}
 
 
 def drop(*columns: str) -> dict[str, Any]:
