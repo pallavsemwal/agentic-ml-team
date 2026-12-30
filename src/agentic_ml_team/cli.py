@@ -38,8 +38,9 @@ from agentic_ml_team.execution import Executor
 from agentic_ml_team.jobs import current
 from agentic_ml_team.local import WARNING, LocalPackages, LocalWorker
 from agentic_ml_team.packages import (
-    build_package,
+    build_either,
     hand_built_hypothesis,
+    neural_base_image,
     prepare_environment,
     read_hand_built,
     resolve_package,
@@ -67,6 +68,7 @@ if TYPE_CHECKING:
     from agentic_ml_team import diagnostics, graph, llm
     from agentic_ml_team.cross_validation import Report
     from agentic_ml_team.evaluator import Evaluator
+    from agentic_ml_team.neural import NeuralSettings
 
 # Where the dashboard finds the key that its link must have.
 UI_KEY = "MLTEAM_UI_KEY"
@@ -239,21 +241,30 @@ def run(
     """Start a run and wait for it, or report the existing one for the same data and seed.
 
     With --package, the run uses a hand-built model package and no agents.
+
+    A folder is a retrieval dataset, such as fiqa. Its baseline is mlteam's own fine-tune, which
+    needs the GPU, and no agents.
     """
     if not brief.strip():
         raise typer.BadParameter("must not be empty", param_hint="--brief")
+    if data.is_dir() and package is not None:
+        raise typer.BadParameter("not for a retrieval dataset", param_hint="--package")
     with _explain_errors():
         # Imported late because LangGraph and the numeric libraries are slow to load.
         from agentic_ml_team import graph
         from agentic_ml_team.cross_validation import report
 
         settings = load_settings()
-        _models(settings).check(_llm_access(settings), keys=package is None)
+        fine_tune = _fine_tune_settings(settings) if data.is_dir() else None
+        agents = package is None and fine_tune is None
+        _models(settings).check(_llm_access(settings), keys=agents)
         hand_built = (
             None if package is None else read_hand_built(package, settings.hand_built_max_bytes)
         )
         options = _baseline_options(settings)
-        if hand_built is not None:
+        if fine_tune is not None:
+            hypothesis = fine_tune.hypothesis()
+        elif hand_built is not None:
             hypothesis = hand_built_hypothesis(hand_built)
         else:
             hypothesis = BASELINE_HYPOTHESIS if options is None else options.hypothesis()
@@ -285,9 +296,9 @@ def run(
         url = settings.database_url.get_secret_value()
         if graph.needs_driving(engine, url, record):
             typer.echo("Running...")
-            if options is not None and hand_built is None:
+            if fine_tune is not None or (options is not None and hand_built is None):
                 _warn_of_few_seeds(settings, engine, record)
-            team = _team(settings, engine, record, data, tuple(refs or ()), hand_built)
+            team = _team(settings, engine, record, data, tuple(refs or ()), hand_built, fine_tune)
             try:
                 record = graph.drive(team, url, waiting=_say_waiting)
             except KeyboardInterrupt:
@@ -499,10 +510,13 @@ def status(run: RunName) -> None:
 
 @app.command()
 def noise(run: RunName) -> None:
-    """Compare log loss and Brier score, with their noise, for a cross-validated baseline."""
+    """Compare a cross-validated baseline's metrics, such as log loss and Brier score, with their
+    noise.
+    """
     with _explain_errors():
         # Imported late because the numeric libraries are slow to load.
         from agentic_ml_team.cross_validation import report
+        from agentic_ml_team.metrics import is_of_queries
 
         engine = _engine()
         with Session(engine) as session:
@@ -516,10 +530,11 @@ def noise(run: RunName) -> None:
                 "To continue, repeat the mlteam run command"
             )
     rank = "" if found.champion is None else f" (champion {found.champion})"
-    first = found.noise["log_loss"]
+    first = next(iter(found.noise.values()))
+    unit = "queries" if is_of_queries(next(iter(found.noise))) else "rows"
     typer.echo(f"Baseline of {record.run_key}{rank}")
     typer.echo(
-        f"{first.rows} development rows, {found.n_folds} folds x {found.n_seeds} seeds = "
+        f"{first.rows} development {unit}, {found.n_folds} folds x {found.n_seeds} seeds = "
         f"{found.total} fits. The sealed test set was not used"
     )
     typer.echo(f"Seeds used: {found.n_seeds} of the {found.frozen_seeds} frozen with the data")
@@ -630,8 +645,10 @@ def _find_run(session: Session, name: str) -> Run:
 
 def _noise_table(found: "Report") -> list[str]:
     """The metrics side by side."""
-    columns = {"log loss": "log_loss", "Brier": "brier", "accuracy": "accuracy"}
-    noise = [found.noise[metric] for metric in columns.values()]
+    from agentic_ml_team.metrics import LABELS
+
+    columns = {LABELS[metric]: metric for metric in found.noise}
+    noise = list(found.noise.values())
 
     def number(value: float | None) -> str:
         return "needs 2 seeds" if value is None else f"{value:.5f}"
@@ -639,10 +656,7 @@ def _noise_table(found: "Report") -> list[str]:
     def share(part: float | None, of: float) -> str:
         return "-" if part is None or of == 0 else f"{part / of:.2%}"
 
-    means = [
-        1 - n.mean if m == "accuracy" else n.mean
-        for m, n in zip(columns.values(), noise, strict=True)
-    ]
+    means = [found.score(metric) for metric in columns.values()]
     rows = [
         ("", list(columns)),
         ("Mean", [number(mean) for mean in means]),
@@ -654,8 +668,8 @@ def _noise_table(found: "Report") -> list[str]:
         ("  as % of mean", [share(n.reseed_gain, m) for n, m in zip(noise, means, strict=True)]),
     ]
     for seed in range(found.n_seeds):
-        values = [(m, found.seed_means[m][seed]) for m in columns.values()]
-        rows.append((f"Seed {seed}", [number(1 - v if m == "accuracy" else v) for m, v in values]))
+        scores = [found.seed_score(metric, seed) for metric in columns.values()]
+        rows.append((f"Seed {seed}", [number(score) for score in scores]))
     return [f"{label:<16}" + "".join(f"{cell:>15}" for cell in cells) for label, cells in rows]
 
 
@@ -982,6 +996,42 @@ def _diagnostics_options(settings: Settings) -> "diagnostics.Options":
     )
 
 
+def _fine_tune_settings(settings: Settings) -> "NeuralSettings":
+    """The baseline of a retrieval run, once this machine can run it."""
+    from agentic_ml_team.model_cache import cached_model, load_model_settings
+    from agentic_ml_team.neural import OVERHEAD_S as START_AND_STOP_S
+    from agentic_ml_team.neural import NeuralSettings
+
+    if settings.worker_backend != "docker":
+        raise ConfigError("a retrieval run needs MLTEAM_WORKER_BACKEND=docker, for the GPU")
+    needed = settings.neural_time_limit_s + START_AND_STOP_S
+    if needed > settings.gpu_fit_limit_s:
+        raise ConfigError(
+            f"MLTEAM_GPU_FIT_LIMIT_S ({settings.gpu_fit_limit_s}) must be at least "
+            f"{START_AND_STOP_S} more than MLTEAM_NEURAL_TIME_LIMIT_S "
+            f"({settings.neural_time_limit_s}), or a fit may be stopped before it says why"
+        )
+    chosen = NeuralSettings(time_limit_s=settings.neural_time_limit_s)
+    cached_model(load_model_settings().models_dir, chosen.start_model)
+    return chosen
+
+
+def _fine_tune(settings: Settings, chosen: "NeuralSettings") -> "graph.FineTune":
+    from agentic_ml_team import graph, neural
+    from agentic_ml_team.encoders import Encoder
+    from agentic_ml_team.model_cache import load_model_settings
+
+    limits = Limits(settings.neural_memory_mb, settings.neural_cpus, settings.gpu_fit_limit_s)
+    encoder = Encoder(
+        _backend(settings).worker,
+        settings.evaluation_dir.resolve() / "work",
+        limits,
+        load_model_settings().models_dir.resolve(),
+    )
+    files = {"encode.py": neural.baseline_files(chosen, seed=None)["encode.py"]}
+    return graph.FineTune(chosen, encoder, files, limits)
+
+
 def _team(
     settings: Settings,
     engine: Engine,
@@ -989,6 +1039,7 @@ def _team(
     data: Path,
     refs: tuple[str, ...],
     hand_built: dict[str, str] | None,
+    fine_tune: "NeuralSettings | None",
 ) -> "graph.Team":
     from agentic_ml_team import graph
     from agentic_ml_team.thresholds import NoiseRule
@@ -996,7 +1047,7 @@ def _team(
     folder = settings.evaluation_dir.resolve()
     return graph.Team(
         engine=engine,
-        executor=_executor(settings, engine),
+        executor=_executor(settings, engine, neural=fine_tune is not None),
         evaluator=_evaluator(settings),
         caps=_caps(settings),
         llm=_llm_access(settings),
@@ -1008,6 +1059,7 @@ def _team(
         refs=refs,
         hand_built=hand_built,
         options=_baseline_options(settings),
+        fine_tune=None if fine_tune is None else _fine_tune(settings, fine_tune),
         cv_seeds=settings.cv_seeds,
         noise_rule=NoiseRule.from_settings(settings),
         say=typer.echo,
@@ -1026,7 +1078,7 @@ class _Backend:
 
 def _backend(settings: Settings) -> _Backend:
     if settings.worker_backend == "docker":
-        return _Backend(DockerWorker(), build_package, resolve_package, prepare_environment)
+        return _Backend(DockerWorker(), build_either, resolve_package, prepare_environment)
     root = settings.runs_dir.resolve() / ".local"
     packages = LocalPackages(root)
     worker = LocalWorker(root, packages)
@@ -1069,13 +1121,21 @@ def _report_training(engine: Engine, record: Run) -> None:
 
 
 def _report_score(engine: Engine, record: Run) -> None:
+    # Imported late because the numeric libraries are slow to load.
+    from agentic_ml_team.metrics import LABELS, is_of_queries
+
     if record.status != RunStatus.SUCCEEDED:
         return
     with Session(engine) as session:
         score = session.scalars(
             select(Score).where(Score.run_id == record.id, Score.split == "validation")
         ).one_or_none()
-    if score is not None:
+    if score is not None and is_of_queries(score.metric):
+        typer.echo(
+            f"Untrained model: {LABELS[score.metric]} {score.value:.4f} on every development "
+            "query, for reference"
+        )
+    elif score is not None:
         typer.echo(f"Validation: {score.metric} {score.value:.6g}")
     elif record.package is None:
         typer.echo("Validation: none, as the run produced no model package")
@@ -1087,7 +1147,8 @@ def _report_folds(engine: Engine, record: Run) -> None:
     """Say how cross-validation stands, if the run got that far."""
     # Imported late because the numeric libraries are slow to load.
     from agentic_ml_team import thresholds
-    from agentic_ml_team.cross_validation import report
+    from agentic_ml_team.cross_validation import report, said
+    from agentic_ml_team.metrics import LABELS
 
     settings = load_settings()
     with Session(engine, expire_on_commit=False) as session:
@@ -1102,10 +1163,12 @@ def _report_folds(engine: Engine, record: Run) -> None:
         failed = f", {found.failed} failed" if found.failed else ""
         typer.echo(f"Cross-validation: {done}{failed}. To continue, repeat the mlteam run command")
         return
-    loss, error = found.noise["log_loss"], found.noise["accuracy"]
+    main, other = said(found.noise)
     shape = f"{found.n_folds} folds x {found.n_seeds} seeds"
-    typer.echo(f"Cross-validation: log loss {_with_se(loss.mean, loss.se)}, {done} ({shape})")
-    typer.echo(f"  Accuracy: {_with_se(1 - error.mean, error.se)}")
+    score = _with_se(found.score(main), found.noise[main].se)
+    typer.echo(f"Cross-validation: {LABELS[main]} {score}, {done} ({shape})")
+    label = LABELS[other][0].upper() + LABELS[other][1:]
+    typer.echo(f"  {label}: {_with_se(found.score(other), found.noise[other].se)}")
     if found.cut_off:
         typer.echo(f"  Warning: {found.warning}. mlteam improve will not start from it")
     if found.champion is not None:
@@ -1191,7 +1254,12 @@ def _limits(settings: Settings) -> Limits:
     return Limits(settings.worker_memory_mb, settings.worker_cpus, settings.worker_timeout_s)
 
 
-def _executor(settings: Settings, engine: Engine) -> Executor:
+def _executor(settings: Settings, engine: Engine, *, neural: bool = False) -> Executor:
+    """With ``neural``, its training jobs are neural ones: with the GPU, the model cache and the
+    neural base image.
+    """
+    from agentic_ml_team.model_cache import load_model_settings
+
     backend = _backend(settings)
     local = settings.worker_backend == "local"
     return Executor(
@@ -1204,7 +1272,9 @@ def _executor(settings: Settings, engine: Engine) -> Executor:
         _limits(settings),
         warn=lambda message: typer.echo(f"Warning: {message}", err=True),
         build=backend.build,
-        prepare=backend.prepare,
+        prepare=(lambda *_: neural_base_image()) if neural else backend.prepare,
+        gpu=neural,
+        models=load_model_settings().models_dir.resolve() if neural else None,
     )
 
 

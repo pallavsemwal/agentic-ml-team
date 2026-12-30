@@ -17,8 +17,9 @@ from uuid import UUID
 from sqlalchemy import Engine, or_, select
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import baseline, jobs, notebook
+from agentic_ml_team import baseline, jobs, neural, notebook
 from agentic_ml_team.errors import MlteamError
+from agentic_ml_team.neural import NeuralTraining
 from agentic_ml_team.packages import PackageError, build_package, prepare_environment
 from agentic_ml_team.spec import TrainingSettings
 from agentic_ml_team.spend import (
@@ -291,7 +292,7 @@ class Executor:
         data: Path,
         files: dict[str, str],
         limits: Limits,
-        training: TrainingSettings,
+        training: TrainingSettings | NeuralTraining,
         config_hash: str,
         poll_s: float = 0.5,
         experiment_id: UUID | None = None,
@@ -303,8 +304,11 @@ class Executor:
         instead, the next call goes on with the same job. ``config_hash`` must be that of the
         experiment, or another command has changed its settings since. Without ``experiment_id``,
         the experiment is the run's own, the baseline.
+
+        With ``NeuralTraining`` the job is a neural one: ``files`` and ``data``, then a folder, are
+        as in ``neural``, and ``prepare`` must give the neural base image.
         """
-        image = self._prepare(files["requirements.txt"], self._build_limits)
+        image = self._prepare(files.get("requirements.txt", ""), self._build_limits)
         attempt_id, name = self._submit_fit(
             run_id, fold, seed, data, files, limits, training, config_hash, image, experiment_id
         )
@@ -356,14 +360,16 @@ class Executor:
         limits: Limits,
         code: Build,
         poll_s: float = 0.5,
+        training: NeuralTraining | None = None,
     ) -> Tried:
         """Run a candidate's training on a sample, and wait for it.
 
         ``files`` are the job's, with the sample's settings. ``code`` is recorded with the attempt.
+        ``training`` is for a neural job, as with ``fit``.
         If this process is killed, the next call goes on with the same job, whatever it is given.
         A job that fails is not an error here, and what it left is judged by the caller.
         """
-        image = self._prepare(files["requirements.txt"], self._build_limits)
+        image = self._prepare(files.get("requirements.txt", ""), self._build_limits)
         with Session(self._engine) as session, session.begin():
             run = lock_run(session, run_id)
             if run.status != RunStatus.SUCCEEDED:
@@ -376,7 +382,7 @@ class Executor:
             if attempt.state == AttemptState.QUEUED:
                 code.attempt_id = attempt.id
                 session.add(code)
-                self._start_fit(session, run, records, data, files, limits, image, name)
+                self._start_fit(session, run, records, data, files, limits, image, name, training)
         try:
             while (status := self._follow_fit(run_id, attempt_id, name)) is None:
                 time.sleep(poll_s)
@@ -399,7 +405,7 @@ class Executor:
         data: Path,
         files: dict[str, str],
         limits: Limits,
-        training: TrainingSettings,
+        training: TrainingSettings | NeuralTraining,
         poll_s: float = 0.5,
     ) -> Refitted:
         """Train a champion on every development row, and wait for it.
@@ -407,7 +413,7 @@ class Executor:
         As with ``fit``, a job that fails raises ``FitError`` and its next call makes a new
         attempt, and if this process is killed, the next call goes on with the same job.
         """
-        image = self._prepare(files["requirements.txt"], self._build_limits)
+        image = self._prepare(files.get("requirements.txt", ""), self._build_limits)
         with Session(self._engine) as session, session.begin():
             run = lock_run(session, run_id)
             if run.status != RunStatus.SUCCEEDED:
@@ -418,7 +424,7 @@ class Executor:
             name = _fit_name(records.job, attempt, records.experiment)
             if attempt.state == AttemptState.QUEUED:
                 session.add(_training_record(attempt, training))
-                self._start_fit(session, run, records, data, files, limits, image, name)
+                self._start_fit(session, run, records, data, files, limits, image, name, training)
         try:
             while (status := self._follow_fit(run_id, attempt_id, name)) is None:
                 time.sleep(poll_s)
@@ -477,7 +483,7 @@ class Executor:
         data: Path,
         files: dict[str, str],
         limits: Limits,
-        training: TrainingSettings,
+        training: TrainingSettings | NeuralTraining,
         config_hash: str,
         image: str,
         experiment_id: UUID | None,
@@ -506,7 +512,7 @@ class Executor:
             if attempt.state != AttemptState.QUEUED:
                 return attempt.id, name
             session.add(_training_record(attempt, training))
-            self._start_fit(session, run, records, data, files, limits, image, name)
+            self._start_fit(session, run, records, data, files, limits, image, name, training)
             return attempt.id, name
 
     def _start_fit(
@@ -519,6 +525,7 @@ class Executor:
         limits: Limits,
         image: str,
         name: str,
+        training: TrainingSettings | NeuralTraining | None = None,
     ) -> None:
         """Submit a new attempt's training job, unless a cap leaves nothing for it: that raises
         ``CapError``, or ``GpuCapError``. The caller must hold the run's row lock.
@@ -536,14 +543,15 @@ class Executor:
         for kind in ("inputs", "outputs"):
             for left in (self._runs_dir / str(run.id) / kind).glob(f"{label}-*"):
                 shutil.rmtree(left, ignore_errors=True)  # In use if a process outlived it.
+        command, started = _runs(training, files)
         job = Job(
             attempt.submission_id,
             image,
-            baseline.COMMAND,
+            command,
             data,
             output,
             allowed,
-            package=self._stage(run, baseline.with_runner(files), name),
+            package=self._stage(run, started, name),
             gpu=self._gpu,
             models=self._models,
         )
@@ -943,7 +951,25 @@ def _fit_name(job: LogicalJob, attempt: Attempt, experiment: Experiment) -> str:
     return f"{_fit_label(job, attempt, experiment)}-{attempt.id.hex[:8]}"
 
 
-def _training_record(attempt: Attempt, training: TrainingSettings) -> Training:
+def _runs(
+    training: TrainingSettings | NeuralTraining | None, files: dict[str, str]
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """The command of a training job with these settings, and its files with mlteam's runner."""
+    if isinstance(training, NeuralTraining):
+        return neural.command(training.time_limit_s), neural.with_runner(files)
+    return baseline.COMMAND, baseline.with_runner(files)
+
+
+def _training_record(attempt: Attempt, training: TrainingSettings | NeuralTraining) -> Training:
+    if isinstance(training, NeuralTraining):
+        return Training(
+            attempt_id=attempt.id,
+            preset="fine-tune",
+            time_limit_s=training.time_limit_s,
+            dropped_columns=[],
+            reason=training.reason,
+            settings=training.settings,
+        )
     return Training(
         attempt_id=attempt.id,
         preset=training.preset,
