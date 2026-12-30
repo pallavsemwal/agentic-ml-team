@@ -31,6 +31,7 @@ from agentic_ml_team.store import (
     JobSplit,
     LogicalJob,
     NotebookEntry,
+    Opening,
     Outcome,
     ProposalRecord,
     Run,
@@ -488,10 +489,12 @@ def test_what_it_sees_is_aggregates_only(
     db: Engine, run_id: UUID, ask: Ask, claude: FakeClaude
 ) -> None:
     with Session(db) as session, session.begin():
+        session.add(Opening(data_hash="d"))
+        session.flush()
         session.add(
             Score(
                 run_id=run_id, split="test", data_hash="d", metric="accuracy", value=0.98765,
-                package="p",
+                package="p", row_losses=[0.43219],
             )
         )  # fmt: skip
     ask()
@@ -507,8 +510,8 @@ def test_what_it_sees_is_aggregates_only(
         '"name": "title"',
     ):
         assert part in prompt, part
-    # Private notes, the test score, and counts that no size floor was applied to.
-    for part in ("PRIVATE", "0.98765", '"missing"', "177"):
+    # Private notes, the test score and its rows, and counts that no size floor was applied to.
+    for part in ("PRIVATE", "0.98765", "0.43219", '"missing"', "177"):
         assert part not in prompt, part
 
 

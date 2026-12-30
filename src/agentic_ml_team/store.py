@@ -41,6 +41,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from sqlalchemy.pool import NullPool
+from sqlalchemy.types import UserDefinedType
 
 
 class RunStatus(StrEnum):
@@ -573,18 +574,30 @@ class DatasetThreshold(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class TestOpening(Base):
+class TransactionId(UserDefinedType[str]):
+    """Postgres's ID of a transaction, which it never uses twice."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **options: Any) -> str:
+        return "xid8"
+
+
+class Opening(Base):
     """The one time that a data version's sealed test set was opened. Every test score is from it.
 
     Postgres adds test scores only in the transaction that made the opening, and lets nobody change
-    or delete either. For that it also keeps the transaction's ID here, except for a test set that
-    was opened before this table was there (migration 0021).
+    or delete either (migration 0021).
     """
 
     __tablename__ = "test_openings"
 
     data_hash: Mapped[str] = mapped_column(Text, primary_key=True)
     opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # The one that made it. Null for a test set that was opened before this table was there.
+    transaction_id: Mapped[str | None] = mapped_column(
+        TransactionId, server_default=func.pg_current_xact_id()
+    )
 
 
 class Score(Base):

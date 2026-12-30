@@ -42,11 +42,11 @@ from agentic_ml_team.splits import (
 from agentic_ml_team.store import (
     Champion,
     EvaluationRules,
+    Opening,
     Outcome,
     Run,
     RunStatus,
     Score,
-    TestOpening,
     lock_run,
 )
 
@@ -384,7 +384,7 @@ def score_test_set(
                 for metric, found in measured.items()
             ]
         # Postgres takes test scores only in the transaction that made the opening.
-        session.add(TestOpening(data_hash=data_hash))
+        session.add(Opening(data_hash=data_hash))
         session.flush()
         session.add_all(scores)
     return scores
@@ -425,7 +425,7 @@ def _measure(
 
 
 def _refuse_if_opened(session: Session, data_hash: str) -> None:
-    if session.get(TestOpening, data_hash) is None:
+    if session.get(Opening, data_hash) is None:
         return
     scores = session.execute(
         select(Score.run_id, Score.metric, Score.value)
