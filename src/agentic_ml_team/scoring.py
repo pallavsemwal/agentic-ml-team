@@ -379,7 +379,7 @@ def require_audit_settled(session: Session, run: Run) -> None:
     approved = [name for name, one in asked.items() if one.verdict == Verdict.APPROVED]
     dropped: list[str] = []
     if approved and latest_champion(session, run.id) is not None:
-        dropped = proposals.load_parent(session, run).config.drop_columns
+        dropped = proposals.load_parent(session, run).table.drop_columns
     if left := [name for name in approved if name not in dropped]:
         raise ScoringError(
             f"you approved dropping {', '.join(left)}, which may leak the target, and the champion "

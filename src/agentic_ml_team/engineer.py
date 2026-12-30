@@ -29,7 +29,7 @@ import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, Any, Self
+from typing import Annotated, Any, Protocol, Self
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -55,6 +55,7 @@ from agentic_ml_team.llm import InvalidOutput, Llm
 from agentic_ml_team.packages import PackageError
 from agentic_ml_team.proposals import (
     Config,
+    Draft,
     DropColumns,
     GatedAction,
     ProposalDraft,
@@ -242,6 +243,11 @@ def safe_error(log: str, table: pa.Table, files: Mapping[str, str]) -> str:
     What the code printed is left out. In the error's text, whatever is a value of ``table`` is
     hidden, unless it is also a column's name or a word of the code in ``files``.
     """
+    return last_error(log, files, lambda error: _hide_values(error, table, files))
+
+
+def last_error(log: str, files: Mapping[str, str], hide: Callable[[str], str]) -> str:
+    """The same, where ``hide`` takes the data's values out of the error's text."""
     lines = log.splitlines()
     starts = [n for n, line in enumerate(lines) if line.startswith("Traceback (most recent call")]
     if starts:
@@ -265,7 +271,7 @@ def safe_error(log: str, table: pa.Table, files: Mapping[str, str]) -> str:
     error = "\n".join(lines[message:])[:_MOST_TEXT]
     # The agent's own places matter most, and then the last ones.
     kept = [place for n, (own, place) in enumerate(places) if own or n >= len(places) - 3]
-    shown = _hide_values(error, table, files) or "The error itself is missing."
+    shown = hide(error) or "The error itself is missing."
     return "\n".join([shown, *(["Where:", *kept[-_MOST_FRAMES:]] if kept else [])])
 
 
@@ -378,24 +384,64 @@ def _listing(files: Mapping[str, str]) -> str:
     return "\n\n".join(f"===== {name}\n{content}" for name, content in sorted(files.items()))
 
 
+# What depends on the task.
+
+
+@dataclass(frozen=True)
+class Trial:
+    """What came of the code on the sample. With neither a package nor a problem, a job was lost."""
+
+    tried: Tried
+    package: str | None = None
+    problem: str | None = None
+    # What it was tried on, for the notebook.
+    did: str = ""
+
+
+class Task(Protocol):
+    """How candidates of one kind of model are built. ``Tables`` is the one for tables, and
+    ``neural_engineer`` has the one for embedding models.
+    """
+
+    def champion(self, session: Session, run: Run, experiment_id: UUID) -> dict[str, str]:
+        """The files that the champion was cross-validated with, but for the seed."""
+
+    def start(self, champion: dict[str, str], record: ProposalRecord) -> dict[str, str]:
+        """The same with the candidate's settings."""
+
+    def needs_agent(self, record: ProposalRecord, parent: Any) -> bool:
+        """Whether an agent must write code for it. ``parent`` is the champion's configuration."""
+
+    def check_reply(self, code: Mapping[str, str]) -> Callable[[EngineerReply], None]: ...
+
+    def prompt(
+        self,
+        work: "Work",
+        code: Mapping[str, str],
+        earlier: list[dict[str, str]],
+        problem: str | None,
+    ) -> str: ...
+
+    def attempt(self, work: "Work", code: Build) -> Trial:
+        """Run the code on a sample, and build and check its package."""
+
+
 # The node.
 
 
 @dataclass(frozen=True)
-class _Work:
+class Work:
     """What a build works from."""
 
     run: Run
     record: ProposalRecord
-    draft: ProposalDraft
+    draft: Draft
     experiment: Experiment
     champion: dict[str, str]
     # The champion's, with the candidate's settings.
     start: dict[str, str]
-
-    @property
-    def by_agent(self) -> bool:
-        return _needs_agent(self.draft)
+    # Whether an agent writes the code.
+    by_agent: bool
 
 
 def run_node(
@@ -412,16 +458,20 @@ def run_node(
     limits: Limits,
     options: BuildOptions,
     approved: frozenset[GatedAction] = frozenset(),
+    task: Task | None = None,
 ) -> Candidate:
     """Build a recorded proposal, such as P1, as a new experiment, or go on with its build.
 
     ``limits`` are those of every training job, which the champion ran with too. ``approved`` is
     what the user has approved for this proposal. A build that has ended is returned as it is.
+    Without a ``task``, the model is one of a table.
 
     Raises NotBuildable, having recorded nothing, for what may not be built. Raises CapError at a
     spend cap, which ends the experiment as STOPPED.
     """
-    work = _begin(engine, executor, run_id, proposal, limits, approved)
+    if task is None:
+        task = Tables(engine, executor, evaluator, evaluation_dir, spec, limits, options)
+    work = _begin(engine, executor, run_id, proposal, task, approved)
     experiment_id = work.experiment.id
     while True:
         tries = _tries(engine, experiment_id)
@@ -442,8 +492,8 @@ def run_node(
                     reason = f"Its code did not work after {count}: {_headline(last.problem)}"
                     _end(engine, experiment_id, Outcome.IMPLEMENTATION_FAILED, reason)
                     continue
-                code = _write(engine, llm, model, work, spec, last)
-            _try(engine, executor, evaluator, evaluation_dir, work, code, limits, options)
+                code = _write(engine, llm, model, work, task, last)
+            _try(engine, task, work, code)
         except InvalidOutput as error:
             _end(engine, experiment_id, Outcome.IMPLEMENTATION_FAILED, str(error))
         except CapError as error:
@@ -456,34 +506,31 @@ def _begin(
     executor: Executor,
     run_id: UUID,
     name: str,
-    limits: Limits,
+    task: Task,
     approved: frozenset[GatedAction],
-) -> _Work:
+) -> Work:
     """Record the proposal's experiment, unless that was done before."""
     with Session(engine, expire_on_commit=False) as session, session.begin():
         run = lock_run(session, run_id)
         record = proposals.find(session, run_id, name)
-        draft = ProposalDraft.model_validate(record.draft)
+        draft = proposals.read_draft(record.draft, proposals.read_config(record.config))
         experiment = None
         if record.experiment_id is not None:
             experiment = session.get_one(Experiment, record.experiment_id)
         if experiment is None:
             _check_allowed(session, run, record, name, draft, approved)
         unfinished = experiment is None or experiment.status == Outcome.RUNNING
-        if unfinished and _needs_agent(draft) and not executor.sandboxed:
+        by_agent = task.needs_agent(record, proposals.config_of(session, run, record.parent_id))
+        if unfinished and by_agent and not executor.sandboxed:
             raise NotBuildable(
                 f"{name} needs code written by an agent, and that runs only in a sandbox: "
                 "set MLTEAM_WORKER_BACKEND=docker (ADR 0011)"
             )
-        champion = champion_files(session, run, record.parent_id, limits)
-        start = _with_settings(champion, Config.model_validate(record.config))
+        champion = task.champion(session, run, record.parent_id)
+        start = task.start(champion, record)
         if experiment is None:
             experiment = _record_experiment(session, run, record)
-    return _Work(run, record, draft, experiment, champion, start)
-
-
-def _needs_agent(draft: ProposalDraft) -> bool:
-    return not isinstance(draft.change, (SettingsChange, DropColumns))
+    return Work(run, record, draft, experiment, champion, start, by_agent)
 
 
 def _check_allowed(
@@ -491,7 +538,7 @@ def _check_allowed(
     run: Run,
     record: ProposalRecord,
     name: str,
-    draft: ProposalDraft,
+    draft: Draft,
     approved: frozenset[GatedAction],
 ) -> None:
     if record.repeats_id is not None:
@@ -606,26 +653,22 @@ def built(session: Session, experiment_id: UUID) -> Candidate:
     return Candidate(experiment_id, experiment.status, last.package, last.files, last.diff)
 
 
-def _diff_of(work: _Work) -> str:
+def _diff_of(work: Work) -> str:
     return diff(work.champion, work.start)
 
 
 def _write(
-    engine: Engine, llm: Llm, model: str, work: _Work, spec: ModelSpec, last: Build | None
+    engine: Engine, llm: Llm, model: str, work: Work, task: Task, last: Build | None
 ) -> Build:
     """The code to try next: the first, or a repair of the last."""
     if not work.by_agent:
         return Build(files=work.start, diff=_diff_of(work), summary="Only the settings change.")
     code = work.start if last is None else last.files
-    request = prompt(
-        spec,
-        work.draft,
-        work.champion,
-        code,
-        _earlier(engine, work.record),
-        None if last is None else last.problem,
+    problem = None if last is None else last.problem
+    request = task.prompt(work, code, _earlier(engine, work.record), problem)
+    reply = llm.ask(
+        work.run.id, "ML engineer", model, request, EngineerReply, task.check_reply(code)
     )
-    reply = llm.ask(work.run.id, "ML engineer", model, request, EngineerReply, check_reply(code))
     # Before the code is tried, so that the reason is kept however that ends.
     with Session(engine) as session, session.begin():
         notebook.record(
@@ -673,75 +716,112 @@ def _earlier(engine: Engine, record: ProposalRecord) -> list[dict[str, str]]:
         return earlier
 
 
-def _try(
-    engine: Engine,
-    executor: Executor,
-    evaluator: Evaluator,
-    evaluation_dir: Path,
-    work: _Work,
-    code: Build,
-    limits: Limits,
-    options: BuildOptions,
-) -> None:
+def _try(engine: Engine, task: Task, work: Work, code: Build) -> None:
     """Run the code on the sample, and record what came of it."""
-    rows = pq.read_table(training_rows(engine, evaluation_dir, work.run.data_hash))
-    settings = json.loads(code.files[SETTINGS])
-    labels = rows.column(settings["target"])
-    fitted, checked = sample(labels, options.rows)
-    settings |= {"time_limit_s": min(settings["time_limit_s"], options.time_limit_s), "seed": 0}
-    given, files = without_dropped(rows, code.files | {SETTINGS: json.dumps(settings)})
-    folder = evaluation_dir / "work"
-    folder.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        prefix="build-", dir=folder, ignore_cleanup_errors=True
-    ) as temporary:
-        path = Path(temporary) / "train.parquet"
-        pq.write_table(given.take(pa.array(fitted)), path)
-        tried = executor.build(
-            work.run.id,
-            work.experiment.id,
-            path,
-            files,
-            replace(limits, timeout_s=min(limits.timeout_s, options.timeout_s)),
-            Build(files=code.files, diff=code.diff, summary=code.summary),
-        )
-    seen = rows.take(pa.array(np.union1d(fitted, checked)))
-    if tried.status.lost:
-        _end(engine, work.experiment.id, Outcome.INFRASTRUCTURE_FAILED, _lost(tried))
-        return
-    if tried.status.state is not JobState.SUCCEEDED:
-        error = safe_error(tried.log, seen, code.files)
-        problem = f"training {tried.status.reason}\n{error}"
-        _record_problem(engine, work, code, tried, problem)
-        return
-    if changed := baseline.limit_problem(tried.output, settings["time_limit_s"]):
-        _record_problem(engine, work, code, tried, f"the run is invalid: {changed}")
-        return
-    artifacts = tried.output / "package"
-    tag = f"mlteam-package:{work.run.id}-x{work.experiment.number}-{tried.number}"
-    try:
-        package = executor.package(artifacts, tag)
-        evaluator.probabilities(
-            package,
-            artifacts,
-            given,
-            checked,
-            settings["target"],
-            class_names(labels.take(pa.array(fitted))),
-        )
-    except ScoringJobLost:
-        _end(engine, work.experiment.id, Outcome.INFRASTRUCTURE_FAILED, _lost(tried))
-    except PackageError as error:
-        # The environment is the champion's, and was ready before the job, so it is the files.
-        _record_problem(engine, work, code, tried, f"packaging failed: {error.summary}")
-    except EvaluationError as error:
-        first = str(error).splitlines()[0]
-        problem = f"predicting failed: {_hide_values(first, seen, code.files)}"
-        if error.log:
-            problem += f"\n{safe_error(error.log, seen, code.files)}"
-        _record_problem(engine, work, code, tried, problem)
+    trial = task.attempt(work, code)
+    if trial.problem is not None:
+        _record_problem(engine, work, code, trial.tried, trial.problem)
+    elif trial.package is not None:
+        _record_success(engine, work, code, trial.tried, trial.package, trial.did)
     else:
-        _record_success(engine, work, code, tried, package, len(fitted), len(checked))
+        lost = _lost(trial.tried)
+        _end(engine, work.experiment.id, Outcome.INFRASTRUCTURE_FAILED, lost)
+
+
+@dataclass(frozen=True)
+class Tables:
+    """Candidates that predict a column of a table."""
+
+    engine: Engine
+    executor: Executor
+    evaluator: Evaluator
+    evaluation_dir: Path
+    spec: ModelSpec
+    limits: Limits
+    options: BuildOptions
+
+    def champion(self, session: Session, run: Run, experiment_id: UUID) -> dict[str, str]:
+        return champion_files(session, run, experiment_id, self.limits)
+
+    def start(self, champion: dict[str, str], record: ProposalRecord) -> dict[str, str]:
+        return _with_settings(champion, Config.model_validate(record.config))
+
+    def needs_agent(self, record: ProposalRecord, parent: Any) -> bool:
+        change = ProposalDraft.model_validate(record.draft).change
+        return not isinstance(change, (SettingsChange, DropColumns))
+
+    def check_reply(self, code: Mapping[str, str]) -> Callable[[EngineerReply], None]:
+        return check_reply(code)
+
+    def prompt(
+        self,
+        work: Work,
+        code: Mapping[str, str],
+        earlier: list[dict[str, str]],
+        problem: str | None,
+    ) -> str:
+        assert isinstance(work.draft, ProposalDraft)
+        return prompt(self.spec, work.draft, work.champion, code, earlier, problem)
+
+    def attempt(self, work: Work, code: Build) -> Trial:
+        options, limits = self.options, self.limits
+        rows = pq.read_table(training_rows(self.engine, self.evaluation_dir, work.run.data_hash))
+        settings = json.loads(code.files[SETTINGS])
+        labels = rows.column(settings["target"])
+        fitted, checked = sample(labels, options.rows)
+        settings |= {"time_limit_s": min(settings["time_limit_s"], options.time_limit_s), "seed": 0}
+        given, files = without_dropped(rows, code.files | {SETTINGS: json.dumps(settings)})
+        folder = self.evaluation_dir / "work"
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix="build-", dir=folder, ignore_cleanup_errors=True
+        ) as temporary:
+            path = Path(temporary) / "train.parquet"
+            pq.write_table(given.take(pa.array(fitted)), path)
+            tried = self.executor.build(
+                work.run.id,
+                work.experiment.id,
+                path,
+                files,
+                replace(limits, timeout_s=min(limits.timeout_s, options.timeout_s)),
+                Build(files=code.files, diff=code.diff, summary=code.summary),
+            )
+        seen = rows.take(pa.array(np.union1d(fitted, checked)))
+        if tried.status.lost:
+            return Trial(tried)
+        if tried.status.state is not JobState.SUCCEEDED:
+            error = safe_error(tried.log, seen, code.files)
+            return Trial(tried, problem=f"training {tried.status.reason}\n{error}")
+        if changed := baseline.limit_problem(tried.output, settings["time_limit_s"]):
+            return Trial(tried, problem=f"the run is invalid: {changed}")
+        artifacts = tried.output / "package"
+        try:
+            package = self.executor.package(artifacts, package_tag(work, tried))
+            self.evaluator.probabilities(
+                package,
+                artifacts,
+                given,
+                checked,
+                settings["target"],
+                class_names(labels.take(pa.array(fitted))),
+            )
+        except ScoringJobLost:
+            return Trial(tried)
+        except PackageError as error:
+            # The environment is the champion's, and was ready before the job, so it is the files.
+            return Trial(tried, problem=f"packaging failed: {error.summary}")
+        except EvaluationError as error:
+            first = str(error).splitlines()[0]
+            problem = f"predicting failed: {_hide_values(first, seen, code.files)}"
+            if error.log:
+                problem += f"\n{safe_error(error.log, seen, code.files)}"
+            return Trial(tried, problem=problem)
+        did = f"trained on {len(fitted)} rows and predicted {len(checked)}"
+        return Trial(tried, package, did=did)
+
+
+def package_tag(work: Work, tried: Tried) -> str:
+    return f"mlteam-package:{work.run.id}-x{work.experiment.number}-{tried.number}"
 
 
 def _lost(tried: Tried) -> str:
@@ -753,7 +833,7 @@ def _headline(problem: str | None) -> str:
     return ": ".join((problem or "").splitlines()[:2])
 
 
-def _record_problem(engine: Engine, work: _Work, code: Build, tried: Tried, problem: str) -> None:
+def _record_problem(engine: Engine, work: Work, code: Build, tried: Tried, problem: str) -> None:
     problem = storable(problem)
     with Session(engine) as session, session.begin():
         session.get_one(Build, tried.attempt_id).problem = problem
@@ -770,12 +850,11 @@ def _record_problem(engine: Engine, work: _Work, code: Build, tried: Tried, prob
 
 def _record_success(
     engine: Engine,
-    work: _Work,
+    work: Work,
     code: Build,
     tried: Tried,
     package: str,
-    fitted: int,
-    checked: int,
+    did: str,
 ) -> None:
     with Session(engine) as session, session.begin():
         lock_run(session, work.run.id)
@@ -790,8 +869,7 @@ def _record_success(
             experiment.id,
             notebook.EntryKind.RESULT,
             _STEP,
-            f"The code works on a sample{after}: it trained on {fitted} rows and predicted "
-            f"{checked}. {code.summary}",
+            f"The code works on a sample{after}: it {did}. {code.summary}",
             details={
                 "try": tried.number,
                 "repairs": repairs,

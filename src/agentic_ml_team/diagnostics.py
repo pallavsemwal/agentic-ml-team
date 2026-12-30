@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 from agentic_ml_team import proposals
 from agentic_ml_team.cross_validation import loss_table
 from agentic_ml_team.frozen import require_rules
-from agentic_ml_team.metrics import ROW_LOSSES
+from agentic_ml_team.metrics import ROW_LOSSES, Unit, losses_by
 from agentic_ml_team.run_key import hash_data
 from agentic_ml_team.scoring import ScoringError
 from agentic_ml_team.spec import Strict
@@ -75,8 +75,9 @@ class Options:
     def __post_init__(self) -> None:
         if self.min_rows < SMALLEST_GROUP:
             raise ValueError(f"min_rows must be at least {SMALLEST_GROUP}")
-        if self.metric not in ROW_LOSSES:
-            raise ScoringError(f"there is no per-row {self.metric}: use {', '.join(ROW_LOSSES)}")
+        known = {**ROW_LOSSES, **losses_by(Unit.QUERY)}  # Queries: see ``query_diagnostics``.
+        if self.metric not in known:
+            raise ScoringError(f"there is no per-row {self.metric}: use {', '.join(known)}")
 
 
 @dataclass(frozen=True)
@@ -424,7 +425,7 @@ def load(session: Session, run: Run, data: Path) -> Evidence:
         raise ScoringError("the data is not the version this run used")
     target = require_rules(session, run.data_hash).target
     experiment_id = champion.experiment_id
-    dropped = proposals.load_parent(session, run).config.drop_columns
+    dropped = proposals.load_parent(session, run).table.drop_columns
     losses = {}
     for metric in ROW_LOSSES:
         rows, losses[metric] = loss_table(session, experiment_id, metric)

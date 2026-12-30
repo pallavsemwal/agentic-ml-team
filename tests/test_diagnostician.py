@@ -17,7 +17,7 @@ from typer.testing import CliRunner
 from agentic_ml_team import diagnostics
 from agentic_ml_team.cli import app
 from agentic_ml_team.diagnostician import Diagnosis, run_node
-from agentic_ml_team.diagnostics import Options
+from agentic_ml_team.diagnostics import Options, Report
 from agentic_ml_team.frozen import development_folds, require_rules
 from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
 from agentic_ml_team.metrics import ROW_LOSSES
@@ -180,6 +180,7 @@ def test_columns_that_the_champion_drops_are_left_out(
     assert evidence.features.column_names == ["id"]
     report = ask(db, run, data).report
     assert not [finding for finding in report.findings if "city" in finding.columns]
+    assert isinstance(report, Report)
     assert "city" not in report.not_covered
     assert all("city" not in str(body["messages"]) for _, body in claude.requests)
 

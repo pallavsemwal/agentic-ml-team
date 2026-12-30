@@ -30,16 +30,20 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_UP, Decimal
 from enum import StrEnum
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, overload
 from uuid import UUID, uuid4
 
-from pydantic import AfterValidator, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import near_repeats, notebook
+from agentic_ml_team import near_repeats, neural_changes, notebook
 from agentic_ml_team.baseline import Options
 from agentic_ml_team.errors import MlteamError
+from agentic_ml_team.neural_changes import NeuralChange, NeuralConfig, NeuralOtherChange
+from agentic_ml_team.replies import LONGEST_REASON as LONGEST_REASON
+from agentic_ml_team.replies import Reason as Reason
+from agentic_ml_team.replies import Text, any_of, text
 from agentic_ml_team.spec import Preset, Strict
 from agentic_ml_team.store import (
     Attempt,
@@ -74,36 +78,6 @@ class GatedAction(StrEnum):
 
 # What an agent proposes. Every field is required, as strict replies need; None means "not used".
 # ``AddFeature`` alone has optional fields: models get a schema without those they would not use.
-
-
-def _text(value: str) -> str:
-    if not value.strip():
-        raise ValueError("must not be empty")
-    if "\0" in value:
-        raise ValueError("must not contain NUL")
-    return value
-
-
-Text = Annotated[str, AfterValidator(_text), AfterValidator(str.strip)]
-
-# A few sentences. Strict schemas cannot say it, so prompts do.
-LONGEST_REASON = 800
-
-
-def _short(value: str) -> str:
-    if len(value) > LONGEST_REASON:
-        raise ValueError(f"must have at most {LONGEST_REASON} characters, not {len(value)}")
-    return value
-
-
-# Why an agent chose what it did. The lab notebook keeps it, for the user.
-Reason = Annotated[Text, AfterValidator(_short)]
-
-
-def _any_of(schema: dict[str, Any]) -> None:
-    """Providers' strict schemas take ``anyOf``, not ``oneOf`` with a discriminator."""
-    schema.pop("discriminator", None)
-    schema["anyOf"] = schema.pop("oneOf")
 
 
 @dataclass(frozen=True)
@@ -212,7 +186,7 @@ class AddFeature(Strict):
         if self.bins is not None and self.bins < 2:
             raise ValueError("bins must be at least 2")
         if self.pattern:
-            _text(self.pattern)
+            text(self.pattern)
             try:
                 re.compile(self.pattern)
             except re.error as error:
@@ -236,7 +210,7 @@ class FillMissing(Strict):
         return self
 
 
-Step = Annotated[AddFeature | FillMissing, Field(discriminator="kind", json_schema_extra=_any_of)]
+Step = Annotated[AddFeature | FillMissing, Field(discriminator="kind", json_schema_extra=any_of)]
 
 
 class FeatureChange(Strict):
@@ -291,15 +265,15 @@ class OtherChange(Strict):
 
 Change = Annotated[
     FeatureChange | DropColumns | SettingsChange | SplitChange | OtherChange,
-    Field(discriminator="type", json_schema_extra=_any_of),
+    Field(discriminator="type", json_schema_extra=any_of),
 ]
 
 
-class ProposalDraft(Strict):
-    """What an agent hands back: one claim, and the one change that tests it."""
+class Draft(Strict):
+    """What an agent hands back, for any task: one claim, and the one change that tests it."""
 
     hypothesis: Text
-    change: Change
+    change: Any  # Its type depends on the task.
     # What else could explain a gain, such as a leak.
     competing_explanation: Text
     explanation_kind: Literal["leak", "luck", "other"]
@@ -318,12 +292,30 @@ class ProposalDraft(Strict):
         return self.explanation_kind == "leak"
 
 
+class ProposalDraft(Draft):
+    """A draft for a model of a table."""
+
+    change: Change
+
+
+class NeuralDraft(Draft):
+    """A draft for an embedding model."""
+
+    change: NeuralChange
+
+
 class ReasonedDraft(ProposalDraft):
     """A draft as the proposer hands it back. ``record`` puts the reason in the lab notebook and not
     in the proposal: it is no evidence, so the lead and the critic do not get it.
     """
 
     # Why this change, and not another.
+    reason: Reason
+
+
+class ReasonedNeuralDraft(NeuralDraft):
+    """The same for an embedding model."""
+
     reason: Reason
 
 
@@ -347,6 +339,21 @@ class Config(Strict):
     other: list[str] = Field(default_factory=list)
 
 
+AnyConfig = Config | NeuralConfig
+
+
+def read_config(stored: dict[str, Any]) -> AnyConfig:
+    """A configuration as Postgres has it, of either task."""
+    kind = NeuralConfig if neural_changes.is_neural(stored) else Config
+    return kind.model_validate(stored)
+
+
+def read_draft(stored: dict[str, Any], config: AnyConfig) -> Draft:
+    """A draft as Postgres has it. ``config`` is the one that it leads to."""
+    kind = NeuralDraft if isinstance(config, NeuralConfig) else ProposalDraft
+    return kind.model_validate(stored)
+
+
 @dataclass(frozen=True)
 class Parent:
     """The champion that proposals change."""
@@ -354,7 +361,14 @@ class Parent:
     experiment_id: UUID
     # Covers the code and environment it ran with.
     config_hash: str | None
-    config: Config
+    config: Any  # ``AnyConfig``: which one depends on the task.
+
+    @property
+    def table(self) -> Config:
+        """Its configuration, if it is a model of a table."""
+        if not isinstance(self.config, Config):
+            raise MlteamError("this champion is an embedding model, which has no columns")
+        return self.config
 
 
 @dataclass(frozen=True)
@@ -367,6 +381,16 @@ class Rules:
     options: Options
     # IDs of the diagnosis's findings.
     findings: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class NeuralRules:
+    """The same for an embedding model. What it may choose from is in the changes' own types."""
+
+    findings: frozenset[str] = frozenset()
+
+
+AnyRules = Rules | NeuralRules
 
 
 @dataclass(frozen=True)
@@ -384,21 +408,39 @@ class Proposal:
     repeats: str | None = None
 
 
-def check(parent: Parent, rules: Rules) -> Callable[[ProposalDraft], None]:
+def check(parent: Parent, rules: AnyRules) -> Callable[[Draft], None]:
     """Refuse, with a ValueError the agent can act on, what cannot be done or changes nothing."""
 
-    def refuse(draft: ProposalDraft) -> None:
+    def refuse(draft: Draft) -> None:
         apply(draft, parent, rules)
 
     return refuse
 
 
-def apply(draft: ProposalDraft, parent: Parent, rules: Rules) -> Config:
+@overload
+def apply(draft: ProposalDraft, parent: Parent, rules: Rules) -> Config: ...
+@overload
+def apply(draft: Draft, parent: Parent, rules: AnyRules) -> AnyConfig: ...
+def apply(draft: Draft, parent: Parent, rules: AnyRules) -> AnyConfig:
     """The configuration after the change. Raises ValueError if the change is not possible."""
     if unknown := sorted(set(draft.finding_ids) - rules.findings):
         raise ValueError(f"finding_ids names what is not a finding: {', '.join(unknown)}")
-    config = parent.config.model_copy(deep=True)
-    change = draft.change
+    after: AnyConfig
+    if isinstance(parent.config, NeuralConfig):
+        if not isinstance(draft, NeuralDraft):
+            raise ValueError("change must be one for an embedding model")
+        after = neural_changes.apply(draft.change, parent.config)
+    else:
+        if not isinstance(draft, ProposalDraft) or not isinstance(rules, Rules):
+            raise ValueError("change must be one for a model of a table")
+        after = _apply_to_table(draft.change, parent.config, rules)
+    if after == parent.config:
+        raise ValueError("the change changes nothing: the champion already has it")
+    return after
+
+
+def _apply_to_table(change: Change, before: Config, rules: Rules) -> Config:
+    config = before.model_copy(deep=True)
     match change:
         case FeatureChange():
             _apply_steps(change.steps, config, rules)
@@ -436,17 +478,20 @@ def apply(draft: ProposalDraft, parent: Parent, rules: Rules) -> Config:
             for name in change.columns:
                 _require_usable(name, config, rules)
             config.other.append(change.description)
-    if config == parent.config:
-        raise ValueError("the change changes nothing: the champion already has it")
     return config
 
 
-def fingerprint(draft: ProposalDraft, parent: Parent, rules: Rules) -> str | None:
+def fingerprint(draft: Draft, parent: Parent, rules: AnyRules) -> str | None:
     """The same for exact repeats, whatever they are called. None if the change is unclear."""
-    if isinstance(draft.change, OtherChange):
+    if isinstance(draft.change, OtherChange | NeuralOtherChange):
         return None
     after = apply(draft, parent, rules)
     before = parent.config
+    if isinstance(after, NeuralConfig):
+        effective = after.model_dump()
+        changed = {name: v for name, v in effective.items() if v != getattr(before, name)}
+        return _digest(draft, parent, changed, effective)
+    assert isinstance(before, Config)
     # In normal form, the change is what differs between the two configurations. Names of new
     # features are left out: they say nothing about the change.
     new = [value for name, value in after.features.items() if before.features.get(name) != value]
@@ -457,16 +502,20 @@ def fingerprint(draft: ProposalDraft, parent: Parent, rules: Rules) -> str | Non
     }
     effective = after.model_dump(exclude={"features"})
     effective["features"] = _sorted(list(after.features.values()))
+    return _digest(draft, parent, {**changed, "features": _sorted(new)}, effective)
+
+
+def _digest(draft: Draft, parent: Parent, change: dict[str, Any], effective: dict[str, Any]) -> str:
     content = {
         "parent": [str(parent.experiment_id), parent.config_hash],
         "type": draft.change.type,
-        "change": {**changed, "features": _sorted(new)},
+        "change": change,
         "config": effective,
     }
     return hashlib.sha256(_canonical(content).encode()).hexdigest()
 
 
-def gated_actions(draft: ProposalDraft) -> frozenset[GatedAction]:
+def gated_actions(draft: Draft) -> frozenset[GatedAction]:
     """What the change needs the user's approval for."""
     match draft.change:
         case DropColumns():
@@ -575,42 +624,45 @@ def load_parent(session: Session, run: Run) -> Parent:
     )
     if experiment is None:
         raise NoChampion("the run has no champion to change: cross-validate its baseline first")
+    return Parent(experiment.id, experiment.config_hash, config_of(session, run, experiment.id))
+
+
+def config_of(session: Session, run: Run, experiment_id: UUID) -> AnyConfig:
+    """The configuration of an experiment that was a champion: a proposal's, or the baseline's."""
     proposed = session.scalar(
-        select(ProposalRecord.config).where(ProposalRecord.experiment_id == experiment.id)
+        select(ProposalRecord.config).where(ProposalRecord.experiment_id == experiment_id)
     )
     if proposed is not None:
-        config = Config.model_validate(proposed)
-    else:
-        training = session.scalar(
-            select(Training)
-            .join(Attempt, Attempt.id == Training.attempt_id)
-            .join(LogicalJob, LogicalJob.id == Attempt.logical_job_id)
-            .where(LogicalJob.experiment_id == experiment.id, LogicalJob.split == JobSplit.HOLDOUT)
-            .order_by(Attempt.number.desc())
-            .limit(1)
-        )
-        if training is None:
-            raise NoChampion("the champion has no recorded settings, so nothing can change them")
-        config = Config.model_validate(
-            {
-                "preset": training.preset,
-                "time_limit_s": training.time_limit_s,
-                "drop_columns": sorted(column["name"] for column in training.dropped_columns),
-                "group_column": session.get_one(EvaluationRules, run.data_hash).group_column,
-            }
-        )
-    return Parent(experiment.id, experiment.config_hash, config)
+        return read_config(proposed)
+    training = session.scalar(
+        select(Training)
+        .join(Attempt, Attempt.id == Training.attempt_id)
+        .join(LogicalJob, LogicalJob.id == Attempt.logical_job_id)
+        .where(LogicalJob.experiment_id == experiment_id, LogicalJob.split == JobSplit.HOLDOUT)
+        .order_by(Attempt.number.desc())
+        .limit(1)
+    )
+    if training is None:
+        raise NoChampion("the champion has no recorded settings, so nothing can change them")
+    return Config.model_validate(
+        {
+            "preset": training.preset,
+            "time_limit_s": training.time_limit_s,
+            "drop_columns": sorted(column["name"] for column in training.dropped_columns),
+            "group_column": session.get_one(EvaluationRules, run.data_hash).group_column,
+        }
+    )
 
 
 def record(
     session: Session,
     run_id: UUID,
-    drafts: Sequence[ProposalDraft],
+    drafts: Sequence[Draft],
     *,
     round: int,
     turn: int,
-    rules: Rules,
-    price: Callable[[Config], Decimal],
+    rules: AnyRules,
+    price: Callable[[Any], Decimal],
 ) -> list[Proposal]:
     """Record one reply's proposals, in order, and refuse those that repeat an earlier one, exactly
     or nearly.
@@ -643,7 +695,7 @@ def record(
             parent_id=parent.experiment_id,
             type=draft.change.type,
             hypothesis=draft.hypothesis,
-            draft=draft.model_dump(include=set(ProposalDraft.model_fields)),
+            draft=draft.model_dump(include=set(Draft.model_fields)),
             config=config.model_dump(),
             fingerprint=key,
             cost_usd=price(config).quantize(_USD, ROUND_UP),
@@ -658,7 +710,7 @@ def record(
     reasons = {
         proposal.id: draft.reason
         for proposal, draft in zip(made, drafts, strict=True)
-        if isinstance(draft, ReasonedDraft)
+        if isinstance(draft, ReasonedDraft | ReasonedNeuralDraft)
     }
     if reasons:
         told = "\n".join(f"{name}: {reason}" for name, reason in reasons.items())
@@ -765,8 +817,8 @@ def _find_repeated(session: Session, run_id: UUID, key: str) -> ProposalRecord |
 def _find_nearly_repeated(
     session: Session,
     run_id: UUID,
-    draft: ProposalDraft,
-    config: Config,
+    draft: Draft,
+    config: AnyConfig,
     parent: Parent,
 ) -> tuple[ProposalRecord | None, str | None]:
     """The first such proposal that the draft nearly repeats, and why it counts as the same."""
@@ -774,7 +826,14 @@ def _find_nearly_repeated(
     for row, status in session.execute(same_type):
         same_champion = row.parent_id == parent.experiment_id
         why = None
-        if isinstance(draft.change, OtherChange):
+        if isinstance(config, NeuralConfig):
+            in_words = isinstance(draft.change, NeuralOtherChange)
+            if same_champion or (in_words and status == Outcome.ACCEPTED):
+                earlier_after = read_config(row.config)
+                assert isinstance(earlier_after, NeuralConfig)
+                earlier_change = NeuralDraft.model_validate(row.draft).change
+                why = neural_changes.why_near(draft.change, config, earlier_change, earlier_after)
+        elif isinstance(draft.change, OtherChange):
             if same_champion or status == Outcome.ACCEPTED:
                 earlier = OtherChange.model_validate(row.draft["change"])
                 why = near_repeats.why_words(
@@ -784,7 +843,7 @@ def _find_nearly_repeated(
         elif same_champion:
             before = Config.model_validate(row.config)
             if isinstance(draft.change, FeatureChange):
-                made, earlier_made = (_made(after, parent.config) for after in (config, before))
+                made, earlier_made = (_made(after, parent.table) for after in (config, before))
                 why = near_repeats.why_features(made, earlier_made)
             elif isinstance(draft.change, SettingsChange):
                 why = near_repeats.why_settings(

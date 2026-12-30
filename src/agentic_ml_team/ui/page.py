@@ -25,6 +25,7 @@ from agentic_ml_team.errors import NO_POSTGRES, OLD_SCHEMA, MlteamError
 from agentic_ml_team.execution import read_job_logs, read_logs
 from agentic_ml_team.metrics import ROW_LOSSES
 from agentic_ml_team.noise import Noise
+from agentic_ml_team.query_diagnostics import QueryReport
 from agentic_ml_team.records import clean, now
 from agentic_ml_team.schema import SchemaError, check_schema
 from agentic_ml_team.store import Decision, LlmCall, NotebookEntry, Training, connect
@@ -665,6 +666,9 @@ def groups_tab(view: queries.RunView) -> None:
     if not report.findings:
         st.write("The scripts found no group that stands out from the noise.")
         return
+    if isinstance(report, QueryReport):
+        query_groups(report, causes)
+        return
     draw_chart(charts.error_groups, report.findings, report.error_rate)
     st.caption(
         f"The share of wrong predictions over {report.rows} rows and {report.seeds} seed(s). "
@@ -682,6 +686,29 @@ def groups_tab(view: queries.RunView) -> None:
                 "All other rows": share(finding.error_rate_elsewhere),
                 "Expected": share(finding.expected_error_rate),
                 "Share of the loss": share(finding.share_of_loss),
+                "Standard errors": f"{finding.z:.1f}",
+                "Likely cause (the agent's guess)": causes.get(finding.id, ""),
+            }
+            for finding in report.findings
+        ],
+        hide_index=True,
+    )
+
+
+def query_groups(report: QueryReport, causes: dict[str, str]) -> None:
+    """The same for a retrieval champion, which ranks passages and has no error rate."""
+    st.caption(
+        f"Mean scores over {report.queries} queries and {report.seeds} seed(s), where higher is "
+        "better. Groups may overlap."
+    )
+    st.dataframe(
+        [
+            {
+                "Finding": finding.id,
+                "Group": finding.where,
+                "Queries": finding.queries,
+                **{name: number(value) for name, value in finding.scores.items()},
+                **{f"{n}, others": number(value) for n, value in finding.scores_elsewhere.items()},
                 "Standard errors": f"{finding.z:.1f}",
                 "Likely cause (the agent's guess)": causes.get(finding.id, ""),
             }

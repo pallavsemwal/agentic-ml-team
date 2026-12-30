@@ -223,7 +223,7 @@ class Team:
             lambda call: records.save_call(self.engine, call, self.llm.secrets),
         )
 
-    def price(self, config: proposals.Config) -> Decimal:
+    def price(self, config: proposals.AnyConfig) -> Decimal:
         """The most that building and scoring a configuration costs in compute. Calls to models are
         left out: they are charged as they come, and stop at the caps by themselves.
         """
@@ -639,7 +639,7 @@ def _rescore(team: Team, state: State) -> State:
         features = {c.name for c in team.spec.data.columns} - {team.spec.problem.target}
         with Session(team.engine) as session:
             run = session.get_one(Run, team.run_id)
-            gone = {*proposals.load_parent(session, run).config.drop_columns, *dropped}
+            gone = {*proposals.load_parent(session, run).table.drop_columns, *dropped}
         if gone >= features:
             return _stop("no column is left once those that may leak the target are dropped")
         name = _record_drop(team, dropped, turn)
