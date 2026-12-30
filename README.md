@@ -106,6 +106,12 @@ call. The column stays in the data to test whether [the leakage audit](#the-leak
 critic find it, and `data/bank.mlteam.json` records it under `known_leak`. Agents are not given that note, so don't put
 it in the brief either.
 
+`data fetch fiqa` gets [FiQA-2018](https://github.com/beir-cellar/beir) as BEIR ships it (CC BY-SA
+4.0), with no key: 57,638 finance passages and 6,648 questions, for retrieval. It is checked against a
+known hash and becomes Parquet files in `data/fiqa/`: `corpus`, `queries` (with each query's split) and
+`relevance_train`, `relevance_dev` and `relevance_test`. The last one is the sealed test set's answers,
+so no job is ever given this folder. The commands below do not support retrieval data yet.
+
 `freeze` fixes the target, metric and split for that version of the data, once. A run is
 refused until its data is frozen, and then gets only the training rows. Freezing also splits the
 development rows (all rows outside the sealed test set) into cross-validation folds, records the
@@ -640,6 +646,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/cli.py` | Command-line entry point |
 | `src/agentic_ml_team/kaggle_data.py` | Downloading Kaggle data and recording its version |
 | `src/agentic_ml_team/uci_data.py` | Downloading Adult Income and Bank Marketing from UCI |
+| `src/agentic_ml_team/beir_data.py` | Downloading FiQA-2018 from BEIR |
 | `src/agentic_ml_team/graph.py` | The supervisor graph: steps, checkpoints and resuming |
 | `src/agentic_ml_team/loop.py` | The proposal loop's graph, `mlteam improve` |
 | `src/agentic_ml_team/audit.py` | The leakage audit before the first round |

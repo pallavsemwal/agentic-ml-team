@@ -80,7 +80,10 @@ app.add_typer(data_app, name="data")
 @data_app.command("fetch")
 def data_fetch(
     dataset: Annotated[
-        str, typer.Argument(help="Kaggle competition, as in its URL; or adult or bank, from UCI.")
+        str,
+        typer.Argument(
+            help="Kaggle competition, as in its URL; adult or bank, from UCI; or fiqa, from BEIR."
+        ),
     ],
     overwrite: Annotated[
         bool,
@@ -92,19 +95,21 @@ def data_fetch(
 ) -> None:
     """Download a dataset's files and record their version.
 
-    That is a Kaggle competition, or one of two from UCI, which need no key: adult (Adult Income)
-    or bank (Bank Marketing).
+    That is a Kaggle competition, or one that needs no key: adult (Adult Income) or bank (Bank
+    Marketing) from UCI, or fiqa (FiQA-2018, for retrieval) from BEIR.
 
     Files you add to the folder are kept. Fetched files you changed stop the fetch unless
     --overwrite is given.
     """
+    from agentic_ml_team.beir_data import FIQA, fetch_fiqa
     from agentic_ml_team.kaggle_data import fetch, load_kaggle_settings
     from agentic_ml_team.uci_data import ADULT, BANK, fetch_adult, fetch_bank
 
     with _explain_errors():
         settings = load_kaggle_settings()
-        if from_uci := {ADULT: fetch_adult, BANK: fetch_bank}.get(dataset):
-            fetched = from_uci(
+        without_key = {ADULT: fetch_adult, BANK: fetch_bank, FIQA: fetch_fiqa}
+        if fetch_known := without_key.get(dataset):
+            fetched = fetch_known(
                 settings.data_dir, timeout_s=settings.kaggle_timeout_s, overwrite=overwrite
             )
         else:
