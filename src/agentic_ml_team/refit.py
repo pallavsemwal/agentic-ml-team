@@ -1,24 +1,25 @@
 """The final test, and the refit of the champion that it scores.
 
-Cross-validation leaves a champion that came from a proposal without a model of its own: it has one
-for each fold, and its package holds the one from the sample. So before the sealed test set is
-opened, its code and settings, as they were cross-validated, train once more on every development
-row: all rows but the sealed ones.
+Cross-validation leaves a champion without a model to score: it has one for each fold. Its package
+holds another: a proposal's, that of the sample, and the baseline's, that of the training split. So
+before the sealed test set is opened, the champion's code and settings, as cross-validated, train
+once more on every development row: all rows but the sealed ones. The baseline goes the same way, so
+that test scores do not favour proposals (#134).
 
 The refit comes before the approval, so that the user approves exactly the package that is scored.
 It is recorded as a logical job of the champion's experiment, so it happens once. It leaves nothing
 in the lab notebook, which agents read.
 
-An agent wrote the code of such a champion, so a backend without a sandbox is refused before any of
-that (ADR 0011).
+A run without a champion was not cross-validated: its package is hand-built or a constant, or the
+frozen metric is one of a number. It is scored with its own package.
 
-A baseline that is still the champion is scored with the run's own package, as before.
+An agent wrote the code of a champion that came from a proposal, so a backend without a sandbox is
+refused before any of that (ADR 0011).
 """
 
 import json
 import tempfile
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -44,6 +45,7 @@ from agentic_ml_team.store import (
     Result,
     Run,
     Score,
+    Training,
     lock_run,
 )
 from agentic_ml_team.worker import Limits
@@ -71,7 +73,7 @@ def score_champion(
     waiting: Callable[[], None],
 ) -> Score:
     """Score the run's champion on the sealed test set, once, if the user approved that. ``data``
-    is needed for the refit, so not for a baseline or once the refit is done.
+    is needed for the refit, so not once that is done, or for a run without a champion.
     """
     scoring.check_sealed(engine, evaluation_dir, run)
     # A campaign that is still running could make another champion meanwhile.
@@ -98,35 +100,36 @@ def _refit(
     limits: Limits,
     say: Callable[[str], None],
 ) -> Refit | None:
-    """The champion's package for the final test, trained now if it was not before. None for a
-    baseline, which has one.
+    """The champion's package for the final test, trained now if it was not before. None for a run
+    without a champion, which is scored with its own.
     """
     with Session(engine, expire_on_commit=False) as session:
         champion = scoring.latest_champion(session, run.id)
-        if champion is None or champion.number == 1:
+        if champion is None:
             return None
         rules = require_rules(session, run.data_hash)
         experiment = session.get_one(Experiment, champion.experiment_id)
-        candidate = engineer.built(session, experiment.id)
-        package, classes = _done(session, experiment), _classes(session, experiment)
+        done, classes = _done(session, experiment), _classes(session, experiment)
+        # Not needed once the refit is done, and a baseline's may be impossible to make again by
+        # then: mlteam's training code or the limits may have changed.
+        files = {} if done else engineer.champion_files(session, run, experiment.id, limits)
     rows = development_folds(evaluation_dir, rules).rows
     name = f"Champion {champion.number} (experiment {experiment.number})"
-    settings = json.loads(candidate.files["settings.json"])
-    dropped = tuple(settings["drop_columns"])
-    made = Refit(champion.number, experiment.number, len(rows), classes, package or "", dropped)
-    if package is not None:
+    if done is not None:
         say(f"{name} was already trained on all {len(rows)} development rows")
-        return made
+        package, dropped = done
+        return Refit(champion.number, experiment.number, len(rows), classes, package, dropped)
     if data is None:
         raise ScoringError(
-            f"champion {champion.number} came from a proposal, so it has to be trained on all the "
-            f"{len(rows)} development rows first. Repeat the command with --data <the run's data "
-            "file>. The test set stays sealed until you approve"
+            f"champion {champion.number} has to be trained on all the {len(rows)} development rows "
+            "first. Repeat the command with --data <the run's data file>. The test set stays "
+            "sealed until you approve"
         )
     if hash_data(data) != run.data_hash:
         raise ScoringError("the data is not the version this run used")
     say(f"Training {name} on all {len(rows)} development rows. The test set is not used for this")
-    seeded = candidate.files | {"settings.json": json.dumps(settings | {"seed": SEED})}
+    settings = json.loads(files["settings.json"])
+    seeded = files | {"settings.json": json.dumps(settings | {"seed": SEED})}
     table, files = without_dropped(read_table(data), seeded)
     training = TrainingSettings(
         preset=settings["preset"],
@@ -152,20 +155,27 @@ def _refit(
         result = jobs.record_result(session, session.get_one(Attempt, trained.attempt_id), package)
         if not result.authoritative:
             raise ScoringError("another command has replaced this training. Repeat the command")
-    return replace(made, package=package)
+    dropped = tuple(settings["drop_columns"])
+    return Refit(champion.number, experiment.number, len(rows), classes, package, dropped)
 
 
-def _done(session: Session, experiment: Experiment) -> str | None:
-    """The package that an earlier command made of this experiment."""
-    return session.scalar(
-        select(Result.package)
+def _done(session: Session, experiment: Experiment) -> tuple[str, tuple[str, ...]] | None:
+    """The package that an earlier command made of this experiment, and the columns that were
+    dropped from its data.
+    """
+    found = session.execute(
+        select(Result.package, Training.dropped_columns)
+        .join(Training, Training.attempt_id == Result.attempt_id)
         .join(LogicalJob, LogicalJob.id == Result.logical_job_id)
         .where(
             LogicalJob.experiment_id == experiment.id,
             LogicalJob.split == JobSplit.FINAL,
             Result.authoritative,
         )
-    )
+    ).one_or_none()
+    if found is None:
+        return None
+    return found.package, tuple(column["name"] for column in found.dropped_columns)
 
 
 def _classes(session: Session, experiment: Experiment) -> list[str]:

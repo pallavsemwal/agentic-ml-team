@@ -467,11 +467,20 @@ uv run mlteam approve <run>     # or: uv run mlteam reject <run>
 uv run mlteam final-test <run>  # scores the test set, for the first and last time
 ```
 
-It scores the run's champion. If that came from `mlteam improve`, add `--data` with the run's data file
-the first time: cross-validation left only a model for each fold, so the champion's code first trains
-on every development row (all but the test rows). That happens before you are asked, once for each
-champion, and the approval covers exactly the package that came of it. The score is of this package.
-All of this needs Docker for such a champion, because agents wrote its code.
+It scores the run's champion: the baseline, or what `mlteam improve` made of it. Add `--data` with the
+run's data file the first time. Cross-validation left only a model for each fold, so the champion's
+code first trains on every development row (all but the test rows), with the settings it was
+cross-validated with. That happens before you are asked, once for each champion, and the approval
+covers exactly the package that came of it. The score is of this package.
+
+A baseline is refused if mlteam's training code or the `MLTEAM_WORKER_*` limits have changed since
+its cross-validation: it would be another model. Undo that, or make a new baseline.
+
+Runs that are [not cross-validated](#cross-validation-and-noise) have no champion. They are scored with
+their own package, and need no `--data`.
+
+For a champion that came from `mlteam improve`, all of this needs Docker, because agents wrote its
+code.
 
 If the package fails before giving a score, the approval still stands and the test set stays sealed.
 
