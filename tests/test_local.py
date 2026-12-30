@@ -146,6 +146,14 @@ def test_run_is_recorded_without_docker_or_mlflow(
     assert published.exit_code == 1
     assert "MLflow is off" in published.output
 
+    # Its code is mlteam's own, so the final test needs no sandbox either.
+    final = ["final-test", str(run.id)]
+    assert "needs your approval" in CliRunner().invoke(app, final).output
+    assert CliRunner().invoke(app, ["approve", str(run.id)]).exit_code == 0
+    tested = CliRunner().invoke(app, final)
+    assert tested.exit_code == 0, tested.output
+    assert "accuracy on test" in tested.output
+
 
 def test_job_gets_its_files_and_no_secrets(
     tmp_path: Path, local: LocalWorker, monkeypatch: pytest.MonkeyPatch
