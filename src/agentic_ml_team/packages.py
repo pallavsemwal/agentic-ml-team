@@ -118,6 +118,16 @@ def build_encoder(folder: Path, tag: str, base: str | None = None) -> str:
     return resolve_package(tag)
 
 
+def build_either(folder: Path, tag: str, limits: Limits) -> str:
+    """Build a model package, or an encoder package if that is what the folder holds. A run's job
+    may end when any command looks, so what to build cannot depend on the command.
+    """
+    names = {path.name for path in folder.iterdir()} if is_plain_folder(folder) else set()
+    if "encode.py" in names and "predict.py" not in names:
+        return build_encoder(folder, tag)
+    return build_package(folder, tag, limits)
+
+
 def prepare_environment(requirements: str, limits: Limits) -> str:
     """Return an image with the requirements installed, for a job that needs more than Python."""
     with tempfile.TemporaryDirectory(prefix="mlteam-env-", ignore_cleanup_errors=True) as work:

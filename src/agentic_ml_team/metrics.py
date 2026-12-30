@@ -160,6 +160,22 @@ register(MetricPlugin("ndcg_at_10", Direction.HIGHER, Unit.QUERY, ndcg_at_10_los
 register(MetricPlugin("recall_at_100", Direction.HIGHER, Unit.QUERY, recall_at_100_losses))
 
 
+def is_of_queries(metric: str) -> bool:
+    """Whether a metric scores retrieval: a loss for each query."""
+    return metric in PLUGINS and PLUGINS[metric].unit == Unit.QUERY
+
+
+# How people write each plugin's name.
+LABELS = {
+    "log_loss": "log loss",
+    "brier": "Brier",
+    "accuracy": "accuracy",
+    "f1": "F1",
+    "ndcg_at_10": "nDCG@10",
+    "recall_at_100": "recall@100",
+}
+
+
 def mean_score(metric: str, losses: np.ndarray) -> float:
     """The score that goes with these losses of a plugin."""
     return PLUGINS[metric].score(losses)

@@ -68,11 +68,15 @@ from agentic_ml_team import (
     engineer,
     graph,
     lead,
+    neural,
+    neural_engineer,
     notebook,
     policy,
     proposals,
     proposer,
+    query_folds,
     records,
+    retrieval_cv,
     thresholds,
 )
 from agentic_ml_team.config import ConfigError, Settings
@@ -82,6 +86,9 @@ from agentic_ml_team.evaluator import EvaluationError, Evaluator
 from agentic_ml_team.execution import Executor, FitError
 from agentic_ml_team.frozen import development_folds, require_rules
 from agentic_ml_team.llm import Llm, LlmAccess
+from agentic_ml_team.metrics import LABELS, is_of_queries, mean_score
+from agentic_ml_team.neural import NeuralTraining
+from agentic_ml_team.neural_changes import NeuralConfig
 from agentic_ml_team.noise import measure
 from agentic_ml_team.policy import Action
 from agentic_ml_team.proposals import DropColumns, GatedAction, Proposal, ProposalDraft
@@ -192,6 +199,8 @@ class Team:
     reviewed: bool = False
     # What the user says the columns are, for the audit.
     descriptions: Mapping[str, str] = field(default_factory=dict)
+    # For a retrieval run, whose champion is an embedding model.
+    fine_tune: graph.FineTune | None = None
     # Tells the user how it is getting on.
     say: Callable[[str], None] = lambda message: None
     # Set by ``drive``.
@@ -215,6 +224,22 @@ class Team:
     def build(self) -> engineer.BuildOptions:
         return engineer.BuildOptions.of(self.settings)
 
+    @property
+    def task(self) -> neural_engineer.Embeddings | None:
+        """How candidates are built, if they are not models of a table."""
+        if self.fine_tune is None:
+            return None
+        return neural_engineer.Embeddings(
+            self.engine,
+            self.executor,
+            self.fine_tune.encoder,
+            self.evaluation_dir,
+            self.data,
+            self.spec,
+            self.fine_tune.limits,
+            self.build,
+        )
+
     def ask(self) -> Llm:
         return Llm(
             self.engine,
@@ -228,6 +253,9 @@ class Team:
         left out: they are charged as they come, and stop at the caps by themselves.
         """
         fits = self.n_folds * len(self.judge.seeds)
+        if isinstance(config, NeuralConfig):
+            sample_s = min(config.time_limit_s + neural.OVERHEAD_S, self.build.timeout_s)
+            return self.executor.price(fits * (config.time_limit_s + neural.OVERHEAD_S) + sample_s)
         fit_s = min(self.limits.timeout_s, config.time_limit_s + baseline.OVERHEAD_S)
         sample_s = min(config.time_limit_s, self.build.time_limit_s) + baseline.OVERHEAD_S
         sample_s = min(self.limits.timeout_s, self.build.timeout_s, sample_s)
@@ -346,6 +374,7 @@ def _prepare(team: Team, database_url: str) -> tuple[Run, cross_validation.Repor
             raise MlteamError(
                 f"only a run that succeeded can be improved; this one is {run.status}"
             )
+        _check_kind(team, session, run)
         proposals.load_parent(session, run)  # Refuses a run without a trained champion.
         found = cross_validation.report(session, run.id)
         assert found is not None, "the run has a champion"
@@ -371,6 +400,20 @@ def _prepare(team: Team, database_url: str) -> tuple[Run, cross_validation.Repor
             "from that, not from the change"
         )
     return run, found
+
+
+def _check_kind(team: Team, session: Session, run: Run) -> None:
+    """Refuse data or metrics of another kind than the run's."""
+    asked = query_folds.is_retrieval(require_rules(session, run.data_hash))
+    if asked != (team.fine_tune is not None):
+        kind = "the folder of its retrieval dataset" if asked else "its data file"
+        raise MlteamError(f"--data is not what this run used: give {kind}")
+    named = (team.settings.primary_metric, *team.settings.guard_metrics)
+    if asked and (wrong := [metric for metric in named if not is_of_queries(metric)]):
+        raise ConfigError(
+            f"{', '.join(wrong)} cannot judge a retrieval run. Set "
+            "MLTEAM_PRIMARY_METRIC=ndcg_at_10 and MLTEAM_GUARD_METRICS=recall_at_100"
+        )
 
 
 def _chosen(settings: Settings, n_seeds: int) -> dict[str, Any]:
@@ -544,6 +587,9 @@ def _stop(reason: str) -> State:
 
 def _audit(team: Team, state: State) -> State:
     """Look for columns that leak the target, and ask the user about each one that is flagged."""
+    if team.fine_tune is not None:
+        team.say("Leakage audit: not needed, as retrieval data has no columns to leak")
+        return {"next": "begin", "flagged": {}}
     with Session(team.engine, expire_on_commit=False) as session:
         run = session.get_one(Run, team.run_id)
         champion = proposals.load_parent(session, run).experiment_id
@@ -797,6 +843,7 @@ def _diagnose(team: Team, state: State) -> State:
         data=team.data,
         options=team.diagnostics,
         save=save,
+        evaluation_dir=team.evaluation_dir,
     )
     team.say(f"  Diagnosis: {diagnosis.summary}")
     for failure in diagnosis.failures:
@@ -926,6 +973,7 @@ def _build_candidate(team: Team, state: State) -> State:
         limits=team.limits,
         options=team.build,
         approved=frozenset(action for name, action in campaign.approved if name == pick),
+        task=team.task,
     )
     if made.package is not None:
         team.say(f"  {pick} works on the sample")
@@ -950,7 +998,7 @@ class _Scoring:
     run: Run
     record: ProposalRecord
     candidate: engineer.Candidate
-    training: TrainingSettings
+    training: TrainingSettings | NeuralTraining
 
 
 def _begin_scoring(team: Team, name: str) -> _Scoring:
@@ -962,7 +1010,10 @@ def _begin_scoring(team: Team, name: str) -> _Scoring:
         experiment = session.get_one(Experiment, record.experiment_id)
         experiment.status = Outcome.RUNNING
         experiment.code_commit = cross_validation.code_commit()
-        config = proposals.Config.model_validate(record.config)
+        config = proposals.read_config(record.config)
+    why = f"{name}: {record.hypothesis}"
+    if isinstance(config, NeuralConfig):
+        return _Scoring(run, record, candidate, NeuralTraining(config.settings, why))
     training = TrainingSettings(
         preset=config.preset,
         time_limit_s=config.time_limit_s,
@@ -970,7 +1021,7 @@ def _begin_scoring(team: Team, name: str) -> _Scoring:
             DroppedColumn(name=name, reason="in the proposal or its champion")
             for name in config.drop_columns
         ],
-        reason=f"{name}: {record.hypothesis}",
+        reason=why,
     )
     return _Scoring(run, record, candidate, training)
 
@@ -978,6 +1029,24 @@ def _begin_scoring(team: Team, name: str) -> _Scoring:
 def _score_folds(team: Team, scoring: _Scoring, seeds: tuple[int, ...]) -> None:
     name = f"P{scoring.record.number}"
     team.say(f"  Scoring {name}: {team.n_folds} folds, {len(seeds)} seed(s)")
+    if isinstance(scoring.training, NeuralTraining):
+        assert team.fine_tune is not None and scoring.candidate.package is not None
+        retrieval_cv.score_folds(
+            team.engine,
+            team.executor,
+            team.fine_tune.encoder,
+            team.evaluation_dir,
+            run=scoring.run,
+            data=team.data,
+            experiment_id=scoring.candidate.experiment_id,
+            files=scoring.candidate.files,
+            package=scoring.candidate.package,
+            training=scoring.training,
+            limits=team.fine_tune.limits,
+            seeds=seeds,
+            say=team.say,
+        )
+        return
     cross_validation.score_candidate(
         team.engine,
         team.executor,
@@ -1186,12 +1255,10 @@ def _key_result(
     scores = []
     for metric in verdict.gains:
         _, losses = cross_validation.loss_table(session, experiment_id, metric, verdict.seeds)
-        mean = measure(losses).mean
-        value = 1 - mean if metric == "accuracy" else mean
-        scores.append(f"{metric.replace('_', ' ')} {value:.4f}")
+        scores.append(f"{LABELS[metric]} {mean_score(metric, losses):.4f}")
     return (
         f"Cross-validated {', '.join(scores)}, over {team.n_folds} folds x {len(verdict.seeds)} "
-        f"seeds. Gain over champion {number} in {verdict.primary_metric.replace('_', ' ')}: "
+        f"seeds. Gain over champion {number} in {LABELS[verdict.primary_metric]}: "
         f"{gain.mean:.4f} (t {t})"
     )
 
@@ -1224,14 +1291,15 @@ def _case(team: Team, session: Session, record: ProposalRecord, experiment_id: U
     seeds = _seeds_run(team, session, experiment_id)
     champion = _losses(team, session, record.parent_id, team.judge.seeds)
     run = session.get_one(Run, team.run_id)
+    config = proposals.read_config(record.config)
     return critic.build_case(
-        proposal=critic.Change.of(ProposalDraft.model_validate(record.draft)),
+        proposal=critic.Change.of(proposals.read_draft(record.draft, config)),
         code_diff=engineer.built(session, experiment_id).diff,
         method=critic.Method(
             brief=run.brief,
             target=team.spec.problem.target,
             columns=team.spec.data.columns,
-            dropped_columns=proposals.Config.model_validate(record.config).drop_columns,
+            dropped_columns=[] if isinstance(config, NeuralConfig) else config.drop_columns,
             primary_metric=team.judge.primary_metric,
             rows=len(champion.row_ids),
             n_folds=team.n_folds,

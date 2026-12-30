@@ -13,8 +13,8 @@ from collections.abc import Callable
 import pyarrow as pa
 import pyarrow.types as pt
 
+from agentic_ml_team import metrics
 from agentic_ml_team.baseline import Options
-from agentic_ml_team.metrics import METRICS
 from agentic_ml_team.spec import BaselineResult, Column, ModelSpec, Strategy
 
 # Metrics that compare classes, so the prediction must be one of the classes.
@@ -120,7 +120,7 @@ def constant(strategy: Strategy, target: pa.ChunkedArray) -> str | int | float |
 
 
 def direction(metric: str) -> str:
-    return str(METRICS[metric].direction)
+    return str(metrics.direction(metric))
 
 
 def _is_numeric(values: pa.ChunkedArray) -> bool:

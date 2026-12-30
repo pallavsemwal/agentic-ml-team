@@ -16,12 +16,18 @@ word is named only if enough queries have it.
 
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from statistics import NormalDist
 from typing import Literal
+from uuid import UUID
 
 import numpy as np
 import pyarrow as pa
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
 
+from agentic_ml_team.cross_validation import loss_table
 from agentic_ml_team.diagnostics import (
     Options,
     _by_column,
@@ -33,8 +39,12 @@ from agentic_ml_team.diagnostics import (
     _rounded,
     _z_loss,
 )
-from agentic_ml_team.metrics import PLUGINS
+from agentic_ml_team.metrics import PLUGINS, Unit, losses_by
+from agentic_ml_team.query_folds import labels
+from agentic_ml_team.retrieval_cv import Frozen
+from agentic_ml_team.scoring import ScoringError
 from agentic_ml_team.spec import Strict
+from agentic_ml_team.store import Champion, Run
 
 _ASKS = (
     "how", "what", "why", "when", "where", "who", "which", "can", "could", "is", "are", "do",
@@ -71,6 +81,45 @@ class QueryReport(Strict):
     notes: list[str]
 
 
+@dataclass(frozen=True)
+class QueryEvidence:
+    """What the scripts work from. It is about single queries, so it is not for agents."""
+
+    champion: int
+    experiment_id: UUID
+    features: pa.Table
+    losses: dict[str, np.ndarray]  # By metric, and each by query and seed.
+
+
+def load(engine: Engine, run: Run, data: Path, evaluation_dir: Path) -> QueryEvidence:
+    """The current champion's losses from cross-validation, and what those queries are like."""
+    with Session(engine) as session:
+        champion = session.scalars(
+            select(Champion)
+            .where(Champion.run_id == run.id)
+            .order_by(Champion.number.desc())
+            .limit(1)
+        ).one_or_none()
+        if champion is None:
+            raise ScoringError("this run has no champion yet: its cross-validation is not finished")
+        number, experiment_id = champion.number, champion.experiment_id
+        losses = {}
+        for metric in losses_by(Unit.QUERY):
+            rows, losses[metric] = loss_table(session, experiment_id, metric)
+    frozen = Frozen.read(engine, evaluation_dir, run, data)
+    # Only development queries are there, so none is of the test set.
+    queries = frozen.development
+    places = {query: n for n, query in enumerate(queries.column("query").to_pylist())}
+    queries = queries.take(pa.array([places[row] for row in rows.tolist()]))
+    text_of = dict(zip(frozen.corpus.ids, frozen.corpus.texts, strict=True))
+    relevant = [
+        [text_of[passage] for passage, label in marked.items() if label > 0]
+        for marked in labels(queries).relevance
+    ]
+    features = describe(queries.column("text").to_pylist(), relevant)
+    return QueryEvidence(number, experiment_id, features, losses)
+
+
 def describe(queries: Sequence[str], relevant: Sequence[Sequence[str]]) -> pa.Table:
     """What each query is like, from its text and the texts of its relevant passages."""
 
@@ -98,6 +147,11 @@ def diagnose(features: pa.Table, losses: Mapping[str, np.ndarray], options: Opti
     """Find the groups of queries that stand out most. ``losses`` are by metric, and each by query
     and seed, with the queries of ``features`` in order.
     """
+    if options.metric not in losses:
+        raise ScoringError(
+            f"{options.metric} does not score queries: set MLTEAM_PRIMARY_METRIC to one of "
+            f"{', '.join(losses)}"
+        )
     main = losses[options.metric]
     count, seeds = main.shape
     if features.num_rows != count:

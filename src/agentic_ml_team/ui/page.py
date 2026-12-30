@@ -12,6 +12,7 @@ from functools import wraps
 from typing import Any, Literal
 from uuid import UUID
 
+import numpy as np
 import psycopg
 import streamlit as st
 from sqlalchemy import Engine
@@ -23,7 +24,7 @@ from agentic_ml_team.cli import _backend
 from agentic_ml_team.config import Settings, load_settings
 from agentic_ml_team.errors import NO_POSTGRES, OLD_SCHEMA, MlteamError
 from agentic_ml_team.execution import read_job_logs, read_logs
-from agentic_ml_team.metrics import ROW_LOSSES
+from agentic_ml_team.metrics import is_of_queries, mean_score
 from agentic_ml_team.noise import Noise
 from agentic_ml_team.query_diagnostics import QueryReport
 from agentic_ml_team.records import clean, now
@@ -718,6 +719,13 @@ def query_groups(report: QueryReport, causes: dict[str, str]) -> None:
     )
 
 
+def names_of(view: queries.RunView) -> dict[str, str]:
+    """The metrics of the run's folds, and the headings for them."""
+    if view.folds is not None and "ndcg_at_10" in view.folds.noise:
+        return {"ndcg_at_10": "nDCG@10", "recall_at_100": "Recall@100"}
+    return {"log_loss": "Log loss", "brier": "Brier score", "accuracy": "Accuracy"}
+
+
 def champions_tab(engine: Engine, view: queries.RunView) -> None:
     if not view.loop.champions:
         st.info("No champion yet. The baseline becomes the first, after cross-validation.")
@@ -733,7 +741,7 @@ def champions_tab(engine: Engine, view: queries.RunView) -> None:
         )
         for champion in view.loop.champions
         if seeds[champion.number]
-        for name in ROW_LOSSES
+        for name in names_of(view)
     }
     crowned = [
         (c.number, c.created_at, charts.Bar(found.mean, rounds.error_bar(found)))
@@ -751,7 +759,7 @@ def champions_tab(engine: Engine, view: queries.RunView) -> None:
         found = noise.get((number, name))
         if found is None:
             return ""
-        mean = 1 - found.mean if name == "accuracy" else found.mean
+        mean = mean_score(name, np.array([found.mean]))
         return f"{mean:.5f} ± {rounds.error_bar(found):.5f}"
 
     st.dataframe(
@@ -761,9 +769,10 @@ def champions_tab(engine: Engine, view: queries.RunView) -> None:
                 "Since": clock(champion.created_at),
                 "Experiment": experiment.number,
                 "Proposal": names.get(experiment.id, "baseline"),
-                "Log loss": value(champion.number, "log_loss"),
-                "Brier score": value(champion.number, "brier"),
-                "Accuracy": value(champion.number, "accuracy"),
+                **{
+                    heading: value(champion.number, name)
+                    for name, heading in names_of(view).items()
+                },
                 "Hypothesis": experiment.hypothesis,
             }
             for champion in reversed(view.loop.champions)
@@ -832,12 +841,12 @@ def folds_tab(view: queries.RunView) -> None:
     if folds.noise:
         if folds.champion is not None:
             st.text(f"This baseline is champion {folds.champion} of the run.")
-        names = {"log_loss": "Log loss", "brier": "Brier", "accuracy": "Accuracy"}
+        names = names_of(view) | ({"brier": "Brier"} if "brier" in folds.noise else {})
         st.dataframe(
             [
                 {
                     "Metric": name,
-                    "Mean": number(1 - n.mean if metric == "accuracy" else n.mean),
+                    "Mean": number(folds.score(metric)),
                     "Row noise": number(n.s_row),
                     "Seed noise": number(n.s_seed),
                     "Standard error": number(n.se),
@@ -863,8 +872,11 @@ def folds_tab(view: queries.RunView) -> None:
                 "Started": clock(fit.attempt.created_at),
                 "Training": "" if fit.train_s is None else seconds(fit.train_s),
                 "Cut off": "yes" if fit.cut_off else "",
-                "Log loss": number(fit.log_loss),
-                "Accuracy": number(fit.accuracy),
+                **(
+                    {"nDCG@10": number(fit.ndcg_at_10), "Recall@100": number(fit.recall_at_100)}
+                    if view.row.score is not None and is_of_queries(view.row.score.metric)
+                    else {"Log loss": number(fit.log_loss), "Accuracy": number(fit.accuracy)}
+                ),
             }
             for fit in view.fits
         ],

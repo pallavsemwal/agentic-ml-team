@@ -19,12 +19,13 @@ from pydantic import field_validator
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import diagnostics
+from agentic_ml_team import diagnostics, query_diagnostics
 from agentic_ml_team.diagnostics import Options, Report, SliceFinding
 from agentic_ml_team.llm import Llm
 from agentic_ml_team.query_diagnostics import QueryFinding, QueryReport
+from agentic_ml_team.query_folds import is_retrieval
 from agentic_ml_team.spec import Strict
-from agentic_ml_team.store import Run
+from agentic_ml_team.store import EvaluationRules, Run
 
 # Takes the experiment's ID, a summary and details that JSON can hold. Both are safe for agents.
 # To write to the lab notebook, give ``run_node`` a function that calls ``notebook.record`` with a
@@ -144,6 +145,23 @@ def explain(report: Report | QueryReport, ask: Callable[[str], DiagnosisReply]) 
     return Diagnosis(summary=reply.summary, failures=failures, report=report)
 
 
+def examine(
+    engine: Engine, run: Run, data: Path, options: Options, evaluation_dir: Path | None
+) -> tuple[int, UUID, Report | QueryReport]:
+    """What the scripts find of the run's current champion, with its number and experiment."""
+    with Session(engine) as session:
+        rules = session.get(EvaluationRules, run.data_hash)
+        if rules is None or not is_retrieval(rules):
+            rows = diagnostics.load(session, run, data)
+            report = diagnostics.diagnose(rows.features, rows.predictions, options)
+            return rows.champion, rows.experiment_id, report
+    if evaluation_dir is None:
+        raise ValueError("a retrieval run is diagnosed with its frozen queries")
+    found = query_diagnostics.load(engine, run, data, evaluation_dir)
+    asked = query_diagnostics.diagnose(found.features, found.losses, options)
+    return found.champion, found.experiment_id, asked
+
+
 def run_node(
     engine: Engine,
     llm: Llm,
@@ -153,11 +171,12 @@ def run_node(
     data: Path,
     options: Options,
     save: Save | None = None,
+    evaluation_dir: Path | None = None,
 ) -> Diagnosis:
-    """Diagnose the run's current champion, and hand the diagnosis to ``save``."""
-    with Session(engine) as session:
-        evidence = diagnostics.load(session, run, data)
-    report = diagnostics.diagnose(evidence.features, evidence.predictions, options)
+    """Diagnose the run's current champion, and hand the diagnosis to ``save``. Only a retrieval
+    run needs ``evaluation_dir``, where its queries are frozen.
+    """
+    experiment_id, report = examine(engine, run, data, options, evaluation_dir)[1:]
     diagnosis = explain(
         report,
         lambda request: llm.ask(
@@ -165,5 +184,5 @@ def run_node(
         ),
     )
     if save is not None:
-        save(evidence.experiment_id, diagnosis.summary, diagnosis.model_dump())
+        save(experiment_id, diagnosis.summary, diagnosis.model_dump())
     return diagnosis

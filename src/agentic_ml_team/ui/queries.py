@@ -108,14 +108,25 @@ class FitRow:
     log_loss: float | None  # The fold's mean. None until it is scored.
     accuracy: float | None
     brier: float | None
+    ndcg_at_10: float | None  # These two are for retrieval, which has none of the others.
+    recall_at_100: float | None
     result_id: int | None  # None if it has no result that counts.
     cut_off: bool  # The time limit cut its training off, so its score is not complete.
 
     @property
     def losses(self) -> Mapping[str, float]:
         """Lower is better, so for accuracy it is the share of wrong predictions."""
-        wrong = None if self.accuracy is None else 1 - self.accuracy
-        found = {"log_loss": self.log_loss, "brier": self.brier, "accuracy": wrong}
+
+        def loss(score: float | None) -> float | None:
+            return None if score is None else 1 - score
+
+        found = {
+            "log_loss": self.log_loss,
+            "brier": self.brier,
+            "accuracy": loss(self.accuracy),
+            "ndcg_at_10": loss(self.ndcg_at_10),
+            "recall_at_100": loss(self.recall_at_100),
+        }
         return {metric: loss for metric, loss in found.items() if loss is not None}
 
 
@@ -319,6 +330,8 @@ def _fits(session: Session, run_id: UUID) -> list[FitRow]:
             mean("log_loss"),
             mean("accuracy"),
             mean("brier"),
+            mean("ndcg_at_10"),
+            mean("recall_at_100"),
             Result.id,
             Result.authoritative,
         )
@@ -339,10 +352,24 @@ def _fits(session: Session, run_id: UUID) -> list[FitRow]:
             loss,
             None if error is None else 1 - error,
             brier,
+            None if ndcg is None else 1 - ndcg,
+            None if recall is None else 1 - recall,
             result_id if counts else None,
             attempt.id in cut_off,
         )
-        for number, job, attempt, train_s, loss, error, brier, result_id, counts in found
+        for (
+            number,
+            job,
+            attempt,
+            train_s,
+            loss,
+            error,
+            brier,
+            ndcg,
+            recall,
+            result_id,
+            counts,
+        ) in found
     ]
 
 

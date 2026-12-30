@@ -634,6 +634,16 @@ def config_of(session: Session, run: Run, experiment_id: UUID) -> AnyConfig:
     )
     if proposed is not None:
         return read_config(proposed)
+    fine_tune = session.scalar(
+        select(Training.settings)
+        .join(Attempt, Attempt.id == Training.attempt_id)
+        .join(LogicalJob, LogicalJob.id == Attempt.logical_job_id)
+        .where(LogicalJob.experiment_id == experiment_id, Training.settings.is_not(None))
+        .order_by(Training.created_at.desc())
+        .limit(1)
+    )
+    if fine_tune is not None:  # Every fold has the same.
+        return NeuralConfig.model_validate(fine_tune)
     training = session.scalar(
         select(Training)
         .join(Attempt, Attempt.id == Training.attempt_id)

@@ -282,6 +282,8 @@ class Training(Base):
     # A list of {"name", "reason"}.
     dropped_columns: Mapped[list[dict[str, str]]] = mapped_column(JSONB)
     reason: Mapped[str] = mapped_column(Text)
+    # All of a neural job's settings but the seed (``neural``). NULL for AutoGluon.
+    settings: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     # How long the training job took, as its worker measured. Set when the job ends.
     train_s: Mapped[float | None] = mapped_column(Double)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -326,7 +328,9 @@ class Result(Base):
 
 
 class FoldPrediction(Base):
-    """What a fold's model predicted for the fold's rows, none of which it was trained on."""
+    """What a fold's model predicted for the fold's rows, none of which it was trained on. For
+    retrieval the rows are queries, and there are no classes: only the losses are kept.
+    """
 
     __tablename__ = "fold_predictions"
 

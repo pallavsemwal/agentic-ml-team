@@ -245,6 +245,15 @@ def score_run(
         rules.target,
         rules.metric,
     )
+    better = METRICS[rules.metric].direction
+    said = f"Validation {rules.metric} {value:.6g} ({better} is better)"
+    return keep_validation_score(engine, run, rules.metric, value, said, {rules.metric: value})
+
+
+def keep_validation_score(
+    engine: Engine, run: Run, metric: str, value: float, said: str, details: dict[str, float]
+) -> Scored:
+    """Record the run's one validation score and put it in the notebook, unless it has one."""
     with Session(engine, expire_on_commit=False) as session, session.begin():
         # Taken first, as every change to a run's records does.
         lock_run(session, run.id)
@@ -254,8 +263,8 @@ def score_run(
                 run_id=run.id,
                 split=Split.VALIDATION.value,
                 data_hash=run.data_hash,
-                package=own_package,
-                metric=rules.metric,
+                package=_package_of(run),
+                metric=metric,
                 value=value,
             )
             .on_conflict_do_nothing()
@@ -269,10 +278,9 @@ def score_run(
                 experiment.id,
                 notebook.EntryKind.RESULT,
                 "evaluate",
-                f"Validation {rules.metric} {value:.6g} "
-                f"({METRICS[rules.metric].direction} is better)",
+                said,
                 status=Outcome.EVALUATED,
-                details={rules.metric: value},
+                details=details,
             )
             return Scored(created, created=True)
         existing = _find_score(session, run)
