@@ -18,6 +18,10 @@ docker compose up -d --wait     # start Postgres and MLflow
 uv run alembic upgrade head     # create or update the tables
 ```
 
+After pulling new changes, run `uv sync` and `uv run alembic upgrade head` again. Every command that
+uses the database, and the debug page, first checks that it is at the newest migration, and stops
+with a message if it is not. If the database is newer than the code, update the code instead.
+
 ### Without Docker
 
 For daily work on Windows, where Docker Desktop takes a lot of memory:
@@ -327,9 +331,8 @@ Four tabs show [the proposal loop](#improving-the-champion):
 - **Error groups**: where a champion fails, each group's error rate against that of all rows.
 - **Champions**: the run's champions over time, with their scores.
 
-Runs from before migration `0009` have no steps or agent calls recorded. After an update, run
-`uv run alembic upgrade head`: the page needs migration `0017`, `mlteam run` and
-`status` need `0019`, and `improve` needs `0020`.
+Runs from before migration `0009` have no steps or agent calls recorded. The page, like every
+command, needs the newest migration: after an update, run `uv run alembic upgrade head`.
 
 The page is for development. It listens on localhost only and reads Postgres through a connection
 that cannot write; approving, cancelling and testing stay in the CLI. It shows errors in full, so
@@ -577,6 +580,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/noise.py` | Row and seed noise of per-row losses |
 | `src/agentic_ml_team/approvals.py` | Approval requests and the user's decisions |
 | `src/agentic_ml_team/store.py` | Postgres persistence |
+| `src/agentic_ml_team/schema.py` | Check that the database is at the newest migration |
 | `src/agentic_ml_team/records.py` | Recording steps and LLM calls |
 | `src/agentic_ml_team/ui/` | The debug page, `mlteam ui` |
 | `migrations/` | Database migrations (Alembic) |

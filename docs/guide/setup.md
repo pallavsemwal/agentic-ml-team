@@ -43,6 +43,7 @@ uv run alembic upgrade head
 | MLflow | http://127.0.0.1:5001 |
 
 Run `uv sync` and `uv run alembic upgrade head` again after pulling new changes.
+Until then, every command that uses the database stops at once and says so.
 
 ## 4. Your first run
 
@@ -80,6 +81,7 @@ uv run mlteam run --data data/titanic/train.csv --brief "Predict survival" --pac
 | `cannot connect to Postgres` | Start Docker, then `docker compose up -d --wait`. If it is running, check the password (next row) |
 | Password changed in `.env` but Postgres refuses it | Postgres keeps the password from its first start. Put the old one back |
 | `the database schema is out of date` | `uv run alembic upgrade head` |
+| `the database is at a migration that this code does not have` | Your code is older than the database: `git pull`, then `uv sync`. Do not downgrade the database |
 | `missing or invalid setting: ...` | Set it in `.env`, and run the command from the repo root |
 | `Could not resolve authentication method` | No Claude key was found. Set `ANTHROPIC_API_KEY` or sign in with `ant auth login` |
 | `this data is not frozen yet` | Run `mlteam freeze` on the same file |
