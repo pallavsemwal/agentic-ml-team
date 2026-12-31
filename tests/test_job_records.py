@@ -555,10 +555,14 @@ def test_openings_migration_counts_an_old_test_score_as_the_opening(old_schema: 
             "opened_at": before[0]["created_at"],
             "transaction_id": None,
         }
+        # Today's code reads today's schema.
+        command.upgrade(config, "head")
         with Session(old_schema) as session, pytest.raises(ScoringError, match=r"roc_auc 0\.8 for"):
             _refuse_if_opened(session, "opened")
         with Session(old_schema) as session:
             _refuse_if_opened(session, "sealed")
+        command.downgrade(config, "0021")
+        assert query(old_schema, "SELECT * FROM scores ORDER BY split") == after
         for run, data in (("old", "opened"), ("later", "opened"), ("first", "sealed")):
             with pytest.raises(IntegrityError, match="only in the transaction that opens"):
                 add(run, "test", data, "log_loss", 0.4)
@@ -590,6 +594,42 @@ def test_openings_migration_counts_an_old_test_score_as_the_opening(old_schema: 
         execute(old_schema, "INSERT INTO test_openings (data_hash) VALUES ('no score')")
         with pytest.raises(DBAPIError, match="opened without a score"):
             command.downgrade(config, "0020")
+
+
+def test_baseline_test_scores_are_not_taken_for_the_champions(old_schema: Engine) -> None:
+    run = uuid4()
+    with pytest.MonkeyPatch.context() as patch:
+        url = old_schema.url.render_as_string(hide_password=False)
+        patch.setenv("MLTEAM_DATABASE_URL", url)
+        config = Config(ROOT / "alembic.ini")
+        command.upgrade(config, "0024")
+        execute(
+            old_schema,
+            "INSERT INTO evaluation_rules (data_hash, target, metric, seed, manifest_hash, "
+            "training_hash) VALUES ('d', 'relevance', 'ndcg_at_10', 1, 'm', 't')",
+        )
+        execute(
+            old_schema,
+            "INSERT INTO runs (id, run_key, data_hash, brief, budget_usd) "
+            "VALUES (:run, 'k', 'd', 'b', 5)",
+            run=run,
+        )
+        with old_schema.begin() as connection:
+            connection.execute(text("INSERT INTO test_openings (data_hash) VALUES ('d')"))
+            for of_baseline, value in ((False, 0.5), (True, 0.4)):
+                connection.execute(
+                    text(
+                        "INSERT INTO scores (run_id, split, data_hash, package, metric, value, "
+                        "of_baseline) VALUES (:run, 'test', 'd', 'p', 'ndcg_at_10', :value, :of)"
+                    ),
+                    {"run": run, "value": value, "of": of_baseline},
+                )
+
+        # The old schema cannot tell them apart, so it is refused and nothing is lost.
+        with pytest.raises(DBAPIError, match="test scores of baselines"):
+            command.downgrade(config, "0023")
+        kept = query(old_schema, "SELECT of_baseline, value FROM scores ORDER BY value")
+        assert [tuple(row.values()) for row in kept] == [(True, 0.4), (False, 0.5)]
 
 
 def test_explanation_kind_migration_keeps_old_proposals_open(old_schema: Engine) -> None:
