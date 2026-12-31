@@ -110,8 +110,8 @@ it in the brief either.
 4.0), with no key: 57,638 finance passages and 6,648 questions, for retrieval. It is checked against a
 known hash and becomes Parquet files in `data/fiqa/`: `corpus`, `queries` (with each query's split) and
 `relevance_train`, `relevance_dev` and `relevance_test`. The last one is the sealed test set's answers,
-so no job is ever given this folder. Of the commands below, `freeze`, `run`, `noise` and `final-test` support retrieval
-data; `improve` and `test` do not yet:
+so no job is ever given this folder. Of the commands below, `freeze`, `run`, `noise`, `diagnose`,
+`improve` and `final-test` support retrieval data; `test` does not yet:
 
 ```sh
 uv run mlteam freeze --data data/fiqa --metric ndcg_at_10
@@ -666,6 +666,34 @@ scored: half a fine-tune is not a smaller model, as it is with AutoGluon.
 If the command stops, repeat it: only the missing fits are done. Fits and encodings all count towards the
 run's [GPU hours](#spend-caps). Use `MLTEAM_CV_SEEDS` to choose how many of the frozen seeds are used.
 
+#### Improving a fine-tune
+
+```sh
+uv run mlteam improve <run> --data data/fiqa
+```
+
+This is [the proposal loop](#improving-the-champion), with the same gate, limits and notebook. It needs
+these in `.env`, and refuses to start without them:
+
+```sh
+MLTEAM_PRIMARY_METRIC=ndcg_at_10
+MLTEAM_GUARD_METRICS=recall_at_100
+```
+
+What differs from a table:
+
+- **No leakage audit:** there are no columns.
+- **The diagnosis** groups queries by their length, the word they ask with, how many passages answer them,
+  and how many words they share with those. `mlteam diagnose` shows it. No agent gets a query, a passage or
+  an ID.
+- **A proposal** changes the loss, the negatives, the schedule or the number of epochs, or else one thing
+  in words. The start model cannot change, as only one is in the model cache.
+- **The ML engineer** may write `train.py` and `encode.py`, and nothing else. A change of numbers that the
+  baseline's code already reads needs no engineer. The code first trains on about `MLTEAM_BUILD_ROWS`
+  queries, or two full batches if that is more, with 2,000 passages. Its encoder package is then checked
+  on other queries. That all runs on the GPU and counts towards the GPU hours.
+- **A fit over its time limit** ends the candidate as untested, and counts as a round without progress.
+
 ### Phase 0 gate
 
 The phase 0 gate checks the foundations on real data. It fetches Titanic with
@@ -757,6 +785,10 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/encoders.py` | Running encoder packages, checking their vectors and ranking passages |
 | `src/agentic_ml_team/neural.py` | Neural training jobs: their inputs, settings and report |
 | `src/agentic_ml_team/neural_runner/` | Holds a neural `train.py` to its time limit |
+| `src/agentic_ml_team/neural_changes.py` | What a proposal may change about a fine-tune |
+| `src/agentic_ml_team/neural_brief.py` | What agents are told about FiQA and the training contract |
+| `src/agentic_ml_team/neural_engineer.py` | How the ML engineer builds and tries an embedding model |
+| `src/agentic_ml_team/query_diagnostics.py` | Groups of queries that the champion does worse on |
 | `src/agentic_ml_team/neural_baseline/` | mlteam's bge-small fine-tune and its `encode` |
 | `src/agentic_ml_team/scoring.py` | Frozen evaluation rules and recorded scores |
 | `src/agentic_ml_team/cross_validation.py` | A fit per fold and seed, per-row losses, lineage, champion 1 |

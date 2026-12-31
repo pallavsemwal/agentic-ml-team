@@ -28,19 +28,22 @@ from pydantic import ValidationError
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import notebook, proposals
+from agentic_ml_team import neural_brief, notebook, proposals
 from agentic_ml_team.baseline import Options
 from agentic_ml_team.config import Settings
 from agentic_ml_team.diagnostician import Diagnosis
 from agentic_ml_team.llm import Llm
+from agentic_ml_team.neural_changes import NeuralConfig
 from agentic_ml_team.proposals import (
     OPERATIONS,
-    Config,
+    AnyRules,
+    Draft,
     Idea,
+    NeuralRules,
     Parent,
     Proposal,
-    ProposalDraft,
     ReasonedDraft,
+    ReasonedNeuralDraft,
     Rules,
     SplitChange,
 )
@@ -76,7 +79,16 @@ class ProposerReply(Strict):
     proposals: list[ReasonedDraft]
 
 
-def _problem(draft: ProposalDraft, parent: Parent, rules: Rules) -> str | None:
+class NeuralProposerReply(Strict):
+    """The same for an embedding model."""
+
+    proposals: list[ReasonedNeuralDraft]
+
+
+Reply = ProposerReply | NeuralProposerReply
+
+
+def _problem(draft: Draft, parent: Parent, rules: AnyRules) -> str | None:
     """Why a proposal is not possible, or None if it is."""
     if not draft.finding_ids:
         return f"finding_ids must name at least one of: {', '.join(sorted(rules.findings))}"
@@ -89,10 +101,10 @@ def _problem(draft: ProposalDraft, parent: Parent, rules: Rules) -> str | None:
     return None
 
 
-def check_reply(parent: Parent, rules: Rules, size: Size) -> Callable[[ProposerReply], None]:
+def check_reply(parent: Parent, rules: AnyRules, size: Size) -> Callable[[Reply], None]:
     """Refuse a reply with too few or too many proposals, or with one that is not possible."""
 
-    def check(reply: ProposerReply) -> None:
+    def check(reply: Reply) -> None:
         count = len(reply.proposals)
         if not size.least <= count <= size.most:
             raise ValueError(f"give from {size.least} to {size.most} proposals, not {count}")
@@ -108,14 +120,20 @@ def check_reply(parent: Parent, rules: Rules, size: Size) -> Callable[[ProposerR
 
 
 def complete_part(
-    parent: Parent, rules: Rules, size: Size
+    parent: Parent, rules: AnyRules, size: Size
 ) -> Callable[[str], ProposerReply | None]:
     """Get the usable proposals from the text of a reply that was cut off, if it has any.
 
     There may be fewer than ``size.least``: one good proposal is worth more than asking again.
     """
 
-    def read(text: str) -> ProposerReply | None:
+    return _complete_part(parent, rules, size, ReasonedDraft, ProposerReply)
+
+
+def _complete_part[D: Draft, R](
+    parent: Parent, rules: AnyRules, size: Size, draft_type: type[D], reply_type: Callable[..., R]
+) -> Callable[[str], R | None]:
+    def read(text: str) -> R | None:
         start = re.match(r'\s*\{\s*"proposals"\s*:\s*\[', text)
         if start is None:
             return None
@@ -126,12 +144,12 @@ def complete_part(
             except json.JSONDecodeError:
                 break  # This is the one that was cut off.
             try:
-                draft = ReasonedDraft.model_validate_json(json.dumps(item))
+                draft = draft_type.model_validate_json(json.dumps(item))
             except ValidationError:
                 continue
             if _problem(draft, parent, rules) is None:
                 kept.append(draft)
-        return ProposerReply(proposals=kept[: size.most]) if kept else None
+        return reply_type(proposals=kept[: size.most]) if kept else None
 
     return read
 
@@ -245,7 +263,7 @@ def run_node(
     columns: Sequence[Column],
     options: Options,
     size: Size,
-    price: Callable[[Config], Decimal],
+    price: Callable[[Any], Decimal],
 ) -> list[Proposal]:
     """Propose changes to the run's champion and record them; repeats come back as refused.
 
@@ -259,31 +277,49 @@ def run_node(
         if not diagnosis.report.findings:
             return []
         run = session.get_one(Run, run_id)
-        rules = Rules(
-            columns=frozenset(column.name for column in columns),
-            target=session.get_one(EvaluationRules, run.data_hash).target,
-            options=options,
-            findings=frozenset(finding.id for finding in diagnosis.report.findings),
-        )
+        findings = frozenset(finding.id for finding in diagnosis.report.findings)
         parent = proposals.load_parent(session, run)
-        facts = _facts(session, run, parent, rules, diagnosis, columns)
         history = notebook.render(notebook.compact_view(session, run_id))
         ideas = render_ideas(proposals.ideas(session, run_id))
+        neural = isinstance(parent.config, NeuralConfig)
+        rules: AnyRules = (
+            NeuralRules(findings)
+            if neural
+            else Rules(
+                columns=frozenset(column.name for column in columns),
+                target=session.get_one(EvaluationRules, run.data_hash).target,
+                options=options,
+                findings=findings,
+            )
+        )
+        facts = _facts(session, run, parent, rules, diagnosis, columns)
 
-    request = prompt(facts, history, ideas, size)
-    reply = llm.ask(
-        run_id,
-        "proposer",
-        model,
-        request,
-        ProposerReply,
-        check_reply(parent, rules, size),
-        max_tokens=MAX_TOKENS,
-        partial=complete_part(parent, rules, size),
-    )
+    drafts: Sequence[Draft]
+    if neural:
+        drafts = llm.ask(
+            run_id,
+            "proposer",
+            model,
+            neural_brief.propose_prompt(facts, history, ideas, size.least, size.most),
+            NeuralProposerReply,
+            check_reply(parent, rules, size),
+            max_tokens=MAX_TOKENS,
+            partial=_complete_part(parent, rules, size, ReasonedNeuralDraft, NeuralProposerReply),
+        ).proposals
+    else:
+        drafts = llm.ask(
+            run_id,
+            "proposer",
+            model,
+            prompt(facts, history, ideas, size),
+            ProposerReply,
+            check_reply(parent, rules, size),
+            max_tokens=MAX_TOKENS,
+            partial=complete_part(parent, rules, size),
+        ).proposals
     with Session(engine) as session, session.begin():
         return proposals.record(
-            session, run_id, reply.proposals, round=round, turn=turn, rules=rules, price=price
+            session, run_id, drafts, round=round, turn=turn, rules=rules, price=price
         )
 
 
@@ -291,27 +327,32 @@ def _facts(
     session: Session,
     run: Run,
     parent: Parent,
-    rules: Rules,
+    rules: AnyRules,
     diagnosis: Diagnosis,
     columns: Sequence[Column],
 ) -> dict[str, Any]:
     """What the proposer sees besides the notebook."""
     champion = session.get_one(Experiment, parent.experiment_id)
+    of_table: dict[str, Any] = {}
+    if isinstance(rules, Rules):
+        of_table = {
+            "target": rules.target,
+            "columns": [
+                {"name": column.name, "type": column.type}
+                for column in columns
+                if column.name != rules.target
+            ],
+            "allowed_settings": {
+                "presets": list(rules.options.presets),
+                "longest_time_limit_s": rules.options.time_limit_s,
+            },
+        }
     return {
         "brief": run.brief,
-        "target": rules.target,
-        "columns": [
-            {"name": column.name, "type": column.type}
-            for column in columns
-            if column.name != rules.target
-        ],
+        **of_table,
         "champion": {
             "experiment": champion.number,
             "configuration": parent.config.model_dump(mode="json"),
-        },
-        "allowed_settings": {
-            "presets": list(rules.options.presets),
-            "longest_time_limit_s": rules.options.time_limit_s,
         },
         "diagnosis": {
             "summary": diagnosis.summary,

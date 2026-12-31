@@ -102,6 +102,22 @@ def why_settings(one: tuple[str, int], other: tuple[str, int]) -> str | None:
     return None
 
 
+def why_close(one: Mapping[str, Any], other: Mapping[str, Any]) -> str | None:
+    """The same for the settings of two embedding recipes (``neural_changes``)."""
+    apart = []
+    for name in sorted({*one, *other}):
+        mine, theirs = one.get(name), other.get(name)
+        if mine == theirs:
+            continue
+        if not all(isinstance(value, int | float) for value in (mine, theirs)):
+            return None
+        assert mine is not None and theirs is not None
+        if abs(mine - theirs) > CLOSE_LIMIT * max(abs(mine), abs(theirs)):
+            return None
+        apart.append(f"its {name} of {mine:g} is close to {theirs:g}")
+    return " and ".join(apart) or "it leads to the same settings"
+
+
 def _techniques(description: str) -> frozenset[str]:
     proposed = _LEFT_OUT.sub(" ", description)
     return frozenset(name for name, pattern in _TECHNIQUES.items() if pattern.search(proposed))

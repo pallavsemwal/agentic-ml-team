@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     from agentic_ml_team.cross_validation import Report
     from agentic_ml_team.evaluator import Evaluator
     from agentic_ml_team.neural import NeuralSettings
+    from agentic_ml_team.query_diagnostics import QueryReport
 
 # Where the dashboard finds the key that its link must have.
 UI_KEY = "MLTEAM_UI_KEY"
@@ -329,13 +330,15 @@ def run(
 
 
 DataFile = Annotated[Path, typer.Option(exists=True, dir_okay=False, resolve_path=True)]
+# Or, for retrieval, the folder.
+DataPath = Annotated[Path, typer.Option(exists=True, resolve_path=True)]
 RunName = Annotated[str, typer.Argument(metavar="RUN", help="Run key or run ID.")]
 
 
 @app.command()
 def improve(
     run: RunName,
-    data: DataFile,
+    data: DataPath,
     reviewed: Annotated[
         bool,
         typer.Option(
@@ -374,7 +377,9 @@ def improve(
         engine = _engine(settings)
         with Session(engine) as session:
             record = _find_run(session, run)
-        executor = _executor(settings, engine)
+        retrieval = (data / "queries.parquet").is_file()
+        fine_tune = _fine_tune_settings(settings) if retrieval else None
+        executor = _executor(settings, engine, neural=fine_tune is not None)
         if settings.worker_backend == "docker" and (problem := docker_problem()) is not None:
             raise MlteamError(f"{loop.NO_SANDBOX}. ({problem})")
         team = loop.Team(
@@ -392,6 +397,7 @@ def improve(
             options=_training_options(settings),
             reviewed=reviewed,
             descriptions={} if descriptions is None else audit.read_descriptions(descriptions),
+            fine_tune=None if fine_tune is None else _fine_tune(settings, fine_tune),
             say=typer.echo,
         )
         url = settings.database_url.get_secret_value()
@@ -677,11 +683,12 @@ def _noise_table(found: "Report") -> list[str]:
 
 
 @app.command()
-def diagnose(run: RunName, data: DataFile) -> None:
+def diagnose(run: RunName, data: DataPath) -> None:
     """Show where a run's champion fails, in aggregates. Asks no agent and records nothing."""
     with _explain_errors():
         # Imported late because the numeric libraries are slow to load.
-        from agentic_ml_team import diagnostics
+        from agentic_ml_team import diagnostician
+        from agentic_ml_team.query_diagnostics import QueryReport
 
         settings = load_settings()
         options = _diagnostics_options(settings)
@@ -690,9 +697,13 @@ def diagnose(run: RunName, data: DataFile) -> None:
             record = find_run(session, run)
             if record is None:
                 raise RunError(f"there is no run with run key or run ID {run}")
-            evidence = diagnostics.load(session, record, data)
-        found = diagnostics.diagnose(evidence.features, evidence.predictions, options)
-    typer.echo(f"Champion {evidence.champion} of {record.run_key}")
+        champion, _, found = diagnostician.examine(
+            engine, record, data, options, settings.evaluation_dir.resolve()
+        )
+    typer.echo(f"Champion {champion} of {record.run_key}")
+    if isinstance(found, QueryReport):
+        _say_query_groups(found)
+        return
     typer.echo(
         f"{found.rows} development rows, {found.seeds} seeds: {found.metric} {found.loss:.4f}, "
         f"error rate {found.error_rate:.1%}. The sealed test set was not used"
@@ -719,6 +730,31 @@ def diagnose(run: RunName, data: DataFile) -> None:
             typer.echo(f"  {found.gap_of} minus actual: {finding.calibration_gap:+.3f}")
     if found.not_covered:
         typer.echo(f"Not covered by any script: {', '.join(found.not_covered)}")
+    for note in found.notes:
+        typer.echo(note)
+
+
+def _say_query_groups(found: "QueryReport") -> None:
+    from agentic_ml_team.metrics import LABELS
+
+    def scores(values: dict[str, float]) -> str:
+        return ", ".join(f"{LABELS[metric]} {value:.4f}" for metric, value in values.items())
+
+    typer.echo(
+        f"{found.queries} development queries, {found.seeds} seeds: {scores(found.scores)}. "
+        "The sealed test set was not used"
+    )
+    typer.echo(
+        f"{found.tests} tests; a finding needs |z| above {found.z_needed:.2f} "
+        f"and at least {found.min_queries} queries"
+    )
+    if not found.findings:
+        typer.echo("Nothing stands out from the noise")
+    for finding in found.findings:
+        typer.echo(f"{finding.id} weak slice: {finding.where} (z {finding.z:+.1f})")
+        typer.echo(f"  {finding.queries} queries: {finding.share_of_queries:.0%} of them")
+        elsewhere = scores(finding.scores_elsewhere)
+        typer.echo(f"  {scores(finding.scores)}; elsewhere {elsewhere}")
     for note in found.notes:
         typer.echo(note)
 

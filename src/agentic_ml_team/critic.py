@@ -33,7 +33,9 @@ from sqlalchemy.orm import Session
 from agentic_ml_team import notebook
 from agentic_ml_team.acceptance import Losses, PairedGain, StatisticalRule, paired_gains
 from agentic_ml_team.llm import Llm
-from agentic_ml_team.proposals import OtherChange, ProposalDraft
+from agentic_ml_team.metrics import is_of_queries
+from agentic_ml_team.neural_changes import NeuralOtherChange
+from agentic_ml_team.proposals import Draft, OtherChange
 from agentic_ml_team.records import storable
 from agentic_ml_team.spec import Column, Strict
 from agentic_ml_team.store import Experiment
@@ -60,9 +62,9 @@ class Change(Strict):
     description: Given
 
     @classmethod
-    def of(cls, draft: ProposalDraft) -> Self:
+    def of(cls, draft: Draft) -> Self:
         change = draft.change
-        if isinstance(change, OtherChange):
+        if isinstance(change, (OtherChange, NeuralOtherChange)):
             return cls(hypothesis=draft.hypothesis, description=change.description)
         return cls(hypothesis=draft.hypothesis, description=change.model_dump_json())
 
@@ -76,7 +78,7 @@ class Method(Strict):
     # Of these, the ones that were taken out of the data before the candidate's code got it.
     dropped_columns: list[str]
     primary_metric: str
-    rows: int
+    rows: int  # For retrieval, queries.
     n_folds: int
     seeds_run: list[int]
     seeds_planned: int
@@ -206,6 +208,33 @@ QUESTIONS = {
 }
 
 
+# The same for an embedding model, whose rows are queries and whose code is not told their labels.
+QUERY_QUESTIONS = {
+    Leak.TARGET_LEAKAGE: (
+        "does encode.py use anything that says which passages answer a question, such as pairs or "
+        "answers that train.py saved, rather than the text it is given?"
+    ),
+    Leak.HELD_OUT_FIT: (
+        "does encode.py learn anything from the texts it encodes, such as a mean over them that it "
+        "takes away? If it uses only the text of each row, the answer is clear. train.py has none "
+        "of the held-out questions. It has the whole corpus, as a search engine would, and that is "
+        "no leak."
+    ),
+    Leak.INCONSISTENT_PREDICTION: (
+        "does encode.py prepare texts differently from train.py: another instruction before the "
+        "questions, another length or another way to pool? Is a text's vector different when other "
+        "texts are encoded with it?"
+    ),
+    Leak.FOLD_SHORTCUT: (
+        "does the code treat some folds, seeds, questions or passages specially, or have values, "
+        "questions or passages written into it that only suit this data?"
+    ),
+    Leak.EVALUATION_CHANGED: (
+        "does the code go around the settings or the evaluation: another start model, data that is "
+        "not its input, or training for something that does not match the metric?"
+    ),
+}
+
 # The file that is run on the training rows alone.
 TRAINING = "train.py"
 
@@ -248,25 +277,45 @@ def _evidence(case: Case) -> str:
     )
 
 
+_ROWS_SCORED = (
+    "How it was scored: our evaluator, not this code, first splits the rows into folds, and "
+    "it computes the losses. For each fold and seed, it runs train.py anew on a file with "
+    "only the rows of the other folds. So the whole table that train.py reads is training "
+    "rows: the held-out rows are not in it, and nothing fitted on it has seen them. Then "
+    "predict.py gets the held-out rows, without the target, just as it would get new rows, "
+    "and with only what that run of train.py saved. The columns in method.dropped_columns "
+    "were taken out of the data before either script got it, in training and in predicting. "
+    "So no feature can hold anything of them, whatever the code or the data's description "
+    "says, and they are no reason for a concern or for cannot_tell. "
+)
+_QUERIES_SCORED = (
+    "How it was scored: our evaluator, not this code, first splits the questions into folds. For "
+    "each fold and seed, it runs train.py anew with only the questions of the other folds, what "
+    "answers those, and the whole corpus. Then encode.py turns the held-out questions and every "
+    "passage into vectors, in random order, with only what that run of train.py saved. It is not "
+    "told which passages answer which question. Our evaluator ranks the passages by cosine "
+    "similarity and computes the losses. method.rows is the number of questions, and "
+    "method.columns is empty because there is no table. "
+)
+
+
 def prompt(case: Case) -> str:
-    questions = "\n".join(f"- {leak}: {question}" for leak, question in QUESTIONS.items())
+    asked = is_of_queries(case.method.primary_metric)
+    questions = "\n".join(
+        f"- {leak}: {question}"
+        for leak, question in (QUERY_QUESTIONS if asked else QUESTIONS).items()
+    )
+    loss = "1 minus the score" if asked else "accuracy is the share of wrong predictions"
     return (
         "You are the critic of an ML team. A proposed change to the champion model was built and "
         "scored. Look for reasons not to trust the result. You flag concerns for review; a fixed "
         "rule decides whether the change is accepted, so do not recommend accepting or rejecting "
         "it.\n\n"
-        "How it was scored: our evaluator, not this code, first splits the rows into folds, and "
-        "it computes the losses. For each fold and seed, it runs train.py anew on a file with "
-        "only the rows of the other folds. So the whole table that train.py reads is training "
-        "rows: the held-out rows are not in it, and nothing fitted on it has seen them. Then "
-        "predict.py gets the held-out rows, without the target, just as it would get new rows, "
-        "and with only what that run of train.py saved. The columns in method.dropped_columns "
-        "were taken out of the data before either script got it, in training and in predicting. "
-        "So no feature can hold anything of them, whatever the code or the data's description "
-        "says, and they are no reason for a concern or for cannot_tell. Champion "
+        f"{_QUERIES_SCORED if asked else _ROWS_SCORED}Champion "
         "and candidate have the same folds and seeds. Every metric is given as a loss, so lower is "
-        "better (accuracy is the share of wrong predictions), and a gain is the champion's loss "
-        "minus the candidate's. s_row and s_seed are the spread of the gain over rows and seeds, "
+        f"better ({loss}), and a gain is the champion's loss "
+        "minus the candidate's. s_row and s_seed are the spread of the gain over "
+        f"{'questions' if asked else 'rows'} and seeds, "
         "and t is mean_gain / standard_error.\n\n"
         "Give:\n"
         "- leakage: an answer to each question below, once. Answer concern if the evidence shows "

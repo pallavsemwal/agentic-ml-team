@@ -29,7 +29,7 @@ from agentic_ml_team import notebook, policy, proposals
 from agentic_ml_team.diagnostician import Diagnosis
 from agentic_ml_team.llm import Llm
 from agentic_ml_team.policy import Campaign, Limits, Review, Step
-from agentic_ml_team.proposals import Proposal, ProposalDraft, Reason
+from agentic_ml_team.proposals import Draft, Proposal, Reason, read_config, read_draft
 from agentic_ml_team.spec import Strict
 from agentic_ml_team.store import (
     Champion,
@@ -68,8 +68,8 @@ class Candidate:
     """An allowed proposal, with what the shadow rule goes by."""
 
     proposal: Proposal
-    draft: ProposalDraft
-    # Its competing explanation still stands: see ProposalDraft.explanation_open.
+    draft: Draft
+    # Its competing explanation still stands: see Draft.explanation_open.
     explanation_open: bool = True
 
 
@@ -219,12 +219,14 @@ def _choice(
     return Choice(step, pick, reply, shadow)
 
 
-def _drafts(session: Session, run_id: UUID) -> dict[str, ProposalDraft]:
+def _drafts(session: Session, run_id: UUID) -> dict[str, Draft]:
     """What was proposed in the run, by proposal ID."""
     rows = session.execute(
-        select(ProposalRecord.number, ProposalRecord.draft).where(ProposalRecord.run_id == run_id)
+        select(ProposalRecord.number, ProposalRecord.draft, ProposalRecord.config).where(
+            ProposalRecord.run_id == run_id
+        )
     )
-    return {f"P{number}": ProposalDraft.model_validate(draft) for number, draft in rows}
+    return {f"P{row.number}": read_draft(row.draft, read_config(row.config)) for row in rows}
 
 
 def _champion_id(session: Session, run_id: UUID) -> UUID:
@@ -244,7 +246,7 @@ def _facts(
     session: Session,
     run_id: UUID,
     reviewed: Review,
-    drafts: dict[str, ProposalDraft],
+    drafts: dict[str, Draft],
     diagnosis: Diagnosis | None,
     campaign: Campaign,
     limits: Limits,
