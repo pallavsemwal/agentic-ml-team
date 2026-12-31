@@ -7,11 +7,16 @@ The policy is swappable. The default, ``StatisticalRule``, is the rule of ADR 00
 such as an LLM judge to compare with it, implements ``AcceptancePolicy`` and joins ``POLICIES``.
 To compare two policies, give both the same results: ``judge`` changes nothing by itself, and the
 measurements in a verdict do not depend on the policy.
+
+**Exploring** (``Exploration``). A campaign on a retrieval run puts most proposals before no policy.
+Each is a *try*: scored with the first seeds, flagged against a margin and dropped only if it is
+worse by more than that. The policy rules on a try only once the lead has nominated it, and then on
+fits with fresh seeds, which had no part in choosing it.
 """
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from statistics import NormalDist
 from typing import Protocol, Self
@@ -81,6 +86,28 @@ class Losses:
         if missing:
             raise EvidenceError(f"there are no losses for seed {missing[0]}")
         return table[:, [self.seeds.index(seed) for seed in seeds]]
+
+    def averaged(self, seeds: tuple[int, ...]) -> Self:
+        """The mean over all its seeds, given as the loss of each of ``seeds``."""
+
+        def mean(values: np.ndarray) -> np.ndarray:
+            return np.repeat(values.mean(axis=1, keepdims=True), len(seeds), axis=1)
+
+        return self._with(seeds, mean)
+
+    def renumbered(self, seeds: tuple[int, ...]) -> Self:
+        """The same losses, with its seeds called ``seeds``, in order."""
+        if len(seeds) != len(self.seeds):
+            raise EvidenceError(f"{len(self.seeds)} seeds cannot be paired with {len(seeds)}")
+        return self._with(seeds, lambda values: values)
+
+    def _with(self, seeds: tuple[int, ...], change: Callable[[np.ndarray], np.ndarray]) -> Self:
+        return replace(
+            self,
+            seeds=seeds,
+            by_metric={name: change(values) for name, values in self.by_metric.items()},
+            by_fold={name: change(values) for name, values in self.by_fold.items()},
+        )
 
 
 @dataclass(frozen=True)
@@ -199,6 +226,8 @@ class Decision(StrEnum):
     MORE_SEEDS = "more_seeds"
     # No gain on the first seeds; the others are not run.
     DROP = "drop"
+    # Only for a try: it stays alive, and no policy has ruled on it.
+    KEEP = "keep"
     REJECT = "reject"
     ACCEPT = "accept"
 
@@ -334,6 +363,29 @@ POLICIES: dict[str, Callable[[Settings], AcceptancePolicy]] = {
 }
 
 
+class Flag(StrEnum):
+    """How a try's gain on its first seeds compares with the margin. A signal, not a ruling."""
+
+    ABOVE = "above"
+    WITHIN = "within"
+    BELOW = "below"
+
+
+@dataclass(frozen=True)
+class Exploration:
+    """How the tries of a campaign are looked at, and what a nominated one is scored with."""
+
+    # In units of the primary metric.
+    margin: float
+    # No try and no baseline runs with them, so they had no part in what the lead nominates.
+    fresh_seeds: tuple[int, ...]
+
+    def flag(self, gain: float) -> Flag:
+        if gain < -self.margin:
+            return Flag.BELOW
+        return Flag.ABOVE if gain >= self.margin else Flag.WITHIN
+
+
 @dataclass(frozen=True)
 class Verdict:
     """A ruling and what it was based on. Kept for every proposal, dropped ones included, so that
@@ -349,12 +401,16 @@ class Verdict:
     seeds: tuple[int, ...]
     primary_metric: str
     gains: Mapping[str, PairedGain]
+    # Only for a try.
+    flag: Flag | None = None
 
     @property
     def outcome(self) -> Outcome:
         """What the experiment is recorded as."""
         if self.decision == Decision.MORE_SEEDS:
             return Outcome.RUNNING
+        if self.decision == Decision.KEEP:
+            return Outcome.EVALUATED
         return Outcome.ACCEPTED if self.decision == Decision.ACCEPT else Outcome.REJECTED
 
 
@@ -378,6 +434,8 @@ class Acceptance:
     guard_metrics: tuple[str, ...]
     # Every seed of cross-validation, in the order they run.
     seeds: tuple[int, ...]
+    # None: every proposal comes before the policy.
+    exploration: Exploration | None = None
 
     @classmethod
     def from_settings(cls, settings: Settings, seeds: tuple[int, ...]) -> Self:
@@ -395,18 +453,53 @@ class Acceptance:
     def first_seeds(self) -> tuple[int, ...]:
         return self.policy.first_seeds(self.seeds)
 
+    def exploring(self, margin: float) -> Self:
+        """The same, but proposals are tries. A nomination gets as many seeds as the champion has,
+        and they are the ones after those.
+        """
+        after = max(self.seeds) + 1
+        fresh = tuple(range(after, after + len(self.seeds)))
+        return replace(self, exploration=Exploration(margin, fresh))
+
+    def stages(self, *, nominated: bool = False) -> tuple[tuple[int, ...], ...]:
+        """The seeds to score a candidate with, in turn, for as long as MORE_SEEDS is ruled."""
+        if self.exploration is None:
+            return tuple(dict.fromkeys((self.first_seeds(), self.seeds)))
+        return (self.exploration.fresh_seeds if nominated else self.first_seeds(),)
+
+    def facing(self, champion: Losses, seeds: tuple[int, ...]) -> Losses:
+        """The champion's losses as a candidate with these seeds is compared with them.
+
+        A try is compared with the champion's mean over all its seeds. That has less noise than one
+        seed of it, and for a champion that was itself a try, its first seed helped to choose it.
+
+        A nomination runs with seeds that the baseline does not have, so its seeds are paired with
+        the baseline's in order. That is sound: the same seed does nothing alike in two recipes, so
+        their draws are as good as independent either way, and which is paired with which changes
+        neither the mean nor the noise over queries. A later champion has the same fresh seeds.
+        """
+        if self.exploration is None:
+            return champion
+        if seeds != self.exploration.fresh_seeds:
+            return champion.averaged(seeds)
+        return champion if champion.seeds == seeds else champion.renumbered(seeds)
+
     def judge(self, champion: Champion, candidate: Candidate) -> tuple[Verdict, Champion]:
         """Return the verdict, and the champion that stands after it.
 
         Call it once the candidate has run ``first_seeds``, and if the verdict is MORE_SEEDS, again
-        once it has run them all.
+        once it has run them all. When exploring, a candidate with ``first_seeds`` is a try, and one
+        with the fresh seeds a nomination: only that comes before the policy.
         """
         ran = candidate.losses.seeds
-        if set(ran) not in (set(self.first_seeds()), set(self.seeds)):
+        planned = self.seeds if self.exploration is None else self.exploration.fresh_seeds
+        if set(ran) not in (set(self.first_seeds()), set(planned)):
             raise EvidenceError("the candidate must have run the first seeds, or all of them")
         metrics = (self.primary_metric, *self.guard_metrics)
-        gains = paired_gains(champion.losses, candidate.losses, metrics)
-        evidence = Evidence(champion, candidate, self.seeds, self.primary_metric, gains)
+        gains = paired_gains(self.facing(champion.losses, ran), candidate.losses, metrics)
+        if self.exploration is not None and set(ran) != set(planned):
+            return self._look(self.exploration, champion, candidate, gains), champion
+        evidence = Evidence(champion, candidate, planned, self.primary_metric, gains)
         ruling = self.policy.rule(evidence)
         if evidence.complete and ruling.decision == Decision.MORE_SEEDS:
             raise PolicyError(f"{self.policy.name} asked for more seeds, but every seed has run")
@@ -428,3 +521,39 @@ class Acceptance:
             gains=gains,
         )
         return verdict, stands
+
+    def _look(
+        self,
+        exploration: Exploration,
+        champion: Champion,
+        candidate: Candidate,
+        gains: Mapping[str, PairedGain],
+    ) -> Verdict:
+        """Flag a try. Only the primary metric can drop it; a guard is only noted."""
+        gain = gains[self.primary_metric].mean
+        flag = exploration.flag(gain)
+        where = {
+            Flag.ABOVE: f"above the bar of {exploration.margin:.4g}",
+            Flag.WITHIN: f"within {exploration.margin:.4g} of the champion",
+            Flag.BELOW: f"worse than the champion by more than {exploration.margin:.4g}",
+        }
+        reasons = [f"the gain in {self.primary_metric} of {gain:.4g} is {where[flag]}"]
+        limits = {guard.metric: guard.hard_limit for guard in getattr(self.policy, "guards", ())}
+        for metric in self.guard_metrics:
+            worse = -gains[metric].mean
+            if metric in limits and worse > limits[metric]:
+                reasons.append(
+                    f"guard {metric} got worse by {worse:.4g}, over the limit {limits[metric]:.4g} "
+                    "that a nomination must keep"
+                )
+        return Verdict(
+            policy="explore",
+            experiment_id=candidate.experiment_id,
+            champion_id=champion.experiment_id,
+            decision=Decision.DROP if flag == Flag.BELOW else Decision.KEEP,
+            reasons=tuple(reasons),
+            seeds=candidate.losses.seeds,
+            primary_metric=self.primary_metric,
+            gains=gains,
+            flag=flag,
+        )

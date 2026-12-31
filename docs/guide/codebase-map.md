@@ -72,8 +72,9 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `policy.py` | Which proposals may run, and when the campaign ends |
 | `engineer.py` | The agent that writes a candidate's code. Tries it on a sample and repairs it |
 | `neural_engineer.py` | How a candidate embedding model is built and tried |
-| `lead.py` | The agent that picks the next proposal from the policy's allowed list, or stops. A fixed shadow rule picks too, and the notebook shows where they differ |
-| `acceptance.py` | Whether a proposal becomes the champion. The deciding policy is swappable |
+| `lead.py` | The agent that picks the next proposal from the policy's allowed list, nominates a live try, or stops. A fixed shadow rule picks too, and the notebook shows where they differ |
+| `acceptance.py` | Whether a proposal becomes the champion, and how a try is flagged. The deciding policy is swappable |
+| `exploring.py` | The live tries of a retrieval campaign, and what nominating one costs |
 | `critic.py` | The agent that looks for leakage and other reasons not to trust a scored proposal. It flags concerns in the notebook and never decides |
 
 **Records**

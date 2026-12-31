@@ -79,6 +79,7 @@ class Records:
 class Pick:
     proposal: str | None  # None: the lead chose to stop.
     reason: str
+    nominates: bool = False
 
 
 @dataclass(frozen=True)
@@ -192,6 +193,12 @@ def _round(
     experiment_id = None if ran is None else ran.experiment_id
     experiment = None if experiment_id is None else records.experiments[experiment_id]
     outcome = None if experiment is None else experiment.status
+    ruled = [e for e in entries if e.experiment_id == experiment_id and e.step == "decide"]
+    # A try and its nomination are one experiment in two rounds.
+    mine = next((e for e in ruled if e.details.get("round") == number), None)
+    after = None if mine is None else next((e for e in ruled if e.id > mine.id), None)
+    if mine is not None and mine.status is not None:
+        outcome = mine.status
     champion = _champion_of(records, proposed, ran)
     own = {proposal_name(record) for record in proposed}
     requests = [request for request in records.requests if request.subject in own]
@@ -213,7 +220,10 @@ def _round(
         if experiment_id is None:
             return []
         kinds = _ENTRIES.get(name, ())
-        return [e for e in entries if e.experiment_id == experiment_id and e.step in kinds]
+        found = [e for e in entries if e.experiment_id == experiment_id and e.step in kinds]
+        if name == "critique" and mine is not None:
+            return [e for e in found if e.id > mine.id and (after is None or e.id < after.id)]
+        return [e for e in found if e.details.get("round", number) == number]
 
     def view(name: str) -> NodeView:
         if name == "gates":
@@ -261,7 +271,10 @@ def _untested(outcome: Outcome) -> bool:
 
 
 def _pick(details: dict[str, Any] | None) -> Pick | None:
-    return None if details is None else Pick(details["proposal_id"], details["reason"])
+    if details is None:
+        return None
+    nominates = details.get("action") == "nominate"
+    return Pick(details["proposal_id"], details["reason"], nominates)
 
 
 def _champion_of(
@@ -373,11 +386,15 @@ def _note(
         case "lead" if lead is not None and shadow is not None:
             agrees = "agrees" if lead.proposal == shadow.proposal else "differs"
             return f"{lead.proposal or 'stop'}; shadow rule: {shadow.proposal}, {agrees}"
+        case "lead" if lead is not None:
+            return f"nominated {lead.proposal}" if lead.nominates else f"{lead.proposal or 'stop'}"
         case "build" if tries:
             return _count(repairs(tries), "repair")
         case "decide" if outcome is not None and entries:
-            dropped = entries[-1].details.get("decision") == "drop"
-            return "dropped after the first seeds" if dropped else str(outcome)
+            ruling = entries[-1].details.get("decision")
+            if ruling == "keep":
+                return f"alive, {entries[-1].details['flag']} the bar"
+            return "dropped after the first seeds" if ruling == "drop" else str(outcome)
         case "score" if entries and "seeds" in entries[-1].details:
             return _count(len(entries[-1].details["seeds"]), "seed")
         case "critique" if entries:

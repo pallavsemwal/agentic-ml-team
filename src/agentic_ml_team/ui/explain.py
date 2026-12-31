@@ -75,12 +75,27 @@ def decision(entry: NotebookEntry, fixed: StatisticalRule | None, metric: str) -
     gains: Gains = entry.details.get("gains", {})
     gain = gains.get(metric, {})
     mean = gain.get("mean")
-    if mean is None or ruled not in ("accept", "reject", "drop"):
+    if mean is None or ruled not in ("accept", "reject", "drop", "keep"):
         return Explained("The ruling has no numbers that this page can explain.")
     name = _name(metric).lower()
+    seeds = len(entry.details.get("seeds", []))
+    first = "the first seed" if seeds == 1 else f"the first {seeds} seeds"
+    if (margin := entry.details.get("margin")) is not None:  # A try.
+        check = Check(
+            f"{_name(metric)} is not clearly worse on {first}",
+            mean >= -margin,
+            _signed(mean),
+            f"worse by {margin:g} at most",
+        )
+        if ruled == "drop":
+            return Explained(f"Dropped early: {_moved(name, mean)} on {first}.", [check])
+        flag = entry.details.get("flag")
+        return Explained(
+            f"A live try, {flag} the bar of {margin:g}: {_moved(name, mean)} on {first}. The "
+            "acceptance rule has not judged it.",
+            [check],
+        )
     if ruled == "drop":
-        seeds = len(entry.details.get("seeds", []))
-        first = "the first seed" if seeds == 1 else f"the first {seeds} seeds"
         return Explained(
             f"Dropped early: {_moved(name, mean)} on {first}, so the other seeds were not run.",
             [Check(f"{_name(metric)} improves on {first}", mean > 0, _signed(mean), "above 0")],

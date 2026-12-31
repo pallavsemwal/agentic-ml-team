@@ -16,6 +16,7 @@ from agentic_ml_team.acceptance import (
     Decision,
     Evidence,
     EvidenceError,
+    Flag,
     Guard,
     Losses,
     PolicyError,
@@ -344,3 +345,81 @@ def test_settings_that_cannot_judge_are_refused(
     settings.setenv(f"MLTEAM_{name}", value)
     with pytest.raises(ConfigError, match=message):
         Acceptance.from_settings(load_settings(), SEEDS)
+
+
+# Tries, and the fresh seeds of a nomination.
+
+BAR = 0.0026
+EXPLORING = JUDGE.exploring(BAR)
+FRESH = (5, 6, 7, 8, 9)
+
+
+def fresh(full: Candidate) -> Candidate:
+    return replace(full, losses=replace(full.losses, seeds=FRESH))
+
+
+@pytest.mark.parametrize(
+    ("gain", "flag", "outcome"),
+    [
+        (0.03, Flag.ABOVE, Outcome.EVALUATED),
+        (0.0027, Flag.ABOVE, Outcome.EVALUATED),
+        (0.0025, Flag.WITHIN, Outcome.EVALUATED),
+        (0.0, Flag.WITHIN, Outcome.EVALUATED),
+        (-0.0025, Flag.WITHIN, Outcome.EVALUATED),
+        (-0.0027, Flag.BELOW, Outcome.REJECTED),
+    ],
+)
+def test_a_try_is_flagged_and_dropped_only_if_worse_by_more_than_the_bar(
+    gain: float, flag: Flag, outcome: Outcome
+) -> None:
+    verdict, stands = EXPLORING.judge(CHAMPION, first_seed(candidate(noise(0.15) + gain)))
+    assert (verdict.flag, verdict.outcome) == (flag, outcome)
+    assert verdict.decision == (Decision.DROP if flag == Flag.BELOW else Decision.KEEP)
+    # However good it looks, a try is never the champion.
+    assert stands is CHAMPION
+
+
+def test_a_guard_does_not_drop_a_try_but_is_said() -> None:
+    worse = candidate(noise(0.15) + 0.03, SAME - 0.05)
+    verdict, _ = EXPLORING.judge(CHAMPION, first_seed(worse))
+    assert verdict.decision == Decision.KEEP
+    assert "guard accuracy got worse by 0.05, over the limit 0.02" in "; ".join(verdict.reasons)
+
+
+def test_a_try_is_compared_with_the_mean_of_the_champion() -> None:
+    # The champion's first seed was lucky by 0.02. The others make up for it.
+    lucky = np.array([-0.02, 0.005, 0.005, 0.005, 0.005])
+    of = losses(CHAMPION.losses.by_metric["log_loss"] + lucky, SAME + 0.2)
+    verdict, _ = EXPLORING.judge(replace(CHAMPION, losses=of), first_seed(candidate(noise(0.15))))
+    assert verdict.gains["log_loss"].mean == pytest.approx(0, abs=1e-12)
+    assert verdict.flag == Flag.WITHIN
+
+
+def test_a_nomination_gets_the_same_ruling_as_without_exploring() -> None:
+    assert EXPLORING.stages() == ((0,),)
+    assert EXPLORING.stages(nominated=True) == (FRESH,)
+    assert JUDGE.stages() == ((0,), SEEDS)
+    for gain in (noise(0.15) + 0.03, noise(0.02) + 0.005, noise(0.3) + 0.02):
+        full = candidate(gain)
+        strict, _ = JUDGE.judge(CHAMPION, full)
+        verdict, stands = EXPLORING.judge(CHAMPION, fresh(full))
+        assert (verdict.decision, verdict.reasons) == (strict.decision, strict.reasons)
+        assert verdict.gains == strict.gains and verdict.flag is None
+        assert stands.number == (2 if strict.decision == Decision.ACCEPT else 1)
+
+
+def test_the_next_nomination_is_paired_with_the_champions_fresh_seeds() -> None:
+    better = fresh(candidate(noise(0.15) + 0.03))
+    _, second = EXPLORING.judge(CHAMPION, better)
+    assert EXPLORING.facing(second.losses, FRESH) is second.losses
+    verdict, _ = EXPLORING.judge(second, replace(better, experiment_id=uuid4()))
+    assert verdict.gains["log_loss"].mean == 0 and verdict.decision == Decision.REJECT
+
+
+def test_the_first_seeds_do_not_count_in_a_nomination() -> None:
+    full = candidate(noise(0.15) + 0.03)
+    with pytest.raises(EvidenceError, match="first seeds, or all"):
+        EXPLORING.judge(CHAMPION, full)  # With the seeds that the baseline has.
+    fewer = replace(CHAMPION, losses=first_seed(full).losses)
+    with pytest.raises(EvidenceError, match="cannot be paired"):
+        EXPLORING.judge(fewer, fresh(full))

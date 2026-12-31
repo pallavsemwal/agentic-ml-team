@@ -56,6 +56,10 @@
 
 **Build** — One try at a candidate's code: it trains on a small sample of the training rows, and its package predicts other rows of the sample. Nothing is scored. Code that fails is repaired, up to a limit (config); after that the experiment is `IMPLEMENTATION_FAILED`. The code, its diff and what went wrong are kept in Postgres.
 
+**Try** — In a retrieval campaign, a proposal scored with the first seed only and flagged above, within or below the bar. It is dropped only if it is below. Otherwise it is alive: `evaluated`, and judged by no rule (ADR 0007).
+
+**Nomination** — The lead's choice to put a live try before the acceptance rule. The try is trained again from scratch with fresh seeds, on every fold, and only those fits count.
+
 **Fingerprint** — A hash of a proposal's parent, type, change in normal form and effective configuration (planning doc 7.2). An equal one is an exact repeat. A change given only in words has none; it can only be a near-repeat.
 
 **Near-repeat** — The idea of an earlier proposal with another number (a feature's bins, a time limit within 10%) or in other words (nearly the same words, or the same named technique, such as calibration, for the same columns). Code compares it with what was tried or is queued for the same champion, and with changes in words that were accepted (`near_repeats.py`). A change in words gives its columns in a field of its own, as a column's name can be an everyday word; the very same words are a repeat whatever columns it gives.

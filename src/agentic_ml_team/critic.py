@@ -62,11 +62,18 @@ class Change(Strict):
     description: Given
 
     @classmethod
-    def of(cls, draft: Draft) -> Self:
+    def of(cls, draft: Draft, base: Draft | None = None) -> Self:
+        """``base`` is the proposal that it builds on, if it does not change the champion itself."""
         change = draft.change
-        if isinstance(change, (OtherChange, NeuralOtherChange)):
-            return cls(hypothesis=draft.hypothesis, description=change.description)
-        return cls(hypothesis=draft.hypothesis, description=change.model_dump_json())
+        described = isinstance(change, (OtherChange, NeuralOtherChange))
+        text = change.description if described else change.model_dump_json()
+        if base is not None:
+            text = (
+                f"{text}\nIt builds on an earlier candidate and not on the champion, so the diff "
+                "starts from that candidate's code. What that one changed: "
+                f"{cls.of(base).description}"
+            )
+        return cls(hypothesis=draft.hypothesis, description=text)
 
 
 class Method(Strict):
@@ -84,6 +91,9 @@ class Method(Strict):
     seeds_planned: int
     # Rows that share its value are in one fold. None: plain k-fold.
     group_column: str | None
+    # What the candidate's seeds are compared with: the same seeds of the champion, its mean over
+    # all its seeds, or as many other seeds of it.
+    champion_seeds: Literal["same", "mean", "others"] = "same"
 
 
 class Criteria(Strict):
@@ -299,6 +309,16 @@ _QUERIES_SCORED = (
 )
 
 
+_COMPARED = {
+    "same": "Champion and candidate have the same folds and seeds.",
+    "mean": "Champion and candidate have the same folds. The candidate has run only the seeds in "
+    "method.seeds_run, and is compared with the champion's mean over all of its seeds. This is a "
+    "first look: nothing is accepted from it.",
+    "others": "Champion and candidate have the same folds and as many seeds, but not the same "
+    "ones: the candidate was trained with fresh seeds.",
+}
+
+
 def prompt(case: Case) -> str:
     asked = is_of_queries(case.method.primary_metric)
     questions = "\n".join(
@@ -311,8 +331,8 @@ def prompt(case: Case) -> str:
         "scored. Look for reasons not to trust the result. You flag concerns for review; a fixed "
         "rule decides whether the change is accepted, so do not recommend accepting or rejecting "
         "it.\n\n"
-        f"{_QUERIES_SCORED if asked else _ROWS_SCORED}Champion "
-        "and candidate have the same folds and seeds. Every metric is given as a loss, so lower is "
+        f"{_QUERIES_SCORED if asked else _ROWS_SCORED}{_COMPARED[case.method.champion_seeds]} "
+        "Every metric is given as a loss, so lower is "
         f"better ({loss}), and a gain is the champion's loss "
         "minus the candidate's. s_row and s_seed are the spread of the gain over "
         f"{'questions' if asked else 'rows'} and seeds, "

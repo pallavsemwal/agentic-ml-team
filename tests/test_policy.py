@@ -16,6 +16,7 @@ from agentic_ml_team.policy import (
     after_experiment,
     after_refused_round,
     after_review,
+    after_try,
     before_round,
     check_pick,
     review,
@@ -242,3 +243,11 @@ def test_a_round_that_ends_in_repeats_counts_as_no_progress_and_uses_no_slot() -
     assert after == replace(before, refusals_in_a_row=0, rounds_without_progress=5)
     assert after.evaluated == 0
     assert before_round(after, LIMITS).reason == "5 rounds without progress"
+
+
+def test_a_live_try_uses_a_slot_and_is_neither_progress_nor_idle() -> None:
+    before = Campaign(remaining_usd=Decimal(5), evaluated=2, rounds_without_progress=3)
+    after = after_try(before, proposal("P1"))
+    assert (after.evaluated, after.rounds_without_progress) == (3, 3)
+    # Its idea has a score, so the same again is a repeat.
+    assert proposal("P1").fingerprint in after.judged

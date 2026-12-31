@@ -401,6 +401,7 @@ Git; never commit credentials.
 | `MLTEAM_MIN_GAIN`, `MLTEAM_GUARD_HARD_LIMITS` | The smallest gain worth accepting, and the most each guard metric may get worse (`accuracy=0.01`). Unset: from the [dataset's measured noise](#improving-the-champion). |
 | `MLTEAM_THRESHOLD_MULTIPLIER`, `MLTEAM_THRESHOLD_FLOOR` | How those two are measured: this many times the seed noise, and at least the floor. Defaults: 3 and 0.0005. A dataset keeps the values it was measured with. |
 | `MLTEAM_THRESHOLD_MIN_SEEDS` | The fewest seeds that they are measured from. At least 2. Default: 5 |
+| `MLTEAM_EXPLORE`, `MLTEAM_EXPLORE_MARGIN` | Whether a retrieval campaign [explores with tries](#improving-a-fine-tune), and how much worse than the champion a try may be. Defaults: true, and the smallest gain. |
 | `MLTEAM_ACCEPT_POLICY`, `MLTEAM_PRIMARY_METRIC`, `MLTEAM_SCREEN_SEEDS`, `MLTEAM_FAMILY_ALPHA`, `MLTEAM_GUARD_METRICS`, `MLTEAM_GUARD_T` | The rest of the [acceptance rule](docs/adr/0007-acceptance-and-caps.md). See `.env.example` |
 | `MLTEAM_BASELINE` | `autogluon` (default) or `constant` |
 | `MLTEAM_BASELINE_PRESETS` | The AutoGluon presets the agent may choose, separated by commas: `medium_quality` (default), `good_quality`, `high_quality`, `best_quality` |
@@ -672,7 +673,7 @@ run's [GPU hours](#spend-caps). Use `MLTEAM_CV_SEEDS` to choose how many of the 
 uv run mlteam improve <run> --data data/fiqa
 ```
 
-This is [the proposal loop](#improving-the-champion), with the same gate, limits and notebook. It needs
+This is [the proposal loop](#improving-the-champion), with the same limits and notebook. It needs
 these in `.env`, and refuses to start without them:
 
 ```sh
@@ -680,7 +681,27 @@ MLTEAM_PRIMARY_METRIC=ndcg_at_10
 MLTEAM_GUARD_METRICS=recall_at_100
 ```
 
-What differs from a table:
+It explores loosely and is strict about a champion:
+
+1. **A proposal is a try.** It is scored on every fold with the first seed only
+   (`MLTEAM_SCREEN_SEEDS`) and compared with the champion's mean score. It is flagged *above* the bar,
+   *within* it or *below* it. The bar is the smallest gain measured for the dataset, or
+   `MLTEAM_EXPLORE_MARGIN`.
+2. **Only a try below the bar is dropped**, which means worse than the champion by more than the bar.
+   Every other stays alive until there is a new champion. The lead sees its flag, and a later proposal
+   may build on it. A guard that got much worse is noted, but does not drop a try.
+3. **The lead nominates a live try** if it believes in it. The try is then trained again from scratch,
+   with fresh seeds, on every fold, as many seeds as the baseline has. Only those fits count, and they
+   must pass the same [acceptance rule](docs/adr/0007-acceptance-and-caps.md) as on a table. If it fails,
+   the try is over.
+
+The lead is told what a nomination costs in GPU hours and how many are left. Once the campaign has used
+its proposals, or made no progress for too long, the lead may still nominate live tries before it ends.
+A live try uses up a proposal but does not count as a round without progress. `MLTEAM_EXPLORE=false`
+puts every proposal before the rule, as on a table. Neither setting can change once the campaign has
+begun.
+
+What else differs from a table:
 
 - **No leakage audit:** there are no columns.
 - **The diagnosis** groups queries by their length, the word they ask with, how many passages answer them,

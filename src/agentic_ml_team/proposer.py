@@ -32,6 +32,7 @@ from agentic_ml_team import neural_brief, notebook, proposals
 from agentic_ml_team.baseline import Options
 from agentic_ml_team.config import Settings
 from agentic_ml_team.diagnostician import Diagnosis
+from agentic_ml_team.exploring import Try, base_name
 from agentic_ml_team.llm import Llm
 from agentic_ml_team.neural_changes import NeuralConfig
 from agentic_ml_team.proposals import (
@@ -95,7 +96,7 @@ def _problem(draft: Draft, parent: Parent, rules: AnyRules) -> str | None:
     if isinstance(draft.change, SplitChange):
         return "we cannot build a change_split yet: propose another change"
     try:
-        proposals.apply(draft, parent, rules)
+        proposals.apply(draft, proposals.base_of(draft, parent, rules), rules)
     except ValueError as error:
         return str(error)
     return None
@@ -264,12 +265,14 @@ def run_node(
     options: Options,
     size: Size,
     price: Callable[[Any], Decimal],
+    tries: Sequence[Try] = (),
 ) -> list[Proposal]:
     """Propose changes to the run's champion and record them; repeats come back as refused.
 
     ``round``, ``turn`` and ``price`` are those of ``proposals.record``. ``diagnosis`` is of the
     current champion. Without findings there is nothing to aim at: no model is asked, and nothing
-    is proposed. A step that is resumed gets what it recorded.
+    is proposed. A step that is resumed gets what it recorded. A proposal for an embedding model may
+    build on one of ``tries``, which are alive.
     """
     with Session(engine) as session:
         if earlier := proposals.recorded(session, run_id, round=round, turn=turn):
@@ -283,7 +286,7 @@ def run_node(
         ideas = render_ideas(proposals.ideas(session, run_id))
         neural = isinstance(parent.config, NeuralConfig)
         rules: AnyRules = (
-            NeuralRules(findings)
+            NeuralRules(findings, {one.id: one.parent for one in tries})
             if neural
             else Rules(
                 columns=frozenset(column.name for column in columns),
@@ -293,6 +296,11 @@ def run_node(
             )
         )
         facts = _facts(session, run, parent, rules, diagnosis, columns)
+        if tries:
+            facts["live_tries"] = [
+                {**one.facts(), "configuration": one.parent.config.model_dump(mode="json")}
+                for one in tries
+            ]
 
     drafts: Sequence[Draft]
     if neural:
@@ -392,6 +400,7 @@ def _earlier(session: Session, run_id: UUID) -> list[dict[str, Any]]:
             "changed_experiment": session.get_one(Experiment, row.parent_id).number,
             "hypothesis": row.hypothesis,
             "change": row.draft["change"],
+            **({} if row.base_id is None else {"builds_on": base_name(session, row)}),
             "outcome": outcome(row),
         }
         for row in rows

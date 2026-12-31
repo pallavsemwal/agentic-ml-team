@@ -217,6 +217,14 @@ def after_experiment(
     )
 
 
+def after_try(campaign: Campaign, proposal: Proposal) -> Campaign:
+    """The counters once a proposal was tried and is alive. Its score was seen, so it used a slot.
+    That is neither progress, which only a new champion is, nor a round without any.
+    """
+    tested = set() if proposal.fingerprint is None else {proposal.fingerprint}
+    return replace(campaign, evaluated=campaign.evaluated + 1, judged=campaign.judged | tested)
+
+
 def after_refused_round(campaign: Campaign) -> Campaign:
     """The counters once repeats have ended a round (``END_ROUND``): it made no progress, and used
     no slot. The next round counts its refusals in a row afresh.

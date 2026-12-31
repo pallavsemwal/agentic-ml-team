@@ -21,6 +21,13 @@ One round is a fixed path::
 - ``decide``: ``acceptance`` rules, and that alone makes a champion.
 - ``critique``: the critic gets the evidence, without the ruling. What it says changes nothing.
 
+**Exploring.** A campaign on a retrieval run explores, unless MLTEAM_EXPLORE is off (``acceptance``,
+``exploring``, ADR 0007). What runs in a round is then only a try: ``score`` has the first seeds,
+and ``decide`` flags it and drops it only if it is clearly worse. ``lead`` can also nominate a live
+try. Then the round goes on at ``score``, with fresh seeds, and ``decide`` applies the acceptance
+rule. Once a limit of the campaign is reached, the lead may still nominate live tries, one a round,
+before it ends (``closing``).
+
 It is a graph of its own because the rule needs ``min_gain`` and the guards' limits, which come from
 the noise of the dataset's baseline (``thresholds``) or from the user: first ``mlteam run``, then
 ``mlteam improve``.
@@ -48,7 +55,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 from uuid import UUID
 
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -66,6 +73,7 @@ from agentic_ml_team import (
     diagnostician,
     diagnostics,
     engineer,
+    exploring,
     graph,
     lead,
     neural,
@@ -125,6 +133,9 @@ _FIXED = (
 # What else decides them, until they are fixed.
 _MEASURING = ("threshold_multiplier", "threshold_floor", "threshold_min_seeds")
 
+# How a retrieval campaign explores, which is fixed with the criteria.
+_EXPLORING = ("explore", "explore_margin")
+
 # The notebook step of a round that repeats ended. ``counters`` counts these entries.
 _ROUND_ENDED = "end_round"
 
@@ -148,6 +159,10 @@ class State(TypedDict, total=False):
     champion: str
     diagnosis: dict[str, Any]
     pick: str
+    # The pick is a live try that the lead nominated.
+    nominated: bool
+    # The campaign is over but for nominations. ``reason`` says why.
+    closing: bool
     # The node that comes next, and why, if the campaign ends or pauses there.
     next: str
     reason: str
@@ -248,11 +263,16 @@ class Team:
             lambda call: records.save_call(self.engine, call, self.llm.secrets),
         )
 
+    @property
+    def explores(self) -> bool:
+        return self.judge.exploration is not None
+
     def price(self, config: proposals.AnyConfig) -> Decimal:
         """The most that building and scoring a configuration costs in compute. Calls to models are
-        left out: they are charged as they come, and stop at the caps by themselves.
+        left out: they are charged as they come, and stop at the caps by themselves. For a try, that
+        is without its nomination.
         """
-        fits = self.n_folds * len(self.judge.seeds)
+        fits = self.n_folds * len(self.judge.stages()[-1])
         if isinstance(config, NeuralConfig):
             sample_s = min(config.time_limit_s + neural.OVERHEAD_S, self.build.timeout_s)
             return self.executor.price(fits * (config.time_limit_s + neural.OVERHEAD_S) + sample_s)
@@ -263,7 +283,33 @@ class Team:
 
     def campaign(self, session: Session, round: int) -> policy.Campaign:
         first = self.judge.first_seeds()
-        return counters(session, self.run_id, round, self.caps, self.n_folds, first)
+        return counters(
+            session, self.run_id, round, self.caps, self.n_folds, first, explores=self.explores
+        )
+
+    def tries(self, session: Session) -> list[exploring.Try]:
+        """The live tries, if the campaign explores."""
+        return exploring.live(session, self.run_id) if self.explores else []
+
+    def exploration(self, session: Session) -> lead.Exploration | None:
+        """What the lead needs to nominate one."""
+        how = self.judge.exploration
+        if how is None:
+            return None
+        tries = self.tries(session)
+        # The dearest, as the lead sees one price for all of them.
+        fit_s = max((one.parent.config.time_limit_s for one in tries), default=0)
+        fits = self.n_folds * len(how.fresh_seeds)
+        nomination = exploring.nomination(
+            session,
+            self.run_id,
+            self.caps,
+            n_folds=self.n_folds,
+            fresh=how.fresh_seeds,
+            first=self.judge.first_seeds(),
+            cost_usd=self.executor.price(fits * (fit_s + neural.OVERHEAD_S)),
+        )
+        return lead.Exploration(tries, nomination, how.margin, len(self.judge.first_seeds()))
 
 
 @dataclass(frozen=True)
@@ -281,9 +327,14 @@ def counters(
     caps: Caps,
     n_folds: int,
     first_seeds: tuple[int, ...],
+    *,
+    explores: bool = False,
 ) -> policy.Campaign:
     """Where the campaign stands, from what Postgres has: the experiments in the order they ran, the
     rounds that repeats ended, the refusals, the user's answers and the spend.
+
+    If it ``explores``, the experiments count in the order they ended: a try may be nominated long
+    after it ran, and only what came after a new champion is without progress.
     """
     run = session.get_one(Run, run_id)
     campaign = policy.Campaign(remaining_usd=remaining(session, run, caps))
@@ -293,7 +344,13 @@ def counters(
         .where(ProposalRecord.run_id == run_id)
         .order_by(Experiment.number)
     ).all()
+    if explores:
+        ended_at = _last_words(session, run_id)
+        found = sorted(found, key=lambda row: ended_at.get(row[1].id, 0))
     for record, experiment in found:
+        if explores and experiment.status == Outcome.EVALUATED:
+            campaign = policy.after_try(campaign, proposals.as_proposal(session, record))
+            continue
         if not policy.has_ended(experiment.status):
             continue
         seen = cross_validation.scored_seeds(session, experiment.id, n_folds)
@@ -328,6 +385,17 @@ def counters(
     )
 
 
+def _last_words(session: Session, run_id: UUID) -> dict[UUID, int]:
+    """The last notebook entry on how each experiment of the run did. They count up with time."""
+    rows = session.execute(
+        select(NotebookEntry.experiment_id, func.max(NotebookEntry.id))
+        .join(Experiment, Experiment.id == NotebookEntry.experiment_id)
+        .where(Experiment.run_id == run_id, NotebookEntry.step.in_(("build", "score", "decide")))
+        .group_by(NotebookEntry.experiment_id)
+    )
+    return {experiment_id: last for experiment_id, last in rows}
+
+
 def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Stop:
     """Run rounds until the campaign ends or waits for the user. A campaign that has ended stays so:
     ending is part of its rules.
@@ -348,7 +416,7 @@ def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Stop:
         snapshot = loop.get_state(config)
         if snapshot.values and not snapshot.next:
             return Stop(snapshot.values["reason"], paused=False)
-        chosen = _chosen(team.settings, found.n_seeds)
+        chosen = _chosen(team, found.n_seeds)
         if snapshot.values:
             _require_same(snapshot.values, chosen)
         if snapshot.values and snapshot.values["round"] > _BEFORE:
@@ -416,9 +484,10 @@ def _check_kind(team: Team, session: Session, run: Run) -> None:
         )
 
 
-def _chosen(settings: Settings, n_seeds: int) -> dict[str, Any]:
+def _chosen(team: Team, n_seeds: int) -> dict[str, Any]:
     """What the user decides of the criteria, with what they leave to the measured noise unset."""
-    values = settings.model_dump(mode="json", include={*_FIXED, *_MEASURING})
+    names = {*_FIXED, *_MEASURING, *(() if team.fine_tune is None else _EXPLORING)}
+    values = team.settings.model_dump(mode="json", include=names)
     return values | {"seeds": list(range(n_seeds))}
 
 
@@ -456,6 +525,9 @@ def _go_by(team: Team, criteria: dict[str, Any]) -> None:
     limits = {name: criteria[name] for name in ("min_gain", "guard_hard_limits")}
     team.resolved = team.settings.model_copy(update=limits)
     team.judge = acceptance.Acceptance.from_settings(team.resolved, tuple(criteria["seeds"]))
+    # A campaign from before tries has no word on them, and goes on without.
+    if criteria.get("explore"):
+        team.judge = team.judge.exploring(criteria["explore_margin"])
 
 
 def _go_by_measured(team: Team, run: Run, found: cross_validation.Report) -> None:
@@ -501,6 +573,10 @@ def _fix_criteria(team: Team, state: State) -> dict[str, Any]:
             settings = thresholds.resolve(team.settings, measured)
             criteria = settings.model_dump(mode="json", include=set(_FIXED))
             criteria |= {"seeds": list(team.judge.seeds)}
+            if team.fine_tune is not None:
+                margin = settings.explore_margin
+                margin = settings.min_gain if margin is None else margin
+                criteria |= {"explore": settings.explore, "explore_margin": margin}
             fixed = ", ".join(f"{name} {value}" for name, value in criteria.items())
             notebook.record(
                 session,
@@ -536,10 +612,10 @@ def _build(team: Team, saver: PostgresSaver) -> Any:
         "audit": ["settle", "begin", "end"],
         "settle": ["rescore", "begin"],
         "rescore": ["begin", "end"],
-        "begin": ["diagnose", "wait", "end"],
+        "begin": ["diagnose", "lead", "wait", "end"],
         "diagnose": ["propose", "end"],
         "propose": ["lead", "end"],
-        "lead": ["build", "propose", "begin", "wait", "end"],
+        "lead": ["build", "score", "propose", "begin", "wait", "end"],
         "build": ["score", "lead", "begin", "hold", "end"],
         "score": ["decide", "begin", "hold", "end"],
         "decide": ["critique"],
@@ -808,14 +884,20 @@ def _begin(team: Team, state: State) -> State:
     number = state["round"] + 1
     with Session(team.engine) as session:
         step = policy.before_round(team.campaign(session, number), team.policy_limits)
-    if step.action == Action.CONTINUE:
+        closing = step.action == Action.STOP and bool(team.tries(session))
+    if step.action == Action.CONTINUE or closing:
         try:  # Before models are asked for ideas that could not be tried.
             team.executor.check_gpu_hours(team.run_id)
         except GpuCapError as error:
             raise approvals.Paused(str(error)) from error
-    after: State = {"round": number, "turn": 1, "reason": step.reason}
+    after: State = {
+        "round": number, "turn": 1, "reason": step.reason, "nominated": False, "closing": closing,
+    }  # fmt: skip
     if number == 1:
         after["criteria"] = _fix_criteria(team, state)
+    if closing:
+        team.say(f"Round {number}: {step.reason}, so only a live try can still be nominated")
+        return after | {"next": "lead"}
     if step.action == Action.CONTINUE:
         team.say(f"Round {number}")
         return after | {"next": "diagnose"}
@@ -853,6 +935,8 @@ def _diagnose(team: Team, state: State) -> State:
 
 
 def _propose(team: Team, state: State) -> State:
+    with Session(team.engine) as session:
+        tries = team.tries(session)
     made = proposer.run_node(
         team.engine,
         team.ask(),
@@ -865,13 +949,16 @@ def _propose(team: Team, state: State) -> State:
         options=team.options,
         size=proposer.Size.from_settings(team.settings),
         price=team.price,
+        tries=tries,
     )
     lines = []
     with Session(team.engine) as session:
         for proposal in made:
             record = proposals.find(session, team.run_id, proposal.id)
             refused = "" if proposal.repeats is None else f" Refused: it repeats {proposal.repeats}"
-            lines.append(f"{proposal.id} ({record.type}): {record.hypothesis}{refused}")
+            base = exploring.base_name(session, record)
+            kind = record.type if base is None else f"{record.type}, on top of {base}"
+            lines.append(f"{proposal.id} ({kind}): {record.hypothesis}{refused}")
     for line in lines:
         team.say(f"  {line}")
     if lines:
@@ -888,7 +975,10 @@ def _propose(team: Team, state: State) -> State:
 def _lead(team: Team, state: State) -> State:
     with Session(team.engine) as session, session.begin():
         approvals.apply_top_up(session, team.run_id)
-        offered = _offered(session, team.run_id, state["round"], state["turn"])
+        # Once the campaign is closing, nothing more runs but nominations.
+        closing = state.get("closing", False)
+        offered = [] if closing else _offered(session, team.run_id, state["round"], state["turn"])
+        exploration = team.exploration(session)
         reviewed = policy.review(
             offered, team.campaign(session, state["round"]), team.policy_limits
         )
@@ -910,8 +1000,15 @@ def _lead(team: Team, state: State) -> State:
         diagnosis=None if diagnosis is None else Diagnosis.model_validate(diagnosis),
         campaign=campaign,
         limits=team.policy_limits,
+        exploration=exploration,
     )
     step = choice.step
+    if choice.nominated is not None:
+        assert choice.lead is not None
+        team.say(f"  Lead: nominates {choice.nominated} for champion. {choice.lead.reason}")
+        return {
+            "reason": step.reason, "next": "score", "pick": choice.nominated, "nominated": True,
+        }  # fmt: skip
     if choice.lead is not None and choice.shadow is not None:
         differs = "differs" if choice.disagree else "agrees"
         team.say(
@@ -919,6 +1016,9 @@ def _lead(team: Team, state: State) -> State:
             f"  Shadow rule: {choice.shadow.proposal_id}, which {differs}"
         )
     after: State = {"reason": step.reason}
+    if closing and step.action == Action.STOP:
+        why = f"{state['reason']}, and no live try was nominated"
+        return after | {"next": "end", "reason": why}
     match step.action:
         case Action.CONTINUE:
             assert choice.proposal is not None
@@ -1066,7 +1166,7 @@ def _score_folds(team: Team, scoring: _Scoring, seeds: tuple[int, ...]) -> None:
 def _score(team: Team, state: State) -> State:
     scoring = _begin_scoring(team, state["pick"])
     record, candidate = scoring.record, scoring.candidate
-    for seeds in dict.fromkeys((team.judge.first_seeds(), team.judge.seeds)):
+    for seeds in team.judge.stages(nominated=state.get("nominated", False)):
         try:
             _score_folds(team, scoring, seeds)
         except CapError as error:
@@ -1156,7 +1256,7 @@ def _judge(
     champion = acceptance.Champion(
         record.parent_id,
         _champion_number(session, record.parent_id),
-        _losses(team, session, record.parent_id, team.judge.seeds),
+        _losses(team, session, record.parent_id, _champion_seeds(team, session, record.parent_id)),
     )
     candidate = acceptance.Candidate(
         record.experiment_id,
@@ -1174,10 +1274,21 @@ def _champion_number(session: Session, experiment_id: UUID) -> int:
 
 
 def _seeds_run(team: Team, session: Session, experiment_id: UUID) -> tuple[int, ...]:
-    """The first seeds, or all of them: whichever stage of scoring the experiment finished."""
+    """The first seeds, or all of them: whichever stage of scoring the experiment finished. All are
+    the fresh ones, for a try that was nominated.
+    """
     done = cross_validation.scored_seeds(session, experiment_id, team.n_folds)
-    every = team.judge.seeds
+    every = team.judge.stages(nominated=True)[-1]
     return every if done.issuperset(every) else team.judge.first_seeds()
+
+
+def _champion_seeds(team: Team, session: Session, experiment_id: UUID) -> tuple[int, ...]:
+    """The seeds that made it the champion: the fresh ones, if it was a try. Its first seed is left
+    out then, as it helped to choose it.
+    """
+    every = team.judge.stages(nominated=True)[-1]
+    done = cross_validation.scored_seeds(session, experiment_id, team.n_folds)
+    return every if done.issuperset(every) else team.judge.seeds
 
 
 def _decide(team: Team, state: State) -> State:
@@ -1189,7 +1300,8 @@ def _decide(team: Team, state: State) -> State:
         record = proposals.find(session, run.id, state["pick"])
         assert record.experiment_id is not None
         experiment = session.get_one(Experiment, record.experiment_id)
-        if experiment.status in (Outcome.ACCEPTED, Outcome.REJECTED):
+        ruled = (Outcome.ACCEPTED, Outcome.REJECTED, Outcome.EVALUATED)
+        if experiment.status in ruled:
             return {"next": "critique"}
         if proposals.load_parent(session, run).experiment_id != record.parent_id:
             raise MlteamError(
@@ -1199,6 +1311,12 @@ def _decide(team: Team, state: State) -> State:
         number = _champion_number(session, record.parent_id)
         reasons = "; ".join(verdict.reasons)
         gains = {metric: _gain(gain) for metric, gain in verdict.gains.items()}
+        explored: dict[str, Any] = {}
+        if (how := team.judge.exploration) is not None:
+            # A try and its nomination are one experiment, so their entries name their rounds.
+            explored = {"round": state["round"]}
+            if verdict.flag is not None:
+                explored |= {"flag": verdict.flag.value, "margin": how.margin}
         notebook.record(
             session,
             experiment.id,
@@ -1206,12 +1324,14 @@ def _decide(team: Team, state: State) -> State:
             "score",
             _key_result(team, session, experiment.id, verdict, number),
             status=Outcome.EVALUATED,
-            details={"seeds": list(verdict.seeds), "gains": gains},
+            details={"seeds": list(verdict.seeds), "gains": gains, **explored},
         )
         experiment.status, experiment.status_reason = verdict.outcome, reasons
         if verdict.outcome == Outcome.ACCEPTED:
             session.add(Champion(run_id=run.id, number=number + 1, experiment_id=experiment.id))
             text = f"Accepted as champion {number + 1}: {reasons}"
+        elif verdict.decision == acceptance.Decision.KEEP:
+            text = f"Stays alive as a try; champion {number} stands: {reasons}"
         elif verdict.decision == acceptance.Decision.DROP:
             text = f"Dropped after the first seeds; champion {number} stands: {reasons}"
         else:
@@ -1229,6 +1349,7 @@ def _decide(team: Team, state: State) -> State:
                 "champion": str(verdict.champion_id),
                 "seeds": list(verdict.seeds),
                 "gains": gains,
+                **explored,
             },
         )
     team.say(f"  {state['pick']}: {text}")
@@ -1252,6 +1373,9 @@ def _key_result(
 ) -> str:
     gain = verdict.gains[verdict.primary_metric]
     t = "none" if gain.t is None else f"{gain.t:.2f}"
+    # In this text, as the short notebook that agents get has no other word on a try.
+    flagged = "" if verdict.flag is None else f". A try, flagged {verdict.flag}: "
+    flagged += "" if verdict.flag is None else "; ".join(verdict.reasons)
     scores = []
     for metric in verdict.gains:
         _, losses = cross_validation.loss_table(session, experiment_id, metric, verdict.seeds)
@@ -1259,7 +1383,7 @@ def _key_result(
     return (
         f"Cross-validated {', '.join(scores)}, over {team.n_folds} folds x {len(verdict.seeds)} "
         f"seeds. Gain over champion {number} in {LABELS[verdict.primary_metric]}: "
-        f"{gain.mean:.4f} (t {t})"
+        f"{gain.mean:.4f} (t {t}){flagged}"
     )
 
 
@@ -1268,10 +1392,17 @@ def _critique(team: Team, state: State) -> State:
         record = proposals.find(session, team.run_id, state["pick"])
         assert record.experiment_id is not None
         experiment_id = record.experiment_id
-        done = select(NotebookEntry.id).where(
-            NotebookEntry.experiment_id == experiment_id, NotebookEntry.step == "critique"
+        # A try that was nominated is reviewed again: what counts is what came after the ruling.
+        steps = session.scalars(
+            select(NotebookEntry.step)
+            .where(
+                NotebookEntry.experiment_id == experiment_id,
+                NotebookEntry.step.in_(("decide", "critique")),
+            )
+            .order_by(NotebookEntry.id.desc())
+            .limit(1)
         )
-        if session.scalar(done.limit(1)) is not None:
+        if steps.first() == "critique":
             return {"next": "begin"}  # The command stopped right after the review.
         case = _case(team, session, record, experiment_id)
     review = critic.run_node(
@@ -1289,11 +1420,23 @@ def _case(team: Team, session: Session, record: ProposalRecord, experiment_id: U
     if not isinstance(rule, acceptance.StatisticalRule):
         rule = acceptance.StatisticalRule.from_settings(team.resolved)
     seeds = _seeds_run(team, session, experiment_id)
-    champion = _losses(team, session, record.parent_id, team.judge.seeds)
+    theirs = _champion_seeds(team, session, record.parent_id)
+    champion = team.judge.facing(_losses(team, session, record.parent_id, theirs), seeds)
+    champion_seeds: Literal["same", "mean", "others"] = "same"
+    if team.explores and seeds == team.judge.first_seeds():
+        champion_seeds = "mean"
+    elif team.explores and seeds != theirs:
+        champion_seeds = "others"
     run = session.get_one(Run, team.run_id)
     config = proposals.read_config(record.config)
+    base = None
+    if record.base_id is not None:
+        made = session.scalars(
+            select(ProposalRecord).where(ProposalRecord.experiment_id == record.base_id)
+        ).one()
+        base = proposals.read_draft(made.draft, proposals.read_config(made.config))
     return critic.build_case(
-        proposal=critic.Change.of(proposals.read_draft(record.draft, config)),
+        proposal=critic.Change.of(proposals.read_draft(record.draft, config), base),
         code_diff=engineer.built(session, experiment_id).diff,
         method=critic.Method(
             brief=run.brief,
@@ -1306,6 +1449,7 @@ def _case(team: Team, session: Session, record: ProposalRecord, experiment_id: U
             seeds_run=list(seeds),
             seeds_planned=len(team.judge.seeds),
             group_column=require_rules(session, run.data_hash).group_column,
+            champion_seeds=champion_seeds,
         ),
         rule=rule,
         champion=champion,

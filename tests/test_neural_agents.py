@@ -147,6 +147,8 @@ def lab(
     settings = {
         "PRIMARY_METRIC": "ndcg_at_10", "GUARD_METRICS": "recall_at_100", "MIN_GAIN": "0.01",
         "GUARD_HARD_LIMITS": "recall_at_100=0.05", "MAX_PROPOSALS": "1", "NO_PROGRESS_LIMIT": "1",
+        # The rule on every proposal. ``test_exploring`` has the campaigns that explore.
+        "EXPLORE": "false",
         "BUILD_REPAIRS": "1", "RUN_CAP_USD": "10", "MONTH_CAP_USD": "150", "BUILD_ROWS": "20",
         **{
             f"{node}_MODEL": "claude-sonnet-5-5"
