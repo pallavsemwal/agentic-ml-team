@@ -14,10 +14,11 @@ It must leave its model in ``/output/package``, which the package's ``encode`` g
 ``--artifacts``. It has the GPU, and no network.
 """
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -51,6 +52,17 @@ class NeuralSettings(Strict):
     weight_decay: float = Field(default=0.01, ge=0, le=1)
     time_limit_s: int = Field(default=900, ge=1)
 
+    def hypothesis(self) -> str:
+        """The run key's hypothesis. Other settings make another run, not the same one again."""
+        content = json.dumps(self.model_dump(), sort_keys=True)
+        return f"ft-{hashlib.sha256(content.encode()).hexdigest()[:12]}"
+
+    def summary(self) -> str:
+        return (
+            f"fine-tune of {self.start_model}: {self.epochs} epoch(s), batches of {self.batch}, "
+            f"learning rate {self.learning_rate:g}, temperature {self.temperature:g}"
+        )
+
 
 class FitReport(Strict):
     """What the runner saw of ``train.py``, from outside."""
@@ -71,6 +83,20 @@ class RetrievalData:
     corpus: pa.Table
 
 
+@dataclass(frozen=True)
+class NeuralTraining:
+    """What a fine-tune works with: mlteam's baseline, or a candidate whose settings may have keys
+    of its own. Only ``time_limit_s`` is read here. Each fit adds its seed.
+    """
+
+    settings: dict[str, Any]
+    reason: str
+
+    @property
+    def time_limit_s(self) -> int:
+        return int(self.settings["time_limit_s"])
+
+
 def write_training_data(data: RetrievalData, training: list[str], folder: Path) -> None:
     """Write what a job may see when it trains on these queries: them, their pairs and the corpus.
     Refuses a query that is unknown or has no pair.
@@ -89,11 +115,22 @@ def write_training_data(data: RetrievalData, training: list[str], folder: Path) 
     pq.write_table(data.corpus.select(["passage_id", "text"]), folder / "corpus.parquet")
 
 
-def baseline_files(settings: NeuralSettings, seed: int) -> dict[str, str]:
-    """The files that the baseline's training job works from."""
-    script = (BASELINE / "train.py").read_text(encoding="utf-8")
-    content = settings.model_dump() | {"seed": seed}
-    return {"train.py": script, "settings.json": json.dumps(content)}
+def baseline_files(settings: NeuralSettings, seed: int | None) -> dict[str, str]:
+    """The baseline's code and settings, without a seed for its hash. ``encode.py`` is its encoder
+    package, and the training job does not use it.
+    """
+    code = {
+        name: (BASELINE / name).read_text(encoding="utf-8") for name in ("train.py", "encode.py")
+    }
+    return with_seed(code | {"settings.json": json.dumps(settings.model_dump())}, seed)
+
+
+def with_seed(files: dict[str, str], seed: int | None) -> dict[str, str]:
+    """The files of a fit with this seed."""
+    if seed is None:
+        return files
+    settings = json.loads(files["settings.json"]) | {"seed": seed}
+    return files | {"settings.json": json.dumps(settings)}
 
 
 def with_runner(files: dict[str, str]) -> dict[str, str]:

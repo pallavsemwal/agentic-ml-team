@@ -32,7 +32,7 @@ from agentic_ml_team.frozen import (
     training_path,
     training_rows,
 )
-from agentic_ml_team.metrics import PLUGINS, Unit
+from agentic_ml_team.metrics import PLUGINS, Unit, is_of_queries
 from agentic_ml_team.run_key import hash_data, hash_file
 from agentic_ml_team.scoring import FoldRules, ScoringError, _refuse_other_rules
 from agentic_ml_team.splits import Folds, Split, SplitError, assign_folds, write_folds
@@ -46,7 +46,7 @@ _SPLIT = {"train": Split.TRAIN, "dev": Split.VALIDATION, "test": Split.TEST}
 
 def is_retrieval(rules: EvaluationRules) -> bool:
     """Whether the data was frozen as queries, and not as rows of a table."""
-    return rules.metric in PLUGINS and PLUGINS[rules.metric].unit == Unit.QUERY
+    return is_of_queries(rules.metric)
 
 
 def freeze_queries(

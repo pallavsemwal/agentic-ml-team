@@ -110,20 +110,24 @@ it in the brief either.
 4.0), with no key: 57,638 finance passages and 6,648 questions, for retrieval. It is checked against a
 known hash and becomes Parquet files in `data/fiqa/`: `corpus`, `queries` (with each query's split) and
 `relevance_train`, `relevance_dev` and `relevance_test`. The last one is the sealed test set's answers,
-so no job is ever given this folder. Of the commands below, only `freeze` supports retrieval data yet:
+so no job is ever given this folder. Of the commands below, `freeze`, `run` and `noise` support retrieval
+data; `improve` and `test` do not yet:
 
 ```sh
 uv run mlteam freeze --data data/fiqa --metric ndcg_at_10
+uv run mlteam models fetch bge-small-en-v1.5
+uv run mlteam run --data data/fiqa --brief "Find the passages that answer a finance question"
 ```
 
-It splits the 6,000 train and dev queries into folds, and seals the 648 test queries with their labels.
+`freeze` splits the 6,000 train and dev queries into folds, and seals the 648 test queries with their
+labels. `run` then [cross-validates a fine-tune](#cross-validating-a-fine-tune) of bge-small, on the GPU.
 
 `freeze` fixes the target, metric and split for that version of the data, once. A run is
 refused until its data is frozen, and then gets only the training rows. Freezing also splits the
 development rows (all rows outside the sealed test set) into cross-validation folds, records the
 fold manifest's hash with the rules and reports the folds' sizes. Rows that share a value of
 `MLTEAM_GROUP_COLUMN` stay in one fold; a row with no value there is a group of its own. The data must be one
-`.csv` or `.parquet` file; folders of tables are not supported yet.
+`.csv` or `.parquet` file, or a retrieval dataset's folder; folders of tables are not supported yet.
 
 `run` records a run in Postgres and creates its directory (a Git repo with a branch for the run).
 Then the supervisor graph runs its steps in a fixed order:
@@ -403,6 +407,7 @@ Git; never commit credentials.
 | `MLTEAM_BASELINE_TIME_LIMIT_S` | The longest AutoGluon may train, in seconds: a [safety cap](#cross-validation-and-noise). Default: 120 |
 | `MLTEAM_RUN_CAP_USD`, `MLTEAM_MONTH_CAP_USD` | Spend caps. Defaults: 10 and 150 |
 | `MLTEAM_GPU_CAP_H`, `MLTEAM_GPU_FIT_LIMIT_S` | The GPU hours of one run, and the longest that one job may hold the GPU, in seconds. Defaults: 6 and 1800 |
+| `MLTEAM_NEURAL_TIME_LIMIT_S`, `MLTEAM_NEURAL_MEMORY_MB`, `MLTEAM_NEURAL_CPUS` | The longest that one fine-tune may train, in seconds, and what each GPU job of a retrieval run may use. Another time limit makes a new run. Defaults: 900, 3072 and 4 |
 | `MLTEAM_BUDGET_REQUEST_EXPIRY_H` | Hours a run's request for more budget waits for you. Default: 24 |
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DIAGNOSE_*` | What `mlteam diagnose` looks for and reports. See `.env.example` |
@@ -628,6 +633,25 @@ model cache in `/models` and its settings in `settings.json` next to it. It leav
 not in the job. mlteam's own `train.py` fine-tunes bge-small with an in-batch contrastive loss: see
 `src/agentic_ml_team/neural_baseline/`, and `neural.py` for the settings.
 
+#### Cross-validating a fine-tune
+
+A run on a retrieval dataset asks no agent and needs no API key. Its steps are:
+
+1. **run**: a small job puts the run's encoder package in place.
+2. **evaluate**: the untrained start model is scored on every development query. That is a reference for
+   the run, kept as its validation score. It is no experiment, so it never becomes a champion.
+3. **cross_validate**: for each fold and seed, mlteam's fine-tune trains on the other folds' queries.
+   The encoder package then encodes the fold's queries and all passages with that model, and the
+   evaluator ranks them exactly. The baseline becomes champion 1.
+
+Each query has a loss of 1 minus its nDCG@10, and one of 1 minus its recall@100. They are in Postgres
+where the rows of a table have theirs, so `mlteam noise` and the dataset's thresholds work the same. No
+job is given a held-out label, or anything of a test query. A fit that its time limit cut off is not
+scored: half a fine-tune is not a smaller model, as it is with AutoGluon.
+
+If the command stops, repeat it: only the missing fits are done. Fits and encodings all count towards the
+run's [GPU hours](#spend-caps). Use `MLTEAM_CV_SEEDS` to choose how many of the frozen seeds are used.
+
 ### Phase 0 gate
 
 The phase 0 gate checks the foundations on real data. It fetches Titanic with
@@ -724,6 +748,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/cross_validation.py` | A fit per fold and seed, per-row losses, lineage, champion 1 |
 | `src/agentic_ml_team/query_folds.py` | Folds over queries, the sealed test queries, and what a fit gets of them |
 | `src/agentic_ml_team/retrieval_metrics.py` | nDCG@10 and recall@100 for each query |
+| `src/agentic_ml_team/retrieval_cv.py` | The same for a fine-tune over query folds, and the untrained reference |
 | `src/agentic_ml_team/noise.py` | Row and seed noise of per-row losses |
 | `src/agentic_ml_team/approvals.py` | Approval requests and the user's decisions |
 | `src/agentic_ml_team/store.py` | Postgres persistence |

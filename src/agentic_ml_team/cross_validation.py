@@ -18,7 +18,7 @@ import json
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -34,7 +34,7 @@ from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, cause_of
 from agentic_ml_team.execution import Executor, Fit, FitError, StaleAttempt
 from agentic_ml_team.frozen import development_folds, require_rules
-from agentic_ml_team.metrics import ROW_LOSSES
+from agentic_ml_team.metrics import LABELS, ROW_LOSSES, Unit, is_of_queries, losses_by, mean_score
 from agentic_ml_team.noise import Noise, measure
 from agentic_ml_team.run_key import hash_data
 from agentic_ml_team.scoring import ScoringError
@@ -65,6 +65,10 @@ TRAINING_METRIC = "log_loss"
 _REGRESSION = ("mae", "rmse")
 
 
+# What is said of a score in short: the main metric first.
+_SAID = (("log_loss", "accuracy"), ("ndcg_at_10", "recall_at_100"))
+
+
 class CutOff(MlteamError):
     """A candidate's fit ran into the time limit, so its score is not complete."""
 
@@ -72,6 +76,22 @@ class CutOff(MlteamError):
 def suits(metric: str) -> bool:
     """Whether data frozen with this metric can be cross-validated on per-row losses."""
     return metric not in _REGRESSION
+
+
+def metrics_of(rules: EvaluationRules) -> tuple[str, ...]:
+    """The metrics that data frozen like this has a loss in, for each row or query."""
+    return tuple(losses_by(Unit.QUERY) if is_of_queries(rules.metric) else ROW_LOSSES)
+
+
+def said(metrics: Mapping[str, object]) -> tuple[str, str]:
+    """The two of these metrics to name in short, the main one first."""
+    return next(pair for pair in _SAID if pair[0] in metrics)
+
+
+def in_short(losses: Mapping[str, np.ndarray]) -> str:
+    return ", ".join(
+        f"{LABELS[name]} {mean_score(name, losses[name]):.4f}" for name in said(losses)
+    )
 
 
 def cross_validate(
@@ -110,23 +130,8 @@ def cross_validate(
         )
 
     config_hash = hash_files(files(None))
-    _record_lineage(engine, executor, run, config_hash)
-    with Session(engine) as session, session.begin():
-        lock_run(session, run.id)
-        experiment = jobs.current(session, run.id).experiment
-        seeds = jobs.plan_folds(session, experiment, rules.n_folds, min(n_seeds, rules.n_seeds))
-    with Session(engine) as session:
-        done = _finished(session, jobs.current(session, run.id).experiment.id)
+    seeds, done = plan(engine, executor, run, rules, config_hash, n_seeds, say)
     total = rules.n_folds * seeds
-    say(
-        f"Cross-validating: {rules.n_folds} folds x {seeds} of the {rules.n_seeds} frozen seeds, "
-        f"{len(done)} done"
-    )
-    if seeds != n_seeds:
-        why = (
-            "no more are frozen" if seeds == rules.n_seeds < n_seeds else "this run began with them"
-        )
-        say(f"  Seeds used: {seeds}, not the {n_seeds} of MLTEAM_CV_SEEDS: {why}")
     package = evaluator.resolve(run.package)
     for seed in range(seeds):
         for fold in range(rules.n_folds):
@@ -141,11 +146,42 @@ def cross_validate(
             done.add((fold, seed))
             say(
                 f"  {len(done)}/{total}: seed {seed}, fold {fold + 1}: "
-                f"log loss {losses['log_loss'].mean():.4f}, "
-                f"accuracy {1 - losses['accuracy'].mean():.4f} (trained in {train_s:.0f} s)"
+                f"{in_short(losses)} (trained in {train_s:.0f} s)"
                 f"{'. CUT OFF by the time limit' if cut_off else ''}"
             )
     _crown(engine, run, noise_rule)
+
+
+def plan(
+    engine: Engine,
+    executor: Executor,
+    run: Run,
+    rules: EvaluationRules,
+    config_hash: str,
+    n_seeds: int,
+    say: Callable[[str], None],
+) -> tuple[int, set[tuple[int, int]]]:
+    """Record what the run's own experiment trains with, and its folds. Returns how many seeds it
+    uses and which (fold, seed) pairs are done.
+    """
+    assert rules.n_folds is not None and rules.n_seeds is not None
+    _record_lineage(engine, executor, run, config_hash)
+    with Session(engine) as session, session.begin():
+        lock_run(session, run.id)
+        experiment = jobs.current(session, run.id).experiment
+        seeds = jobs.plan_folds(session, experiment, rules.n_folds, min(n_seeds, rules.n_seeds))
+    with Session(engine) as session:
+        done = _finished(session, jobs.current(session, run.id).experiment.id)
+    say(
+        f"Cross-validating: {rules.n_folds} folds x {seeds} of the {rules.n_seeds} frozen seeds, "
+        f"{len(done)} done"
+    )
+    if seeds != n_seeds:
+        why = (
+            "no more are frozen" if seeds == rules.n_seeds < n_seeds else "this run began with them"
+        )
+        say(f"  Seeds used: {seeds}, not the {n_seeds} of MLTEAM_CV_SEEDS: {why}")
+    return seeds, done
 
 
 def _score_fold(
@@ -350,8 +386,7 @@ def score_candidate(
             )  # fmt: skip
             say(
                 f"  Seed {seed}, fold {fold + 1} of {rules.n_folds}: "
-                f"log loss {losses['log_loss'].mean():.4f}, "
-                f"accuracy {1 - losses['accuracy'].mean():.4f} (trained in {train_s:.0f} s)"
+                f"{in_short(losses)} (trained in {train_s:.0f} s)"
             )
             if cut_off:
                 raise _cut_off((fold, seed), training)
@@ -399,7 +434,8 @@ def _record(
     cut_off_at_s: int | None,
 ) -> None:
     """Record the fold's result, its losses and whether the time limit cut its training off, all
-    together, so that one never lacks the others.
+    together, so that one never lacks the others. For retrieval ``rows`` are the numbers of its
+    queries, and there are no classes or probabilities.
     """
     with Session(engine) as session, session.begin():
         lock_run(session, run.id)
@@ -524,21 +560,24 @@ def replace_thresholds(
     """
     assert experiment.parent_id is not None, "a baseline does not replace what is there"
     noise = {
-        metric: measure(loss_table(session, experiment.id, metric)[1]) for metric in ROW_LOSSES
+        metric: measure(loss_table(session, experiment.id, metric)[1])
+        for metric in metrics_of(require_rules(session, experiment.data_hash or ""))
     }
     thresholds.keep(session, experiment, noise, rule)
 
 
 def _note_result(session: Session, found: "Report") -> None:
     """Put the finished cross-validation in the notebook."""
-    loss, error = found.noise["log_loss"], found.noise["accuracy"]
-    se = "" if loss.se is None else f" (standard error {loss.se:.4f})"
+    main, other = said(found.noise)
+    noise = found.noise[main]
+    se = "" if noise.se is None else f" (standard error {noise.se:.4f})"
     notebook.record(
         session,
         found.experiment.id,
         notebook.EntryKind.RESULT,
         "cross_validate",
-        f"Cross-validated log loss {loss.mean:.4f}{se}, accuracy {1 - error.mean:.4f}, "
+        f"Cross-validated {LABELS[main]} {found.score(main):.4f}{se}, "
+        f"{LABELS[other]} {found.score(other):.4f}, "
         f"over {found.n_folds} folds x {found.n_seeds} seeds"
         f"{'. ' if found.warning else ''}{found.warning}",
         status=Outcome.EVALUATED,
@@ -569,6 +608,13 @@ class Report:
     def total(self) -> int:
         return self.n_folds * self.n_seeds
 
+    def score(self, metric: str) -> float:
+        """The metric's own score, such as the accuracy and not the share of wrong predictions."""
+        return mean_score(metric, np.array([self.noise[metric].mean]))
+
+    def seed_score(self, metric: str, seed: int) -> float:
+        return mean_score(metric, np.array([self.seed_means[metric][seed]]))
+
     @property
     def warning(self) -> str:
         """What to say next to its score if that is not complete."""
@@ -597,7 +643,7 @@ def report(session: Session, run_id: UUID) -> Report | None:
     failed = sum(count for status, count in counts.items() if status not in waiting)
     noise, means = {}, {}
     if done == rules.n_folds * n_seeds:
-        for metric in ROW_LOSSES:
+        for metric in metrics_of(rules):
             _, losses = loss_table(session, experiment.id, metric)
             noise[metric] = measure(losses)
             means[metric] = losses.mean(axis=0).tolist()

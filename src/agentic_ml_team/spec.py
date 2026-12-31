@@ -98,8 +98,8 @@ class Preprocessing(Strict):
 
 class Model(Strict):
     # "hand_built": the user gave the package with `mlteam run --package`. No agent can choose
-    # it, as BaselineResult allows only the constant strategies.
-    strategy: Strategy | Literal["autogluon", "hand_built"] | None = None
+    # it, as BaselineResult allows only the constant strategies. "fine_tune": retrieval.
+    strategy: Strategy | Literal["autogluon", "hand_built", "fine_tune"] | None = None
     prediction: str | int | float | bool | None = None
     # For "autogluon".
     training: TrainingSettings | None = None

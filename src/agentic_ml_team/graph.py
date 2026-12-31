@@ -3,9 +3,13 @@
 detect -> baseline -> run -> evaluate -> cross_validate. What improves the champion after that has a
 graph of its own (``loop``). The last step is only for a trained
 baseline that predicts classes; it records the run's champion 1. A run with a hand-built package
-(``mlteam run --package``) needs no agents, so it starts at run. Each step's result is checkpointed
-before the next starts, so a run that stops, for whatever reason, resumes after its last finished
-step. The run's job is submitted once: the executor knows whether it already was.
+(``mlteam run --package``) needs no agents, so it starts at run. So does a run for retrieval, whose
+baseline is mlteam's own fine-tune (``retrieval_cv``): its job only puts the encoder package in
+place, evaluate scores the untrained model for reference, and the folds do the training.
+
+Each step's result is checkpointed before the next starts, so a run that stops, for whatever reason,
+resumes after its last finished step. The run's job is submitted once: the executor knows whether it
+already was.
 
 A baseline that leaves out columns needs the user's approval before it trains (``approvals``). Until
 there is an answer, the graph stops between baseline and run, and each ``drive`` looks again.
@@ -40,12 +44,15 @@ from agentic_ml_team import (
     jobs,
     notebook,
     records,
+    retrieval_cv,
 )
+from agentic_ml_team.beir_data import CORPUS
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator, cause_of
 from agentic_ml_team.execution import Executor, FitError
 from agentic_ml_team.frozen import require_rules, training_rows
 from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
+from agentic_ml_team.neural import NeuralSettings
 from agentic_ml_team.packages import PackageError
 from agentic_ml_team.scoring import ScoringError, score_run
 from agentic_ml_team.spec import (
@@ -87,6 +94,16 @@ class Models:
             access.check(model, key=keys)
 
 
+@dataclass(frozen=True)
+class FineTune:
+    """What a retrieval run works with."""
+
+    settings: NeuralSettings
+    encoder: retrieval_cv.Encodes
+    encoder_files: dict[str, str]
+    limits: Limits  # Of each fit. Its time limit follows from the settings.
+
+
 @dataclass
 class Team:
     """What the steps work with. Nothing here is checkpointed; only the state is."""
@@ -107,12 +124,19 @@ class Team:
     hand_built: dict[str, str] | None = None
     # What the baseline builder may choose for AutoGluon. None: it chooses a constant instead.
     options: baseline.Options | None = None
+    # For retrieval, which has no agents either.
+    fine_tune: FineTune | None = None
     # How many of the frozen seeds cross-validation uses.
     cv_seeds: int = 5
     # What the baseline's noise means for the dataset's smallest gain and guard limits.
     noise_rule: NoiseRule = field(default_factory=NoiseRule)
     # Tells the user how a long step is getting on.
     say: Callable[[str], None] = lambda message: None
+
+    @property
+    def asks(self) -> bool:
+        """Whether agents take part in the run."""
+        return self.hand_built is None and self.fine_tune is None
 
 
 def needs_driving(engine: Engine, database_url: str, run: Run) -> bool:
@@ -137,7 +161,7 @@ def finished_spec(database_url: str, run: Run) -> ModelSpec:
 
 def drive(team: Team, database_url: str, waiting: Callable[[], None]) -> Run:
     """Run the run's remaining steps, then return it as it ended, or as it waits for the user."""
-    team.models.check(team.llm, keys=team.hand_built is None)
+    team.models.check(team.llm, keys=team.asks)
     with _run_lock(team.engine, team.run_id, waiting), _checkpointer(database_url) as saver:
         run = team.executor.refresh(team.run_id)
         if not (run.status in ACTIVE or run.status == RunStatus.SUCCEEDED):
@@ -191,15 +215,17 @@ def _recorded(team: Team | None, name: str, step: Callable[[Team, State], State]
 
 
 def _first_step(state: State) -> str:
-    """A hand-built package skips the agents: there is nothing for them to choose."""
+    """A hand-built package or a fine-tune skips the agents: there is nothing for them to choose."""
     spec = ModelSpec.model_validate(state["spec"])
-    return "run" if spec.model.strategy == "hand_built" else "detect"
+    return "run" if spec.model.strategy in ("hand_built", "fine_tune") else "detect"
 
 
 def _after_scoring(state: State) -> str:
     """Folds are for a model that trains, and that predicts classes."""
     spec = ModelSpec.model_validate(state["spec"])
-    trains = spec.model.training is not None and cross_validation.suits(spec.evaluation.metric)
+    trains = spec.model.strategy == "fine_tune" or (
+        spec.model.training is not None and cross_validation.suits(spec.evaluation.metric)
+    )
     return "cross_validate" if trains and spec.evaluation.validation_score is not None else END
 
 
@@ -222,12 +248,16 @@ def _first_spec(team: Team, run: Run) -> ModelSpec:
         data=Data(
             version=run.data_hash,
             training_rows=training.num_rows,
-            columns=agents.describe_columns(training),
+            columns=[] if team.fine_tune is not None else agents.describe_columns(training),
         ),
         evaluation=Evaluation(
             metric=rules.metric,
             direction=agents.direction(rules.metric),
-            split=f"random, seed {rules.seed}: 60% train, 20% validation, 20% test",
+            split=(
+                "the dataset's own: train and dev queries for development, test sealed"
+                if team.fine_tune is not None
+                else f"random, seed {rules.seed}: 60% train, 20% validation, 20% test"
+            ),
         ),
         evidence={"sources": [Source(claim="target, metric and split", source="mlteam freeze")]},
     )
@@ -236,6 +266,10 @@ def _first_spec(team: Team, run: Run) -> ModelSpec:
         spec.evidence.sources.append(
             Source(claim="hand-built model package", source="mlteam run --package")
         )
+    if team.fine_tune is not None:
+        spec.model.strategy = "fine_tune"
+        claim = team.fine_tune.settings.summary()
+        spec.evidence.sources.append(Source(claim=claim, source="mlteam's own baseline"))
     return spec
 
 
@@ -336,6 +370,11 @@ def _run(team: Team, state: State) -> State:
         team.executor.submit(
             team.run_id, training, team.limits, ("--package",), package=team.hand_built
         )
+    elif spec.model.strategy == "fine_tune":
+        # Its data is the corpus: the frozen training rows have the labels of every fold.
+        package = _fine_tune(team).encoder_files
+        corpus = team.data / CORPUS
+        team.executor.submit(team.run_id, corpus, team.limits, ("--package",), package=package)
     elif spec.model.training is not None:
         settings = spec.model.training
         with Session(team.engine) as session:
@@ -367,9 +406,16 @@ def _evaluate(team: Team, state: State) -> State:
     if run.package is None:
         return state  # Nothing to score; `mlteam status` says so.
     try:
-        outcome = score_run(
-            team.engine, team.evaluation_dir, team.evaluator, run=run, data=team.data
-        )
+        if spec.model.strategy == "fine_tune":
+            tune = _fine_tune(team)
+            outcome = retrieval_cv.score_untrained(
+                team.engine, team.executor, tune.encoder, team.evaluation_dir,
+                run=run, data=team.data, start_model=tune.settings.start_model,
+            )  # fmt: skip
+        else:
+            outcome = score_run(
+                team.engine, team.evaluation_dir, team.evaluator, run=run, data=team.data
+            )
     except (EvaluationError, PackageError) as error:
         cause = Outcome.INVALID_PACKAGE if isinstance(error, PackageError) else cause_of(error)
         reason = f"validation failed: {str(error).splitlines()[0]}"
@@ -388,8 +434,16 @@ def _cross_validate(team: Team, state: State) -> State:
     run = team.executor.refresh(team.run_id)
     if run.status != RunStatus.SUCCEEDED:
         raise RunEnded(f"the run is {run.status}")
-    assert spec.model.training is not None
     try:
+        if spec.model.strategy == "fine_tune":
+            tune = _fine_tune(team)
+            retrieval_cv.cross_validate(
+                team.engine, team.executor, tune.encoder, team.evaluation_dir,
+                run=run, data=team.data, settings=tune.settings, limits=tune.limits,
+                n_seeds=team.cv_seeds, noise_rule=team.noise_rule, say=team.say,
+            )  # fmt: skip
+            return state
+        assert spec.model.training is not None
         cross_validation.cross_validate(
             team.engine,
             team.executor,
@@ -413,6 +467,12 @@ def _cross_validate(team: Team, state: State) -> State:
             "To go on from this one, repeat the mlteam run command"
         ) from error
     return state
+
+
+def _fine_tune(team: Team) -> FineTune:
+    if team.fine_tune is None:
+        raise MlteamError("this run is for retrieval: repeat the mlteam run command to go on")
+    return team.fine_tune
 
 
 def _check_active(team: Team) -> None:

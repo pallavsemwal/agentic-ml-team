@@ -110,6 +110,12 @@ class Settings(BaseSettings):
     # What runs jobs and model packages. `local` has no sandbox: for development only (ADR 0011).
     worker_backend: Literal["docker", "local"] = "docker"
 
+    # The baseline fine-tune of a retrieval run (`neural`), and what each of its jobs with the GPU
+    # may use. The time limit is for the training script of one fit. Another one makes a new run.
+    neural_time_limit_s: int = Field(default=900, ge=1)
+    neural_memory_mb: int = Field(default=3072, ge=1024)
+    neural_cpus: float = Field(default=4, gt=0)
+
     # Limits for each job a worker runs. The local backend enforces only the time limit.
     worker_memory_mb: int = Field(default=2048, ge=16)
     worker_cpus: float = Field(default=2, gt=0)
