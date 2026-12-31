@@ -51,6 +51,17 @@ def in_a_sentence(name: str) -> str:
 
 # The steps of a round, and the policy's gates, which are part of the lead's step.
 NODES = ("diagnose", "propose", "lead", "gates", "build", "score", "decide", "critique")
+# What each does, for a reader who does not know the loop.
+PLAIN = {
+    "diagnose": "Find weak spots",
+    "propose": "Suggest ideas",
+    "lead": "Pick an idea",
+    "gates": "Check the limits",
+    "build": "Write the code",
+    "score": "Train and score",
+    "decide": "Keep or drop",
+    "critique": "Review the work",
+}
 
 # The notebook steps that belong to a node, for entries on the experiment that the round ran.
 _ENTRIES = {

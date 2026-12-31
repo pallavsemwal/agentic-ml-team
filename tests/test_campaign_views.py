@@ -13,8 +13,8 @@ from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.store import Champion, Experiment, Outcome, ProposalRecord, Step
 from agentic_ml_team.ui import charts, dashboard, explain, live, page, rounds
 from agentic_ml_team.ui.rounds import FoldScore
-from agentic_ml_team.ui.sequence import Criteria, Item, criteria, sequence
-from test_exploring import FRESH, GOOD, explorer, says  # noqa: F401
+from agentic_ml_team.ui.sequence import Criteria, Item, criteria, headline, sequence
+from test_exploring import GOOD, explorer, says  # noqa: F401
 from test_neural_agents import LONGER, MINED, SEEDS, Lab, lab  # noqa: F401
 from test_retrieval_cv import FOLDS, data, worker  # noqa: F401
 from test_ui_rounds import (
@@ -165,6 +165,27 @@ def test_the_criteria_are_those_that_the_campaign_began_with() -> None:
     assert criteria([]) == Criteria()
 
 
+def test_the_headline_says_where_the_campaign_stands() -> None:
+    def item(name: str, state: str, number: int | None, what: str = "try") -> Item:
+        return Item(number, name, what, state, uuid4(), (), 2, 5)
+
+    base = item("Baseline", "champion", None, "baseline")
+    tried = [item("P2", "dropped", 1), item("P1", "live", 2), item("P8", "running", 3)]
+    assert headline([base, *tried], 3) == (
+        "Round 3. Trying P8: 2 of 5 fits scored. The best model so far is the baseline. "
+        "Tries: 1 dropped, 1 still alive."
+    )
+    won = [
+        item("Baseline", "earlier champion", None, "baseline"),
+        item("P1", "passed the gate: champion", 2, "nomination"),
+        item("P3", "ended: there is a new champion", 1),
+    ]
+    assert headline(won, 3) == "Round 3. The best model so far is P1."
+    again = item("P4", "running", 4, "nomination")
+    assert "Testing the nominated P4: 2 of 5 fits scored." in headline([base, again], 4)
+    assert headline([], 1) == "Round 1."
+
+
 # The graph and the chart.
 
 
@@ -179,7 +200,7 @@ def test_the_graph_has_the_steps_in_order_and_marks_the_running_one() -> None:
     looks = {node.name: line for node in one.nodes for line in drawn.splitlines()
              if line.startswith(f'"{node.name}" [')}  # fmt: skip
     assert len(looks) == len(rounds.NODES)
-    assert "5 s" in looks["diagnose"]
+    assert "5 s" in looks["diagnose"] and "Find weak spots" in looks["diagnose"]
     assert "evil" not in drawn
 
 
@@ -252,30 +273,32 @@ def test_the_views_of_a_campaign(explorer: Lab, monkeypatch: pytest.MonkeyPatch)
         assert not test.exception and not test.error
         return text_of(test)
 
-    actions = view()
+    said = view()
     assert not test.button  # Only the approvals have buttons.
+    assert "The best model so far is P1." in "\n".join(str(one.value) for one in test.subheader)
     [graph] = test.get("graphviz_chart")
-    assert '"critique"' in graph.proto.spec
-    assert "P1: " in actions
-    [step_of] = [one for one in test.segmented_control if str(one.key).startswith("step-")]
-    step_of.set_value("lead").run()
-    assert not test.exception and "A reason of the lead" in text_of(test)
-
-    said = view("Experiments")
+    assert "Review the work" in graph.proto.spec
+    assert "The idea, P1: " in said
     [table] = [found.value for found in test.dataframe]
     assert table["What"].tolist() == ["baseline", "try", "nomination"]
     assert table["Status"].tolist() == [
         "earlier champion", "nominated in round 2", "passed the gate: champion",
     ]  # fmt: skip
-    assert table["Fits"].tolist()[1:] == [f"{FOLDS} of {FOLDS}", f"{FOLDS * SEEDS} of {FOLDS * SEEDS}"]  # fmt: skip  # noqa: E501
-    assert all(0 < float(score) <= 1 for score in table[METRIC])
-    assert "The bar is 0.01" in said and len(test.get("vega_lite_chart")) == 1
-    assert len(FRESH) == SEEDS
+    every = FOLDS * SEEDS
+    assert table["Fits done"].tolist()[1:] == [f"{FOLDS} of {FOLDS}", f"{every} of {every}"]
+    assert all(0 < float(score) <= 1 for score in table[f"Score ({METRIC})"])
+    assert "worse by more than 0.01" in said and len(test.get("vega_lite_chart")) == 1
+    assert "Activity" not in said and "A reason of the lead" not in said  # Closed at first.
 
-    assert "No job of the run has a log now." in view("Logs")
-    assert "Activity" in text_of(test)
+    view("What a step did")
+    [step_of] = [one for one in test.segmented_control if str(one.key).startswith("step-")]
+    step_of.set_value("lead").run()
+    assert not test.exception and "A reason of the lead" in text_of(test)
+
+    said = view("Logs")
+    assert "Activity" in said and "No job of the run has a log now." in said
     view("Notebook")
-    assert not test.exception
+    assert any("Summary" in found.value.columns for found in test.dataframe)
 
 
 def test_a_log_that_cannot_be_read_is_said_in_its_place(monkeypatch: pytest.MonkeyPatch) -> None:

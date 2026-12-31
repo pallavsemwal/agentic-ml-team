@@ -132,6 +132,29 @@ def sequence(
     return items
 
 
+def headline(items: Sequence[Item], number: int) -> str:
+    """Where the campaign stands, in a sentence or two. Only words of our own."""
+    tried = [item for item in items if item.round is not None]
+    said = [f"Round {number}."]
+    running = [item for item in tried if item.state == "running"]
+    if running:
+        last = running[-1]
+        doing = "Testing the nominated" if last.what == "nomination" else "Trying"
+        said.append(f"{doing} {last.name}: {last.fits} of {last.planned} fits scored.")
+    states = ("champion", "passed the gate: champion", "accepted: champion")
+    champion = next((item for item in items if item.state in states), None)
+    if champion is not None:
+        best = "the baseline" if champion.round is None else champion.name
+        said.append(f"The best model so far is {best}.")
+    counts = {
+        "dropped": sum(item.state in ("dropped", "rejected") for item in tried),
+        "still alive": sum(item.state == "live" for item in tried),
+    }
+    if any(counts.values()):
+        said.append(f"Tries: {', '.join(f'{n} {what}' for what, n in counts.items() if n)}.")
+    return " ".join(said)
+
+
 def _state(
     decision: str | None,
     outcome: Outcome | None,

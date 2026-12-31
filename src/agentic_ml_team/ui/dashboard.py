@@ -2,7 +2,8 @@
 run is doing: its agents' actions, its experiments, logs and lab notebook. Streamlit runs this file;
 start it with ``mlteam ui``.
 
-A run is drawn with the parts of the debug page (``page``), and only the view that is open.
+A run is drawn with the parts of the debug page (``page``): what matters at a glance on top, and the
+details closed until they are picked.
 
 A click is an operator command, like ``mlteam approve``: it calls the same function, for exactly
 the request on screen. So the page needs the key that ``mlteam ui`` made when it started and gave
@@ -37,11 +38,11 @@ from agentic_ml_team.config import load_settings
 from agentic_ml_team.errors import NO_POSTGRES, MlteamError
 from agentic_ml_team.metrics import mean_score
 from agentic_ml_team.store import Outcome, connect
-from agentic_ml_team.ui import charts, explain, page, queries, sequence
+from agentic_ml_team.ui import charts, explain, page, queries, rounds, sequence
 from agentic_ml_team.ui.page import REFRESH_S, badge, block, clock, database, explained, seconds
 from agentic_ml_team.ui.rounds import NODES, RoundView, proposal_name
 
-ACTIONS, EXPERIMENTS, LOGS, NOTEBOOK = "Actions", "Experiments", "Logs", "Notebook"
+STEPS, LOGS, NOTEBOOK = "What a step did", "Logs", "Notebook"
 LATEST = "latest"  # The choice that follows the campaign as it goes on.
 NOW = "now"
 
@@ -191,41 +192,54 @@ def running_now(engine: Engine) -> None:
 
 
 def run_card(engine: Engine, view: queries.RunView) -> None:
+    """The story at a glance: where it stands, the steps, the experiments. The rest is closed."""
     run, current = view.row.run, view.current
     with st.container(border=True):
         with st.container(horizontal=True, vertical_alignment="center"):
             st.text(run.run_key, width="content")
+            # A run has succeeded once its baseline is scored, also while a campaign goes on.
             badge("running" if view.row.driven else view.row.status)
-        st.text("\n".join(f"{name}: {value}" for name, value in facts(view)))
-        if current is not None and current.seconds is not None:
-            st.caption(f"This step has run for {seconds(current.seconds)}.")
         if run.status_reason:
             block(run.status_reason)
-        # Only the open one is drawn, so that a refresh stays cheap.
-        chosen = st.segmented_control(
-            "Show",
-            [ACTIONS, EXPERIMENTS, LOGS, NOTEBOOK],
-            default=ACTIONS,
-            required=True,
-            key=f"show-{run.id}",
-            label_visibility="collapsed",
-        )
-        if chosen == EXPERIMENTS:
-            experiments(engine, view)
-        elif chosen == LOGS:
-            logs(view)
-        elif chosen == NOTEBOOK:
-            page.notebook_tab(view)
-        else:
-            actions(engine, view)
+        if not view.rounds:
+            run_facts(view)
+            details(engine, view, None)
+            return
+        items = experiment_items(view)
+        st.subheader(sequence.headline(items, view.rounds[0].number), anchor=False)
+        if current is not None:
+            since = "" if current.seconds is None else f" (for {seconds(current.seconds)})"
+            st.text(f"Now: {rounds.PLAIN.get(current.step or '', 'Between two steps')}{since}")
+        one = steps_graph(view)
+        experiments(engine, view, items)
+        with st.expander("More facts"):
+            run_facts(view)
+        details(engine, view, one)
 
 
-def actions(engine: Engine, view: queries.RunView) -> None:
-    """A round as a graph of its steps, and what the chosen step did."""
-    if not view.rounds:
-        st.text("No round has run yet. mlteam improve starts them.")
-        return
-    run_id = view.row.run.id
+def run_facts(view: queries.RunView) -> None:
+    st.text("\n".join(f"{name}: {value}" for name, value in facts(view)))
+    if view.current is not None and view.current.seconds is not None:
+        st.caption(f"This step has run for {seconds(view.current.seconds)}.")
+
+
+def details(engine: Engine, view: queries.RunView, one: RoundView | None) -> None:
+    """Closed until one is picked. Only that one is drawn, so that a refresh stays cheap."""
+    chosen = st.segmented_control(
+        "Details",
+        [LOGS, NOTEBOOK] if one is None else [STEPS, LOGS, NOTEBOOK],
+        key=f"show-{view.row.run.id}",
+    )
+    if chosen == STEPS and one is not None:
+        step_details(engine, view, one)
+    elif chosen == LOGS:
+        logs(view)
+    elif chosen == NOTEBOOK:
+        page.notebook_tab(view)
+
+
+def steps_graph(view: queries.RunView) -> RoundView:
+    """A round as a graph of its steps. The latest, unless another is picked."""
     by_number = {one.number: one for one in view.rounds}
     choice = st.selectbox(
         "Round",
@@ -235,20 +249,25 @@ def actions(engine: Engine, view: queries.RunView) -> None:
             if one == LATEST
             else _round_name(by_number[one])
         ),
-        key=f"round-{run_id}",
+        key=f"round-{view.row.run.id}",
     )
     one = by_number[choice] if isinstance(choice, int) else view.rounds[0]
     theme = charts.DARK if st.context.theme.type == "dark" else charts.LIGHT
     st.graphviz_chart(charts.flow(one.nodes, theme), width="stretch")
     if one.proposal is not None:
-        block(f"{proposal_name(one.proposal)}: {one.proposal.hypothesis}")
+        block(f"The idea, {proposal_name(one.proposal)}: {one.proposal.hypothesis}")
+    return one
+
+
+def step_details(engine: Engine, view: queries.RunView, one: RoundView) -> None:
+    """What the chosen step of the round did, as on the debug page."""
     step = st.segmented_control(
-        "What a step did",
+        "Step",
         [LATEST, *NODES],
-        format_func=lambda name: "Latest step" if name == LATEST else name,
+        format_func=lambda name: "Latest step" if name == LATEST else rounds.PLAIN[name],
         default=LATEST,
         required=True,
-        key=f"step-{run_id}",
+        key=f"step-{view.row.run.id}",
     )
     name = _latest_step(one) if step in (LATEST, None) else step
     fixed = sequence.criteria(view.entries)
@@ -272,14 +291,18 @@ def _latest_step(one: RoundView) -> str:
     return (running or ran or [NODES[0]])[-1]
 
 
-def experiments(engine: Engine, view: queries.RunView) -> None:
-    """The baseline, then each try and nomination in order, against the bar."""
+def experiment_items(view: queries.RunView) -> list[sequence.Item]:
     if view.folds is None:
-        st.text("Nothing is cross-validated yet.")
-        return
+        return []
     fixed = sequence.criteria(view.entries)
     scores = queries.fold_scores(view.fits)
-    items = sequence.sequence(view.loop, view.rounds, scores, fixed, view.folds.n_folds)
+    return sequence.sequence(view.loop, view.rounds, scores, fixed, view.folds.n_folds)
+
+
+def experiments(engine: Engine, view: queries.RunView, items: list[sequence.Item]) -> None:
+    """The baseline, then each try and nomination in order, against the bar."""
+    fixed = sequence.criteria(view.entries)
+    st.text("Experiments, in order")
     if not items:
         st.text("There is no champion yet: the baseline is still being cross-validated.")
         return
@@ -298,10 +321,10 @@ def experiments(engine: Engine, view: queries.RunView) -> None:
                 "Experiment": item.name,
                 "What": item.what,
                 "Status": item.state,
-                fixed.metric: score(item),
-                "Gain": "" if item.gain is None else f"{item.gain:+.4f}",
-                "Fits": f"{item.fits} of {item.planned}",
-                "Changes": item.builds_on,
+                f"Score ({fixed.metric})": score(item),
+                "Better by": "" if item.gain is None else f"{item.gain:+.4f}",
+                "Fits done": f"{item.fits} of {item.planned}",
+                "Built on": item.builds_on,
                 "Idea": item.idea,
             }
             for item in items
@@ -311,14 +334,18 @@ def experiments(engine: Engine, view: queries.RunView) -> None:
     )
     if fixed.bar is not None:
         st.caption(
-            f"The bar is {fixed.bar:g}. A try is dropped only if its gain is below -{fixed.bar:g}. "
-            "A nomination is trained again with fresh seeds and must pass the gate."
+            "Better by: compared with the best model at that time. A try is dropped if it is "
+            f"worse by more than {fixed.bar:g}. A nominated try is trained again from "
+            "scratch and must pass the strict gate."
         )
     ruled = explain.campaign(view.rounds, fixed.metric)
-    if ruled and fixed.bar is not None:
-        page.draw_chart(charts.tries, ruled, fixed.bar, fixed.metric)
-    elif ruled:
-        page.draw_chart(charts.campaign, ruled, fixed.min_gain, fixed.metric)
+    if not ruled:
+        return
+    with st.expander("Chart of the gains"):
+        if fixed.bar is not None:
+            page.draw_chart(charts.tries, ruled, fixed.bar, fixed.metric)
+        else:
+            page.draw_chart(charts.campaign, ruled, fixed.min_gain, fixed.metric)
 
 
 def logs(view: queries.RunView) -> None:

@@ -337,12 +337,11 @@ and the last result. Each request says what it would do and has an Approve and a
 does the same as `mlteam approve` or `mlteam reject`. To open the sealed test set you confirm a second
 time. A paused run goes on when you repeat its command.
 
-Below that, each run has four views, which keep up with it as it runs:
+Below that, each run shows where it stands in a sentence, then a round's steps as a graph with the
+running one filled in, then its experiments in order: the baseline and every try and nomination, with
+its score, how much better it is and what became of it. The details stay closed until you pick one:
 
-- **Actions:** a round's steps as a graph, with the running one filled in. Pick a step to see what it
-  did, and what its agent was asked and said.
-- **Experiments:** the baseline, then every try and nomination in order, with its score, its gain
-  against the bar and what became of it.
+- **What a step did:** also what its agent was asked and said.
 - **Logs:** the latest activity, and the log of the job that runs.
 - **Notebook:** the lab notebook of the run.
 

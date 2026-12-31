@@ -15,7 +15,7 @@ import altair as alt
 from agentic_ml_team.diagnostics import SliceFinding
 from agentic_ml_team.store import Outcome
 from agentic_ml_team.ui.explain import Ruled
-from agentic_ml_team.ui.rounds import METRIC_NAMES, NodeView, Pair, in_a_sentence
+from agentic_ml_team.ui.rounds import METRIC_NAMES, PLAIN, NodeView, Pair, in_a_sentence
 
 Spec = dict[str, Any]  # A chart as Vega-Lite's JSON.
 Layers = alt.LayerChart | alt.FacetChart  # What ``alt.layer`` may return.
@@ -293,7 +293,7 @@ def flow(nodes: Sequence[NodeView], theme: Theme) -> str:
     ]
     for node in nodes:
         # The lead's note goes on about the shadow rule, which the step's own view has.
-        about = [node.name, node.status, node.note.split(";")[0]]
+        about = [PLAIN[node.name], node.status, node.note.split(";")[0]]
         if node.seconds is not None and node.status != "running":
             about.insert(2, f"{node.seconds:.0f} s")
         label = "\\n".join(_quoted(part) for part in about if part)
