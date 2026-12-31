@@ -178,6 +178,9 @@ def test_the_page_shows_what_runs_now(team: Campaigner) -> None:  # noqa: F811
     assert "Nothing is running" not in said
     assert "Campaign: round 1, champion 1" in said
     assert "Step: propose" in said and "Doing: Working" in said
+    assert "Now: Suggest ideas" in said
+    # The run itself succeeded when its baseline was scored.
+    assert "running" in said and "finishing" not in said
 
 
 def test_the_page_without_runs(db: Engine) -> None:

@@ -337,6 +337,16 @@ and the last result. Each request says what it would do and has an Approve and a
 does the same as `mlteam approve` or `mlteam reject`. To open the sealed test set you confirm a second
 time. A paused run goes on when you repeat its command.
 
+Below that, each run shows where it stands in a sentence, then a round's steps as a graph with the
+running one filled in, then its experiments in order: the baseline and every try and nomination, with
+its score, how much better it is and what became of it. The details stay closed until you pick one:
+
+- **What a step did:** also what its agent was asked and said.
+- **Logs:** the latest activity, and the log of the job that runs.
+- **Notebook:** the lab notebook of the run.
+
+The first load takes a while, as the page says. Another run can be picked from a list.
+
 The page listens on this computer only and needs the key in the link that `mlteam ui` opens in your
 browser. Each start makes a new key, so an old link stops working.
 

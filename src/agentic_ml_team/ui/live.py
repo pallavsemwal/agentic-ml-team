@@ -61,6 +61,7 @@ def live(
     jobs: Sequence[RunningJob],
     *,
     latest_round: int | None,  # For a step whose row does not name its round.
+    scoring: str | None = None,  # The fit that was trained and has no score yet.
     now: datetime,
 ) -> Live:
     """For a run that a command is running. Only its latest step can be open: earlier ones without
@@ -75,6 +76,8 @@ def live(
         doing = f"Waiting for the {call.agent} ({call.model}), try {call.number}"
     elif jobs:
         doing = f"Running {jobs[-1].label}"
+    elif scoring is not None and step.name in ("score", "cross_validate"):
+        doing = f"Trained, now scoring: {scoring}"
     else:
         doing = "Working"
     number = step.round if step.round is not None else latest_round

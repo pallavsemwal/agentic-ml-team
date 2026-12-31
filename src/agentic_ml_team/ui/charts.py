@@ -15,7 +15,7 @@ import altair as alt
 from agentic_ml_team.diagnostics import SliceFinding
 from agentic_ml_team.store import Outcome
 from agentic_ml_team.ui.explain import Ruled
-from agentic_ml_team.ui.rounds import METRIC_NAMES, Pair
+from agentic_ml_team.ui.rounds import METRIC_NAMES, PLAIN, NodeView, Pair, in_a_sentence
 
 Spec = dict[str, Any]  # A chart as Vega-Lite's JSON.
 Layers = alt.LayerChart | alt.FacetChart  # What ``alt.layer`` may return.
@@ -135,7 +135,7 @@ def gains(
     dots = [{"label": pair.label, "value": pair.gain} for pair in pairs]
     order = [row["label"] for row in means] + [pair.label for pair in pairs]
     y = _rows(order)
-    x = alt.X("value:Q", title=f"Gain in {name.lower()} (above 0: the candidate is better)")
+    x = alt.X("value:Q", title=f"Gain in {in_a_sentence(name)} (above 0: the candidate is better)")
     zero = _chart([{"at": 0}]).mark_rule(color=theme.muted).encode(x="at:Q")
     layers: list[Any] = [zero]
     if min_gain is not None:
@@ -155,7 +155,18 @@ def gains(
     return _spec(alt.layer(*layers).properties(height=_height(len(order))))
 
 
-def campaign(ruled: Sequence[Ruled], min_gain: float | None, metric: str, theme: Theme) -> Spec:
+def tries(ruled: Sequence[Ruled], bar: float, metric: str, theme: Theme) -> Spec:
+    """``campaign`` for one that explores: also with the line below which a try is dropped."""
+    return campaign(ruled, bar, metric, theme, drop_below=-bar)
+
+
+def campaign(
+    ruled: Sequence[Ruled],
+    min_gain: float | None,
+    metric: str,
+    theme: Theme,
+    drop_below: float | None = None,
+) -> Spec:
     """What each round's change gained. The outcome is in the shape and in words, not only in the
     colour.
     """
@@ -166,17 +177,21 @@ def campaign(ruled: Sequence[Ruled], min_gain: float | None, metric: str, theme:
     y = _rows([row["label"] for row in rows])
     x = alt.X(
         "value:Q",
-        title=f"Gain in {name.lower()} (above 0: better than the champion then)",
+        title=f"Gain in {in_a_sentence(name)} (above 0: better than the champion then)",
         axis=alt.Axis(tickCount=8),
     )
-    outcomes = [str(Outcome.ACCEPTED), str(Outcome.REJECTED)]
-    colours = alt.Scale(domain=outcomes, range=[theme.accepted, theme.muted])
-    shapes = alt.Scale(domain=outcomes, range=["circle", "diamond"])
+    # Evaluated: a try that was not dropped, and that no rule has judged.
+    outcomes = [str(Outcome.ACCEPTED), str(Outcome.REJECTED), str(Outcome.EVALUATED)]
+    colours = alt.Scale(domain=outcomes, range=[theme.accepted, theme.muted, theme.champion])
+    shapes = alt.Scale(domain=outcomes, range=["circle", "diamond", "triangle-up"])
     colour = alt.Color("who:N", scale=colours, legend=None)
     zero = _chart([{"at": 0}]).mark_rule(color=theme.muted).encode(x="at:Q")
     layers: list[Any] = [zero]
     if min_gain is not None:
-        layers.append(_reference(min_gain, f"min_gain {min_gain:g}", theme))
+        name_of_line = f"min_gain {min_gain:g}" if drop_below is None else f"bar {min_gain:g}"
+        layers.append(_reference(min_gain, name_of_line, theme))
+    if drop_below is not None:
+        layers.append(_reference(drop_below, f"dropped below {drop_below:g}", theme))
     whiskers = _chart(rows).mark_rule(strokeWidth=2)
     layers.append(whiskers.encode(x="low:Q", x2="high:Q", y=y, color=colour))
     points = _chart(rows).mark_point(
@@ -250,3 +265,48 @@ def champions(crowned: Sequence[tuple[int, datetime, Bar]], metric: str, theme: 
     )
     names = base.mark_text(color=theme.muted, align="left", dx=9, dy=-9).encode(y=y, text="label:N")
     return _spec(alt.layer(line, whiskers, dots, names).properties(height=320))
+
+
+_NOT_RUN = ("not run", "waiting")
+
+
+def flow(nodes: Sequence[NodeView], theme: Theme) -> str:
+    """A round's steps in order as a graph, in Graphviz's language, with the running one filled.
+
+    It has only words of our own: a node's note never holds text of an agent.
+    """
+    dark = theme is DARK
+    text = "#ffffff" if dark else "#1a1a1a"
+    borders = {
+        "running": theme.champion,
+        "done": theme.accepted,
+        "failed": "#d64545",
+        "interrupted": "#d64545",
+        "blocked": theme.candidate,
+        "waiting for you": theme.candidate,
+    }
+    lines = [
+        "digraph {",
+        'rankdir=LR; bgcolor="transparent"; nodesep=0.2; ranksep=0.25;',
+        f'node [shape=box, style=rounded, fontname="sans-serif", fontsize=11, fontcolor="{text}"];',
+        f'edge [color="{theme.muted}", arrowsize=0.6];',
+    ]
+    for node in nodes:
+        # The lead's note goes on about the shadow rule, which the step's own view has.
+        about = [PLAIN[node.name], node.status, node.note.split(";")[0]]
+        if node.seconds is not None and node.status != "running":
+            about.insert(2, f"{node.seconds:.0f} s")
+        label = "\\n".join(_quoted(part) for part in about if part)
+        look = f'color="{borders.get(node.status, theme.muted)}"'
+        if node.status == "running":
+            look += f', style="rounded,filled,bold", fillcolor="{theme.champion}"'
+            look += ', fontcolor="#ffffff"'
+        elif node.status in _NOT_RUN:
+            look += f', style="rounded,dashed", fontcolor="{theme.muted}"'
+        lines.append(f'"{node.name}" [label="{label}", {look}];')
+    lines.append(" -> ".join(f'"{node.name}"' for node in nodes) + ";")
+    return "\n".join([*lines, "}"])
+
+
+def _quoted(part: str) -> str:
+    return part.replace("\\", "\\\\").replace('"', '\\"')
