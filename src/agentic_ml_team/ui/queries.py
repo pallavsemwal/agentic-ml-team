@@ -206,7 +206,9 @@ def load_run(engine: Engine, run_id: UUID) -> RunView | None:
         current = None
         if row.driven:
             latest = timeline[0].number if timeline else None
-            current = live.live(steps, calls, jobs, latest_round=latest, now=now())
+            current = live.live(
+                steps, calls, jobs, latest_round=latest, scoring=_unscored(fits), now=now()
+            )
         done = [(fit.job, fit.attempt, fit.experiment) for fit in fits]
         return RunView(
             row=row,
@@ -223,6 +225,18 @@ def load_run(engine: Engine, run_id: UUID) -> RunView | None:
             jobs=jobs,
             activity=live.activity(steps, calls, done, limit=ACTIVITY),
         )
+
+
+def _unscored(fits: Sequence[FitRow]) -> str | None:
+    """The latest fit, if it was trained and has no result. Scoring an embedding model takes a
+    while, as every passage is encoded, and that is no job of the run.
+    """
+    if not fits:
+        return None
+    last = fits[-1]
+    if last.result_id is not None or last.attempt.state != AttemptState.FINISHED:
+        return None
+    return live.job_label(last.job, last.attempt, last.experiment)
 
 
 def _running(session: Session, run_id: UUID) -> list[live.RunningJob]:

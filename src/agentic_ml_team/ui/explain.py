@@ -17,7 +17,7 @@ from agentic_ml_team.acceptance import Guard, StatisticalRule
 from agentic_ml_team.critic import QUESTIONS, Leak, Review
 from agentic_ml_team.notebook import Found
 from agentic_ml_team.store import NotebookEntry, Outcome
-from agentic_ml_team.ui.rounds import METRIC_NAMES, RoundView, proposal_name
+from agentic_ml_team.ui.rounds import METRIC_NAMES, RoundView, in_a_sentence, proposal_name
 
 Gains = Mapping[str, Mapping[str, float | None]]
 
@@ -77,7 +77,7 @@ def decision(entry: NotebookEntry, fixed: StatisticalRule | None, metric: str) -
     mean = gain.get("mean")
     if mean is None or ruled not in ("accept", "reject", "drop", "keep"):
         return Explained("The ruling has no numbers that this page can explain.")
-    name = _name(metric).lower()
+    name = in_a_sentence(_name(metric))
     seeds = len(entry.details.get("seeds", []))
     first = "the first seed" if seeds == 1 else f"the first {seeds} seeds"
     if (margin := entry.details.get("margin")) is not None:  # A try.

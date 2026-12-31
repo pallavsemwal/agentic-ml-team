@@ -1,5 +1,8 @@
-"""The dashboard: what is running, and what waits for the user's approval, with a button for each
-answer. Streamlit runs this file; start it with ``mlteam ui``.
+"""The dashboard: what waits for the user's approval, with a button for each answer, and what each
+run is doing: its agents' actions, its experiments, logs and lab notebook. Streamlit runs this file;
+start it with ``mlteam ui``.
+
+A run is drawn with the parts of the debug page (``page``), and only the view that is open.
 
 A click is an operator command, like ``mlteam approve``: it calls the same function, for exactly
 the request on screen. So the page needs the key that ``mlteam ui`` made when it started and gave
@@ -13,8 +16,17 @@ import getpass
 import hmac
 import os
 
-import psycopg
 import streamlit as st
+
+if __name__ == "__main__":
+    # Before the imports below: they can take over ten seconds the first time, and until something
+    # is drawn the browser shows an empty page.
+    st.set_page_config(page_title="mlteam", layout="wide")
+    loading = st.empty()
+    loading.text("Loading mlteam. The first time can take up to a minute.")
+
+import numpy as np
+import psycopg
 from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
 
@@ -23,14 +35,18 @@ from agentic_ml_team.approvals import Gate, Pending, Verdict
 from agentic_ml_team.cli import UI_KEY
 from agentic_ml_team.config import load_settings
 from agentic_ml_team.errors import NO_POSTGRES, MlteamError
-from agentic_ml_team.store import connect
-from agentic_ml_team.ui import queries
+from agentic_ml_team.metrics import mean_score
+from agentic_ml_team.store import Outcome, connect
+from agentic_ml_team.ui import charts, explain, page, queries, sequence
 from agentic_ml_team.ui.page import REFRESH_S, badge, block, clock, database, explained, seconds
-from agentic_ml_team.ui.rounds import proposal_name
+from agentic_ml_team.ui.rounds import NODES, RoundView, proposal_name
+
+ACTIONS, EXPERIMENTS, LOGS, NOTEBOOK = "Actions", "Experiments", "Logs", "Notebook"
+LATEST = "latest"  # The choice that follows the campaign as it goes on.
+NOW = "now"
 
 
 def main() -> None:
-    st.set_page_config(page_title="mlteam", layout="centered")
     dashboard()
 
 
@@ -158,13 +174,23 @@ def running_now(engine: Engine) -> None:
     if not driven:
         st.text("Nothing is running." if rows else "No runs yet. Start one with mlteam run.")
     # With nothing running, the latest run shows how things were left.
-    for row in driven or rows[:1]:
+    shown = driven or rows[:1]
+    if len(rows) > len(shown):
+        names = {str(row.run.id): f"{row.run.run_key} ({row.status})" for row in rows}
+        chosen = st.selectbox(
+            "Run",
+            [NOW, *names],
+            format_func=lambda one: names.get(one, "What is running, or else the latest"),
+            key="run",
+        )
+        shown = [row for row in rows if str(row.run.id) == chosen] or shown
+    for row in shown:
         view = queries.load_run(engine, row.run.id)
         if view is not None:
-            run_card(view)
+            run_card(engine, view)
 
 
-def run_card(view: queries.RunView) -> None:
+def run_card(engine: Engine, view: queries.RunView) -> None:
     run, current = view.row.run, view.current
     with st.container(border=True):
         with st.container(horizontal=True, vertical_alignment="center"):
@@ -175,6 +201,144 @@ def run_card(view: queries.RunView) -> None:
             st.caption(f"This step has run for {seconds(current.seconds)}.")
         if run.status_reason:
             block(run.status_reason)
+        # Only the open one is drawn, so that a refresh stays cheap.
+        chosen = st.segmented_control(
+            "Show",
+            [ACTIONS, EXPERIMENTS, LOGS, NOTEBOOK],
+            default=ACTIONS,
+            required=True,
+            key=f"show-{run.id}",
+            label_visibility="collapsed",
+        )
+        if chosen == EXPERIMENTS:
+            experiments(engine, view)
+        elif chosen == LOGS:
+            logs(view)
+        elif chosen == NOTEBOOK:
+            page.notebook_tab(view)
+        else:
+            actions(engine, view)
+
+
+def actions(engine: Engine, view: queries.RunView) -> None:
+    """A round as a graph of its steps, and what the chosen step did."""
+    if not view.rounds:
+        st.text("No round has run yet. mlteam improve starts them.")
+        return
+    run_id = view.row.run.id
+    by_number = {one.number: one for one in view.rounds}
+    choice = st.selectbox(
+        "Round",
+        [LATEST, *by_number],
+        format_func=lambda one: (
+            f"Latest: {_round_name(view.rounds[0])}"
+            if one == LATEST
+            else _round_name(by_number[one])
+        ),
+        key=f"round-{run_id}",
+    )
+    one = by_number[choice] if isinstance(choice, int) else view.rounds[0]
+    theme = charts.DARK if st.context.theme.type == "dark" else charts.LIGHT
+    st.graphviz_chart(charts.flow(one.nodes, theme), width="stretch")
+    if one.proposal is not None:
+        block(f"{proposal_name(one.proposal)}: {one.proposal.hypothesis}")
+    step = st.segmented_control(
+        "What a step did",
+        [LATEST, *NODES],
+        format_func=lambda name: "Latest step" if name == LATEST else name,
+        default=LATEST,
+        required=True,
+        key=f"step-{run_id}",
+    )
+    name = _latest_step(one) if step in (LATEST, None) else step
+    fixed = sequence.criteria(view.entries)
+    ruling = one.node("decide").entries
+    rule = explain.rule(view.entries)
+    explained_ruling = explain.decision(ruling[-1], rule, fixed.metric) if ruling else None
+    page.node_output(engine, one, one.node(name), explained_ruling, driven=view.row.driven)
+
+
+def _round_name(one: RoundView) -> str:
+    if one.proposal is None:
+        return f"round {one.number}"
+    what = " (nomination)" if one.lead is not None and one.lead.nominates else ""
+    return f"round {one.number}, {proposal_name(one.proposal)}{what}"
+
+
+def _latest_step(one: RoundView) -> str:
+    """The one that runs, or else the last that ran."""
+    running = [node.name for node in one.nodes if node.status == "running"]
+    ran = [node.name for node in one.nodes if node.status not in ("not run", "waiting")]
+    return (running or ran or [NODES[0]])[-1]
+
+
+def experiments(engine: Engine, view: queries.RunView) -> None:
+    """The baseline, then each try and nomination in order, against the bar."""
+    if view.folds is None:
+        st.text("Nothing is cross-validated yet.")
+        return
+    fixed = sequence.criteria(view.entries)
+    scores = queries.fold_scores(view.fits)
+    items = sequence.sequence(view.loop, view.rounds, scores, fixed, view.folds.n_folds)
+    if not items:
+        st.text("There is no champion yet: the baseline is still being cross-validated.")
+        return
+
+    def score(item: sequence.Item) -> str:
+        # Only with every fold done: some folds are easier than others.
+        if not item.seeds:
+            return ""
+        loss = page.score(engine, view, item.experiment_id, fixed.metric, item.seeds).mean
+        return f"{mean_score(fixed.metric, np.array([loss])):.4f}"
+
+    st.dataframe(
+        [
+            {
+                "Round": "" if item.round is None else str(item.round),
+                "Experiment": item.name,
+                "What": item.what,
+                "Status": item.state,
+                fixed.metric: score(item),
+                "Gain": "" if item.gain is None else f"{item.gain:+.4f}",
+                "Fits": f"{item.fits} of {item.planned}",
+                "Changes": item.builds_on,
+                "Idea": item.idea,
+            }
+            for item in items
+        ],
+        hide_index=True,
+        height="content",
+    )
+    if fixed.bar is not None:
+        st.caption(
+            f"The bar is {fixed.bar:g}. A try is dropped only if its gain is below -{fixed.bar:g}. "
+            "A nomination is trained again with fresh seeds and must pass the gate."
+        )
+    ruled = explain.campaign(view.rounds, fixed.metric)
+    if ruled and fixed.bar is not None:
+        page.draw_chart(charts.tries, ruled, fixed.bar, fixed.metric)
+    elif ruled:
+        page.draw_chart(charts.campaign, ruled, fixed.min_gain, fixed.metric)
+
+
+def logs(view: queries.RunView) -> None:
+    """What happened lately, and the running job's own log."""
+    st.text("Activity")
+    with st.container(height=260, autoscroll=True, border=False):
+        lines = [f"{one.at.astimezone():%H:%M:%S}  {one.text}" for one in view.activity]
+        block("\n".join(lines) or "Nothing yet.")
+    job = view.jobs[-1] if view.jobs else None
+    if job is None:
+        doing = "No command is running it." if view.current is None else view.current.doing
+        st.text(f"No job of the run has a log now. {doing}")
+        return
+    st.text(f"Job log: {job.label}")
+    try:
+        text = page.live_log(load_settings(), view, job)
+    except MlteamError as error:
+        text = f"The log cannot be read: {error}"
+    with st.container(height=260, autoscroll=True, border=False):
+        block(text)
 
 
 def facts(view: queries.RunView) -> list[tuple[str, str]]:
@@ -188,8 +352,9 @@ def facts(view: queries.RunView) -> list[tuple[str, str]]:
         found.append(("Doing", view.current.doing))
     if view.jobs:
         found.append(("Fit", view.jobs[-1].label))
-    ruled = next((one for one in view.rounds if one.outcome is not None), None)
-    if ruled is not None and ruled.outcome is not None:
+    undecided = (None, Outcome.PENDING, Outcome.RUNNING)
+    ruled = next((one for one in view.rounds if one.outcome not in undecided), None)
+    if ruled is not None:
         name = "" if ruled.proposal is None else f", {proposal_name(ruled.proposal)}"
         outcome = str(ruled.outcome).replace("_", " ")
         found.append(("Last ruling", f"round {ruled.number}{name}: {outcome}"))
@@ -205,4 +370,5 @@ def facts(view: queries.RunView) -> list[tuple[str, str]]:
 
 
 if __name__ == "__main__":
+    loading.empty()
     main()
