@@ -618,6 +618,7 @@ class Score(Base):
     __tablename__ = "scores"
     __table_args__ = (
         CheckConstraint("split IN ('validation', 'test')", name="ck_scores_split"),
+        CheckConstraint("split = 'test' OR NOT of_baseline", name="ck_scores_baseline_on_test"),
         Index(
             "uq_scores_one_validation_score",
             "run_id",
@@ -633,6 +634,10 @@ class Score(Base):
     data_hash: Mapped[str] = mapped_column(Text)
     package: Mapped[str] = mapped_column(Text)
     metric: Mapped[str] = mapped_column(Text, primary_key=True)
+    # On the test set, a retrieval run has its baseline scored next to its champion.
+    of_baseline: Mapped[bool] = mapped_column(
+        primary_key=True, default=False, server_default=text("false")
+    )
     value: Mapped[float] = mapped_column(Double)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # On the test set, the loss of each row, in the order of the sealed file, so that two champions

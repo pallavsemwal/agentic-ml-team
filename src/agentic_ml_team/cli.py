@@ -52,6 +52,7 @@ from agentic_ml_team.spend import Caps, gpu_seconds
 from agentic_ml_team.store import (
     ACTIVE,
     Champion,
+    EvaluationRules,
     Experiment,
     Outcome,
     Run,
@@ -798,11 +799,10 @@ def final_test(
         Path | None,
         typer.Option(
             exists=True,
-            dir_okay=False,
             resolve_path=True,
             help="The runs' data file. Needed once for each champion, the baseline included, to "
             "train it on every development row first. Not needed for a run that was not "
-            "cross-validated.",
+            "cross-validated. For retrieval runs, their data folder, which is always needed.",
         ),
     ] = None,
 ) -> None:
@@ -810,39 +810,55 @@ def final_test(
 
     You approve each of them first, for exactly the runs named. They are scored together, or none
     is. After that the test set stays closed, also for other runs on the same data.
+
+    A retrieval run has its baseline scored next to its champion, and one approval covers both.
     """
     with _explain_errors():
         # Imported late because the numeric libraries are slow to load.
+        from agentic_ml_team import retrieval_final
         from agentic_ml_team.metrics import direction
         from agentic_ml_team.refit import score_champions
 
         settings = load_settings()
         _announce(settings)
         engine = _engine()
-        executor = _executor(settings, engine)
         with Session(engine) as session:
-            found = [_find_run(session, name).id for name in runs]
+            named = [_find_run(session, name) for name in runs]
+            found = [run.id for run in named]
+            retrieval = any(_of_queries(session, run) for run in named)
+        executor = _executor(settings, engine, neural=retrieval)
         records = [executor.refresh(run_id) for run_id in found]
-        scores = score_champions(
-            engine,
-            executor,
-            _evaluator(settings),
-            settings.evaluation_dir.resolve(),
-            runs=records,
-            data=data,
-            limits=_limits(settings),
-            say=typer.echo,
-            waiting=_say_waiting,
-        )
+        folder = settings.evaluation_dir.resolve()
+        if retrieval:
+            tuned = _fine_tune(settings, _fine_tune_settings(settings))
+            scores = retrieval_final.score_champions(
+                engine, executor, _evaluator(settings), tuned.encoder, folder,
+                runs=records, data=data, limits=tuned.limits, say=typer.echo, waiting=_say_waiting,
+            )  # fmt: skip
+        else:
+            scores = score_champions(
+                engine, executor, _evaluator(settings), folder,
+                runs=records, data=data, limits=_limits(settings),
+                say=typer.echo, waiting=_say_waiting,
+            )  # fmt: skip
         for record in records:
             if len(records) > 1:
                 typer.echo(f"Run {record.run_key}")
             for score in scores:
                 if score.run_id == record.id:
                     better = f"{direction(score.metric)} is better"
-                    typer.echo(f"{score.metric} on test: {score.value:.6g} ({better})")
+                    of = ("Baseline: " if score.of_baseline else "Champion: ") if retrieval else ""
+                    typer.echo(f"{of}{score.metric} on test: {score.value:.6g} ({better})")
         for record in records:
             executor.try_publish(record)
+
+
+def _of_queries(session: Session, run: Run) -> bool:
+    """Whether the run is a retrieval run. One on data that is not frozen is refused later."""
+    from agentic_ml_team.query_folds import is_retrieval
+
+    rules = session.get(EvaluationRules, run.data_hash)
+    return rules is not None and is_retrieval(rules)
 
 
 RequestId = Annotated[
