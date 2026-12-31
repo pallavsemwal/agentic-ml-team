@@ -660,9 +660,12 @@ class Executor:
             # Test scores may be of the champion's own package, and are of one opening only.
             counts = or_(Score.package == run.package, Score.split == "test")
             # Without the losses of the test rows, which stay in Postgres.
-            columns = select(Score.split, Score.metric, Score.value)
+            columns = select(Score.split, Score.metric, Score.value, Score.of_baseline)
             recorded = session.execute(columns.where(Score.run_id == run.id, counts))
-            scores = {f"{score.split}_{score.metric}": score.value for score in recorded}
+            scores = {}
+            for score in recorded:
+                whose = "baseline_" if score.of_baseline else ""
+                scores[f"{score.split}_{whose}{score.metric}"] = score.value
         self._tracker.publish(run, self._output(run), scores)
 
     def try_publish(self, run: Run) -> None:

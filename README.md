@@ -110,8 +110,8 @@ it in the brief either.
 4.0), with no key: 57,638 finance passages and 6,648 questions, for retrieval. It is checked against a
 known hash and becomes Parquet files in `data/fiqa/`: `corpus`, `queries` (with each query's split) and
 `relevance_train`, `relevance_dev` and `relevance_test`. The last one is the sealed test set's answers,
-so no job is ever given this folder. Of the commands below, `freeze`, `run`, `noise`, `diagnose` and
-`improve` support retrieval data; `test` does not yet:
+so no job is ever given this folder. Of the commands below, `freeze`, `run`, `noise`, `diagnose`,
+`improve` and `final-test` support retrieval data; `test` does not yet:
 
 ```sh
 uv run mlteam freeze --data data/fiqa --metric ndcg_at_10
@@ -568,6 +568,20 @@ uv run mlteam final-test <run> <run>                # scores them all, or none
 All of them must have used the same data. An approval is for exactly this list and these packages.
 With another list, or once a run has a new champion, you are asked about every run again.
 
+**A retrieval run** has its baseline scored next to its champion, so that one opening compares them.
+Give `--data` with the run's data folder each time:
+
+```sh
+uv run mlteam final-test <run> --data data/fiqa  # fine-tunes both on all development queries, and asks
+uv run mlteam approve <run>                      # one approval, for both models
+uv run mlteam final-test <run> --data data/fiqa  # scores both on nDCG@10 and recall@100
+```
+
+If the champion is the baseline, it is scored alone. The approval covers each model's encoder package
+and the weights that training left. The test queries' text reaches the two encoder packages only after
+you approve, and their labels never leave mlteam. MLflow gets the baseline's scores as
+`test_baseline_<metric>`.
+
 If a package fails before giving a score, nothing is recorded for any of them, the approvals still
 stand and the test set stays sealed. Data that was scored before mlteam could take several runs
 counts as opened.
@@ -781,6 +795,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/query_folds.py` | Folds over queries, the sealed test queries, and what a fit gets of them |
 | `src/agentic_ml_team/retrieval_metrics.py` | nDCG@10 and recall@100 for each query |
 | `src/agentic_ml_team/retrieval_cv.py` | The same for a fine-tune over query folds, and the untrained reference |
+| `src/agentic_ml_team/retrieval_final.py` | The final test of a fine-tune, next to the run's baseline |
 | `src/agentic_ml_team/noise.py` | Row and seed noise of per-row losses |
 | `src/agentic_ml_team/approvals.py` | Approval requests and the user's decisions |
 | `src/agentic_ml_team/store.py` | Postgres persistence |

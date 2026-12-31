@@ -4,6 +4,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 from uuid import UUID
 
 import numpy as np
@@ -307,11 +308,41 @@ def latest_champion(session: Session, run_id: UUID) -> Champion | None:
 
 
 @dataclass(frozen=True)
+class Tested:
+    """A model's scores on the test set, by metric."""
+
+    package: str
+    measured: dict[str, Measured]
+    of_baseline: bool = False
+
+
+class Models(Protocol):
+    """A run's models that this module cannot score by itself (``retrieval_final``)."""
+
+    @property
+    def champion(self) -> int: ...
+
+    def scoring(self) -> Scoring:
+        """What the user has to approve, which covers all of them."""
+
+    def measure(self, sealed: pa.Table) -> list[Tested]:
+        """Score each on the sealed test set, with its labels."""
+
+
+@dataclass(frozen=True)
 class Entry:
-    """A run to be scored on the test set: its champion's refit, or without one its own package."""
+    """A run to be scored on the test set: its champion's refit, its ``models``, or without either
+    its own package.
+    """
 
     run: Run
     refit: Refit | None = None
+    models: Models | None = None
+
+    @property
+    def champion(self) -> int | None:
+        tested = self.models or self.refit
+        return None if tested is None else tested.champion
 
 
 @contextmanager
@@ -432,18 +463,24 @@ def score_test_set(
         scores = []
         for entry, scored in zip(entries, packages, strict=True):
             with naming(entry.run, len(entries)):
-                measured = _measure(evaluator, table, locked, scored.package, entry.refit)
+                if entry.models is not None:
+                    tested = entry.models.measure(table)
+                else:
+                    measured = _measure(evaluator, table, locked, scored.package, entry.refit)
+                    tested = [Tested(scored.package, measured)]
             scores += [
                 Score(
                     run_id=entry.run.id,
                     split=Split.TEST.value,
                     data_hash=data_hash,
-                    package=scored.package,
+                    package=one.package,
                     metric=metric,
+                    of_baseline=one.of_baseline,
                     value=found.value,
                     row_losses=None if found.losses is None else found.losses.tolist(),
                 )
-                for metric, found in measured.items()
+                for one in tested
+                for metric, found in one.measured.items()
             ]
         # Postgres takes test scores only in the transaction that made the opening.
         session.add(Opening(data_hash=data_hash))
@@ -455,7 +492,7 @@ def score_test_set(
 def _check_champion(session: Session, entry: Entry) -> None:
     champion = latest_champion(session, entry.run.id)
     number = None if champion is None else champion.number
-    if number != (None if entry.refit is None else entry.refit.champion):
+    if number != entry.champion:
         which = "none" if number is None else f"champion {number}"
         raise ScoringError(
             f"{which} is this run's champion now, and the model package is of another. "
@@ -464,6 +501,8 @@ def _check_champion(session: Session, entry: Entry) -> None:
 
 
 def _package_to_score(entry: Entry) -> Scoring:
+    if entry.models is not None:
+        return entry.models.scoring()
     refit = entry.refit
     if refit is None:
         return Scoring(entry.run.id, _package_of(entry.run))
@@ -490,11 +529,14 @@ def _refuse_if_opened(session: Session, data_hash: str) -> None:
     if session.get(Opening, data_hash) is None:
         return
     scores = session.execute(
-        select(Score.run_id, Score.metric, Score.value)
+        select(Score.run_id, Score.metric, Score.value, Score.of_baseline)
         .where(Score.data_hash == data_hash, Score.split == Split.TEST.value)
-        .order_by(Score.run_id, Score.metric)
+        .order_by(Score.run_id, Score.of_baseline, Score.metric)
     )
-    found = "; ".join(f"{metric} {value:.6g} for run {run_id}" for run_id, metric, value in scores)
+    found = "; ".join(
+        f"{metric} {value:.6g} for {'the baseline of ' if of_baseline else ''}run {run_id}"
+        for run_id, metric, value, of_baseline in scores
+    )
     raise ScoringError(
         f"this data's test set was already scored, and that happens only once: {found}"
     )

@@ -48,6 +48,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `scoring.py` | Freezes the rules; records validation scores, and the test scores of the one opening |
 | `cross_validation.py` | Fits and scores every fold and seed; lineage and champion 1 |
 | `retrieval_cv.py` | The same for a fine-tune over query folds; the untrained reference |
+| `retrieval_final.py` | The final test of a retrieval run: its champion and its baseline, in one opening |
 | `noise.py` | Row noise, seed noise and standard error |
 | `thresholds.py` | The smallest gain and guard limits from a dataset's seed noise |
 | `metrics.py` | `METRICS`, those that data is frozen with: accuracy, f1_macro, roc_auc, mae, rmse. `PLUGINS`, those that the gate can use: a loss for each row, query or fold |

@@ -43,6 +43,7 @@ from agentic_ml_team.cross_validation import invalid_fit, suits, without_dropped
 from agentic_ml_team.evaluator import Evaluator
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.frozen import development_folds, require_rules
+from agentic_ml_team.query_folds import is_retrieval
 from agentic_ml_team.run_key import hash_data
 from agentic_ml_team.scoring import Entry, Refit, ScoringError
 from agentic_ml_team.spec import DroppedColumn, TrainingSettings
@@ -100,10 +101,11 @@ def score_champions(
     limits: Limits,
     say: Callable[[str], None],
     waiting: Callable[[], None],
+    entry: Callable[[Run], Entry] | None = None,
 ) -> list[Score]:
     """Score the champions of runs on the same data on its sealed test set, in its one opening, if
     the user approved that. ``data`` is needed for a refit, so not once each is done, or for a run
-    without a champion.
+    without a champion. ``entry`` makes a run ready in another way (``retrieval_final``).
     """
     scoring.check_sealed(engine, evaluation_dir, runs)
     with ExitStack() as locks:
@@ -122,6 +124,9 @@ def score_champions(
             if len(runs) > 1:
                 say(f"Run {run.run_key}")
             with scoring.naming(run, len(runs)):
+                if entry is not None:
+                    entries.append(entry(run))
+                    continue
                 refit = _refit(engine, executor, evaluation_dir, run, data, limits, say)
             entries.append(Entry(run, refit))
         return scoring.score_test_set(engine, evaluation_dir, evaluator, entries)
@@ -142,6 +147,8 @@ def _require_cross_validated(engine: Engine, run: Run) -> None:
     with Session(engine) as session:
         if scoring.latest_champion(session, run.id) is not None:
             return
+        if is_retrieval(require_rules(session, run.data_hash)):
+            raise ScoringError(NOT_CROSS_VALIDATED)  # Its own package is the untrained model.
         # As the graph decides whether a run is cross-validated.
         trained = session.get(Training, jobs.current(session, run.id).attempt.id) is not None
         if trained and suits(require_rules(session, run.data_hash).metric):
