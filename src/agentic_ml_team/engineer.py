@@ -513,7 +513,7 @@ def champion_files(
     """The files that the champion was cross-validated with, but for the seed. A baseline's are
     made again, with the ``limits`` of every training job, and must have the hash of what ran.
     """
-    built = _builds(session, experiment_id)
+    built = builds_of(session, experiment_id)
     if built and built[-1].package is not None:
         return dict(built[-1].files)
     training = session.scalar(
@@ -580,7 +580,7 @@ def _record_experiment(session: Session, run: Run, record: ProposalRecord) -> Ex
     return experiment
 
 
-def _builds(session: Session, experiment_id: UUID) -> list[Build]:
+def builds_of(session: Session, experiment_id: UUID) -> list[Build]:
     """The experiment's tries, oldest first."""
     return list(
         session.scalars(
@@ -595,13 +595,13 @@ def _builds(session: Session, experiment_id: UUID) -> list[Build]:
 
 def _tries(engine: Engine, experiment_id: UUID) -> list[Build]:
     with Session(engine) as session:
-        return _builds(session, experiment_id)
+        return builds_of(session, experiment_id)
 
 
 def built(session: Session, experiment_id: UUID) -> Candidate:
     """The candidate of a build that worked, whatever became of the experiment since."""
     experiment = session.get_one(Experiment, experiment_id)
-    last = _builds(session, experiment_id)[-1]
+    last = builds_of(session, experiment_id)[-1]
     assert last.package is not None, "the build did not work"
     return Candidate(experiment_id, experiment.status, last.package, last.files, last.diff)
 
@@ -659,7 +659,7 @@ def _earlier(engine: Engine, record: ProposalRecord) -> list[dict[str, str]]:
         ).scalars()
         earlier = []
         for experiment in found:
-            if not (builds := _builds(session, experiment.id)):
+            if not (builds := builds_of(session, experiment.id)):
                 continue
             last = builds[-1]
             told = {
@@ -779,7 +779,7 @@ def _record_success(
 ) -> None:
     with Session(engine) as session, session.begin():
         lock_run(session, work.run.id)
-        repairs = sum(b.problem is not None for b in _builds(session, work.experiment.id))
+        repairs = sum(b.problem is not None for b in builds_of(session, work.experiment.id))
         session.get_one(Build, tried.attempt_id).package = package
         experiment = session.get_one(Experiment, work.experiment.id)
         experiment.status = Outcome.PENDING  # Until its cross-validation.
