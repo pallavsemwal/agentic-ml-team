@@ -464,3 +464,39 @@ def test_group_and_champion_charts() -> None:
     crowned = [(1, at(0), charts.Bar(0.5, 0.01)), (2, at(60), charts.Bar(0.45, 0.01))]
     rows = values(charts.champions(crowned, "log_loss", charts.LIGHT))
     assert [row["label"] for row in rows[:2]] == ["Champion 1", "Champion 2"]
+
+
+def test_a_try_and_its_nomination_are_two_rounds_of_one_experiment() -> None:
+    def numbered(id: int, found: Found) -> Found:
+        found.entry.id = id
+        return found
+
+    kept, accepted = (
+        entry("decide", round=1, decision="keep", flag="above", margin=0.01),
+        entry("decide", round=2, decision="accept"),
+    )
+    kept.entry.status, accepted.entry.status = Outcome.EVALUATED, Outcome.ACCEPTED
+    nominated = picked("P1", round=2)
+    nominated.entry.details |= {
+        "lead": {"action": "nominate", "proposal_id": "P1", "reason": "r"}, "shadow": None,
+    }  # fmt: skip
+    entries = [
+        numbered(1, picked("P1")),
+        numbered(2, entry("score", round=1, seeds=[0])),
+        numbered(3, kept),
+        numbered(4, entry("critique", concerns=[])),
+        numbered(5, nominated),
+        numbered(6, entry("score", round=2, seeds=[5, 6])),
+        numbered(7, accepted),
+        numbered(8, entry("critique", concerns=[{}])),
+    ]
+    steps = in_order(*(step(name) for name in (*ROUND, "lead", "score", "decide", "critique")))
+    second, first = rounds.rounds(records(steps, entries=entries), driven=False, now=at(1000))
+    assert (first.outcome, second.outcome) == (Outcome.EVALUATED, Outcome.ACCEPTED)
+    assert first.node("decide").note == "alive, above the bar"
+    assert second.node("decide").note == "accepted"
+    assert (first.node("score").note, second.node("score").note) == ("1 seed", "2 seeds")
+    assert (first.node("critique").note, second.node("critique").note) == (
+        "0 concerns", "1 concern",
+    )  # fmt: skip
+    assert second.node("lead").note == "nominated P1"

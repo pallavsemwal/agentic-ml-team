@@ -46,6 +46,15 @@ def _lines(options: Mapping[Any, str]) -> str:
 
 def propose_prompt(facts: dict[str, Any], history: str, ideas: str, least: int, most: int) -> str:
     """The proposer's. The arguments are those of ``proposer.prompt``."""
+    builds_on = "- builds_on: null, as every change is to the champion.\n"
+    if "live_tries" in facts:
+        builds_on = (
+            "- builds_on: null to change the champion, or the ID of a live try, such as P2, to "
+            "make the change on top of that one. live_tries has them: each was scored with few "
+            "seeds and was not clearly worse than the champion. Its gain may be luck. Build on "
+            "one if your change goes well with it, or to find out whether its gain "
+            "holds with more of the same idea.\n"
+        )
     return (
         "You are the proposer of an ML team that improves a champion embedding model one change at "
         "a time. The diagnosis below says on which questions the champion does worst. Propose from "
@@ -72,6 +81,7 @@ def propose_prompt(facts: dict[str, Any], history: str, ideas: str, least: int, 
         "hypothesis says why the change helps there too.\n"
         "- reason: why you chose this change over others that you considered, in one or two short "
         "sentences. Do not repeat the hypothesis.\n"
+        f"{builds_on}"
         "Keep every text to one or two short sentences. Write the reply as compact JSON: on one "
         "line, without indentation or line breaks.\n\n"
         "How to choose:\n"

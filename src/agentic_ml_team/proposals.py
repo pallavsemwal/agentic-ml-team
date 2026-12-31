@@ -26,8 +26,8 @@ Whatever starts a proposal's experiment must set its ``experiment_id`` in the sa
 import hashlib
 import json
 import re
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from decimal import ROUND_UP, Decimal
 from enum import StrEnum
 from typing import Annotated, Any, Literal, overload
@@ -317,6 +317,8 @@ class ReasonedNeuralDraft(NeuralDraft):
     """The same for an embedding model."""
 
     reason: Reason
+    # The live try that it changes, such as P2. None: the champion.
+    builds_on: str | None = None
 
 
 # What it leads to.
@@ -388,6 +390,8 @@ class NeuralRules:
     """The same for an embedding model. What it may choose from is in the changes' own types."""
 
     findings: frozenset[str] = frozenset()
+    # The live tries that a proposal may build on, by proposal ID.
+    bases: Mapping[str, "Parent"] = field(default_factory=dict)
 
 
 AnyRules = Rules | NeuralRules
@@ -406,6 +410,18 @@ class Proposal:
     gated_actions: frozenset[GatedAction] = frozenset()
     # The earlier proposal it repeats, exactly or nearly. It is then refused for good.
     repeats: str | None = None
+
+
+def base_of(draft: Draft, champion: Parent, rules: AnyRules) -> Parent:
+    """What the draft changes: the champion, or the live try that it names."""
+    name = draft.builds_on if isinstance(draft, ReasonedNeuralDraft) else None
+    if name is None:
+        return champion
+    bases = rules.bases if isinstance(rules, NeuralRules) else {}
+    if name not in bases:
+        known = f"one of the live tries, {', '.join(bases)}, or null" if bases else "null"
+        raise ValueError(f"builds_on is {name}, but it must be {known}")
+    return bases[name]
 
 
 def check(parent: Parent, rules: AnyRules) -> Callable[[Draft], None]:
@@ -435,7 +451,7 @@ def apply(draft: Draft, parent: Parent, rules: AnyRules) -> AnyConfig:
             raise ValueError("change must be one for a model of a table")
         after = _apply_to_table(draft.change, parent.config, rules)
     if after == parent.config:
-        raise ValueError("the change changes nothing: the champion already has it")
+        raise ValueError("the change changes nothing: what it builds on already has it")
     return after
 
 
@@ -687,15 +703,17 @@ def record(
     if earlier := recorded(session, run_id, round=round, turn=turn):
         return earlier
     parent = load_parent(session, run)
-    configs = [apply(draft, parent, rules) for draft in drafts]
+    bases = [base_of(draft, parent, rules) for draft in drafts]
+    configs = [apply(draft, base, rules) for draft, base in zip(drafts, bases, strict=True)]
     last = session.scalar(
         select(func.max(ProposalRecord.number)).where(ProposalRecord.run_id == run_id)
     )
-    for number, (draft, config) in enumerate(zip(drafts, configs, strict=True), (last or 0) + 1):
-        key = fingerprint(draft, parent, rules)
+    made_of = zip(drafts, bases, configs, strict=True)
+    for number, (draft, base, config) in enumerate(made_of, (last or 0) + 1):
+        key = fingerprint(draft, base, rules)
         repeated, why = None if key is None else _find_repeated(session, run_id, key), None
         if repeated is None:
-            repeated, why = _find_nearly_repeated(session, run_id, draft, config, parent)
+            repeated, why = _find_nearly_repeated(session, run_id, draft, config, base)
         row = ProposalRecord(
             id=uuid4(),
             run_id=run_id,
@@ -703,6 +721,7 @@ def record(
             round=round,
             turn=turn,
             parent_id=parent.experiment_id,
+            base_id=None if base is parent else base.experiment_id,
             type=draft.change.type,
             hypothesis=draft.hypothesis,
             draft=draft.model_dump(include=set(Draft.model_fields)),
@@ -747,6 +766,11 @@ def recorded(session: Session, run_id: UUID, *, round: int, turn: int) -> list[P
         .order_by(ProposalRecord.number)
     )
     return [as_proposal(session, row) for row in rows]
+
+
+def built_on(row: ProposalRecord) -> UUID:
+    """The experiment whose code and settings the proposal changes."""
+    return row.base_id or row.parent_id
 
 
 def still_open(session: Session, run_id: UUID) -> list[Proposal]:
@@ -834,7 +858,7 @@ def _find_nearly_repeated(
     """The first such proposal that the draft nearly repeats, and why it counts as the same."""
     same_type = _standing(run_id).where(ProposalRecord.type == draft.change.type)
     for row, status in session.execute(same_type):
-        same_champion = row.parent_id == parent.experiment_id
+        same_champion = built_on(row) == parent.experiment_id
         why = None
         if isinstance(config, NeuralConfig):
             in_words = isinstance(draft.change, NeuralOtherChange)
@@ -901,9 +925,10 @@ def ideas(session: Session, run_id: UUID) -> list[Idea]:
         if status is None and not current:
             continue
         outcome = notebook.MEANING[status or Outcome.PENDING]
-        judged = status in (Outcome.ACCEPTED, Outcome.REJECTED)
+        # A live try has a score, though no rule has judged it.
+        tried = status in (Outcome.ACCEPTED, Outcome.REJECTED, Outcome.EVALUATED)
         old = not current and status != Outcome.ACCEPTED
-        found.append(Idea(_name(row), row.draft["change"], outcome, not judged, old))
+        found.append(Idea(_name(row), row.draft["change"], outcome, not tried, old))
     return found
 
 

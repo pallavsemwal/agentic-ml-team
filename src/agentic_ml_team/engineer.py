@@ -441,6 +441,7 @@ class Work:
     record: ProposalRecord
     draft: Draft
     experiment: Experiment
+    # The files that it changes: the champion's, or those of the live try that it builds on.
     champion: dict[str, str]
     # The champion's, with the candidate's settings.
     start: dict[str, str]
@@ -523,14 +524,15 @@ def _begin(
             experiment = session.get_one(Experiment, record.experiment_id)
         if experiment is None:
             _check_allowed(session, run, record, name, draft, approved)
+        base = proposals.built_on(record)
         unfinished = experiment is None or experiment.status == Outcome.RUNNING
-        by_agent = task.needs_agent(record, proposals.config_of(session, run, record.parent_id))
+        by_agent = task.needs_agent(record, proposals.config_of(session, run, base))
         if unfinished and by_agent and not executor.sandboxed:
             raise NotBuildable(
                 f"{name} needs code written by an agent, and that runs only in a sandbox: "
                 "set MLTEAM_WORKER_BACKEND=docker (ADR 0011)"
             )
-        champion = task.champion(session, run, record.parent_id)
+        champion = task.champion(session, run, base)
         start = task.start(champion, record)
         if experiment is None:
             experiment = _record_experiment(session, run, record)

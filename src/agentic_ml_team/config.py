@@ -72,6 +72,13 @@ class Settings(BaseSettings):
     threshold_floor: float = Field(default=0.0005, ge=0, allow_inf_nan=False)
     threshold_min_seeds: int = Field(default=5, ge=2)
 
+    # A campaign on a retrieval run (`acceptance.Exploration`; ADR 0007): whether proposals are
+    # tries, which only a nomination brings before the acceptance rule. A try is flagged against
+    # `explore_margin`, in units of the primary metric, and dropped if it is worse by more than
+    # that. Unset, it is the smallest gain, which comes from the measured noise.
+    explore: bool = True
+    explore_margin: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
     # The most entries `mlteam notebook search` shows.
     notebook_limit: int = Field(default=50, ge=1)
     # Where the champion fails (`diagnostics`), measured on `primary_metric`. Groups of fewer rows

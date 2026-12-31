@@ -124,6 +124,25 @@ def test_dropped_change_was_measured_on_the_first_seeds_only() -> None:
     assert [check.passed for check in found.checks] == [False]
 
 
+@pytest.mark.parametrize(
+    ("ruled", "flag", "mean", "headline"),
+    [
+        ("keep", "within", -0.001, "A live try, within the bar of 0.0026: log loss rose by 0.001"),
+        ("keep", "above", 0.02, "A live try, above the bar of 0.0026: log loss fell by 0.02"),
+        ("drop", "below", -0.02, "Dropped early: log loss rose by 0.02 on the first seed."),
+    ],
+)
+def test_a_try_is_explained_against_its_bar(
+    ruled: str, flag: str, mean: float, headline: str
+) -> None:
+    gains = {"log_loss": {"mean": mean}}
+    made = entry("decide", decision=ruled, flag=flag, margin=0.0026, seeds=[0], gains=gains)
+    found = explain.decision(made.entry, None, "log_loss")
+    assert found.headline.startswith(headline)
+    [check] = found.checks
+    assert (check.passed, check.needed) == (ruled == "keep", "worse by 0.0026 at most")
+
+
 def test_ruling_that_cannot_be_explained_says_so() -> None:
     found = explain.decision(entry("decide", decision="accept").entry, None, "log_loss")
     assert "no numbers" in found.headline and not found.checks

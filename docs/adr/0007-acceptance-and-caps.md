@@ -1,6 +1,6 @@
 # 0007 Acceptance rule, approval gates and spend caps
 
-Status: accepted (Dec 18, 2026); acceptance rule replaced (Dec 23, 2026, planning doc D-002: 6.1b, decided in 6.3); `min_gain` and guard limits measured per dataset (Dec 28, 2026, #127), from at least 5 seeds and again after a leak is dropped (Dec 30, 2026, #135)
+Status: accepted (Dec 18, 2026); acceptance rule replaced (Dec 23, 2026, planning doc D-002: 6.1b, decided in 6.3); `min_gain` and guard limits measured per dataset (Dec 28, 2026, #127), from at least 5 seeds and again after a leak is dropped (Dec 30, 2026, #135); retrieval campaigns explore, and only nominations are judged (Dec 31, 2026, #183)
 
 ## Acceptance rule
 
@@ -49,6 +49,17 @@ What replaces them, and when they are fixed (#135):
 - The measured limits are fixed after the audit and any rescoring, when round 1 begins. The campaign keeps them in its state and in the notebook, and later changes of the stored ones do not touch it.
 - What the user sets is compared from the campaign's start. A change is refused during the audit's pause too: the audit and the rescoring show scores, and a limit chosen after seeing them is not fixed in advance.
 - A campaign from before #135 has only the resolved criteria. If it had reached round 1 it keeps them. If it was still paused in the audit, it fixes them as above, and the limits may be set by hand then, as its baseline may have had too few seeds.
+
+Exploring (`acceptance.Exploration`, `exploring.py`, #183), for campaigns on a retrieval run only:
+
+- A proposal is a try. It runs the first seeds, and no rule accepts it. Its gain is flagged above, within or below a margin: `explore_margin`, by default `min_gain`. Below, which means worse by more than the margin, it is dropped. Any other stays alive while its champion stands, also with a gain below zero or a guard over its limit, which is only noted.
+- A try is compared with the champion's mean over all its seeds, and not with the same seed. One seed of the champion is noisier, and the first seed of a champion that was a try helped to choose it.
+- The lead may nominate a live try. It is trained again on every fold, with as many seeds as the baseline has and that neither the baseline nor any try used: seeds 5 to 9 after 0 to 4. The rule above then judges those fits alone, unchanged. The seed of the try does not count, as the try was chosen for it.
+- The nomination's seeds are paired with the baseline's in order (5 with 0, and so on). A seed does nothing alike in two recipes, so this is as good as the same seeds, and the baseline need not be trained again. A later champion has the fresh seeds itself.
+- `accept_t` is still shared over `max_proposals`, although only nominations are tested, so it is stricter than it has to be.
+- A live try uses one of `max_proposals` and leaves `no_progress_limit` as it is. When either ends the campaign, the lead may still nominate live tries first.
+- A proposal may build on a live try (`proposals.base_id`). It is compared with the champion all the same.
+- `explore` and `explore_margin` are fixed when round 1 begins, like the other criteria. A campaign from before #183 goes on without exploring.
 
 Rerun tolerance: 1% relative (config).
 

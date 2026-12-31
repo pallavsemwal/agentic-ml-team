@@ -456,8 +456,13 @@ def proposals_table(one: rounds.RoundView, node: rounds.NodeView) -> None:
 
 
 def picks(one: rounds.RoundView) -> None:
-    if one.lead is None or one.shadow is None:
+    if one.lead is None:
         st.write("No pick is recorded: nothing was allowed, or the step has not finished.")
+        return
+    if one.shadow is None:
+        said = "nominated " if one.lead.nominates else ""
+        st.text(f"The lead: {said}{one.lead.proposal or 'stop'}")
+        block(one.lead.reason)
         return
     named = (("The lead", one.lead), ("The shadow rule, which runs nothing", one.shadow))
     for column, (who, pick) in zip(st.columns(2), named, strict=True):

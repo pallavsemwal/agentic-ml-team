@@ -261,7 +261,10 @@ def choices(session: Session, run_id: UUID) -> list[Chosen]:
                 found.append(Chosen(current, "Proposer", name, reason))
         elif step == "lead" and "lead" in details:
             current, lead = details["round"], details["lead"]
-            found.append(Chosen(current, "Lead", lead["proposal_id"] or "stop", lead["reason"]))
+            what = lead["proposal_id"] or "stop"
+            if lead.get("action") == "nominate":
+                what = f"nominate {what}"
+            found.append(Chosen(current, "Lead", what, lead["reason"]))
         elif step == "build" and "reason" in details:
             found.append(Chosen(current, "ML engineer", details["proposal"], details["reason"]))
     return found

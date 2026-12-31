@@ -400,6 +400,11 @@ class ProposalRecord(Base):
     parent_id: Mapped[UUID] = mapped_column(
         ForeignKey("experiments.id", name="fk_proposals_parent_id")
     )
+    # The live try whose code and settings it changes, if it builds on one and not on the champion.
+    # It is still compared with the champion.
+    base_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("experiments.id", name="fk_proposals_base_id")
+    )
     type: Mapped[str] = mapped_column(Text)
     hypothesis: Mapped[str] = mapped_column(Text)
     # What the agent handed back, and the configuration it leads to.
