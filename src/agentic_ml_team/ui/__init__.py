@@ -1,5 +1,12 @@
-"""The local pages. ``dashboard`` is what ``mlteam ui`` opens: what each run does, and the user's
-answers to requests, which are operator commands like those of the CLI (D-006).
+"""The dashboard (``mlteam ui``): a FastAPI backend, and the React app in ``frontend/``.
 
-``page`` is the debug page (``mlteam ui --debug``). It only reads, and draws what ``queries`` finds.
+- ``server`` puts them together and guards them: this computer only, with the key of this start.
+- ``reads`` has every GET, on a connection that Postgres keeps from writing. ``views`` and
+  ``history`` turn what ``queries`` finds into the replies, with ``rounds``, ``sequence``,
+  ``explain``, ``live``, ``charts`` and ``code_view``.
+- ``writes`` has every POST: the user's answers to requests, which are operator commands like those
+  of the CLI (D-006), and the commands that it hands to ``launcher``.
+- ``build`` builds the app when its source has changed.
+
+Reads and writes are two routers, so that one can be served without the other.
 """

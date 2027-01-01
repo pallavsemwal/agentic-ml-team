@@ -1,11 +1,9 @@
 """Command-line entry point."""
 
 import getpass
-import os
 import secrets
 import socket
 import subprocess
-import sys
 import threading
 import webbrowser
 from collections.abc import Callable, Iterator
@@ -81,9 +79,6 @@ class GpuBackend(StrEnum):
     LOCAL = "local"
     MODAL = "modal"
 
-
-# Where the dashboard finds the key that its link must have.
-UI_KEY = "MLTEAM_UI_KEY"
 
 app = typer.Typer(
     help="Agentic ML Team.", no_args_is_help=True, pretty_exceptions_show_locals=False
@@ -1032,49 +1027,37 @@ def publish(run: RunName) -> None:
 @app.command()
 def ui(
     port: Annotated[int, typer.Option(min=1024, max=65535, help="Port on this computer.")] = 8501,
-    debug: Annotated[
-        bool,
-        typer.Option("--debug", help="Open the read-only debug page instead, with every detail."),
-    ] = False,
 ) -> None:
-    """Open a page with what is running and what waits for your approval. On localhost only.
+    """Open the dashboard: datasets, runs and each try in full, with buttons for what you can do.
 
-    The page works only with the key in the link that this command opens in your browser. Each start
-    makes a new key.
+    On this computer only. The page works only with the key in the link that this command opens in
+    your browser, and each start makes a new key. The first time, and after an update, the
+    dashboard is built first, which needs Node.js. What you start from it goes on if you stop this.
     """
     with _explain_errors():
-        load_settings()  # to report a missing setting here rather than on the page
-    page = Path(__file__).parent / "ui" / ("page.py" if debug else "dashboard.py")
-    options = {
-        "server.address": "127.0.0.1",
-        "server.port": port,
-        "server.headless": "true",  # Streamlit would open the page without its key.
-        "server.fileWatcherType": "none",
-        "server.showEmailPrompt": "false",
-        "browser.gatherUsageStats": "false",  # Streamlit would report usage to its makers
-        "client.toolbarMode": "minimal",
-        # Streamlit's own is red, which on this page means that something failed.
-        "theme.light.primaryColor": "#4b5bd6",
-        "theme.dark.primaryColor": "#5a6ae0",
-    }
-    flags = [f"--{name}={value}" for name, value in options.items()]
+        from agentic_ml_team.ui import build, server
+        from agentic_ml_team.ui.launcher import Processes
+
+        settings = load_settings()
+        sock = server.listen(port)
+        app_dir = build.ready(build.FRONTEND, typer.echo)
+        key = secrets.token_urlsafe(32)
+        dashboard = server.create_app(
+            key=key, port=port, commands=Processes(settings.runs_dir), app_dir=app_dir
+        )
     url = f"http://127.0.0.1:{port}"
-    typer.echo(f"{'Debug page' if debug else 'Dashboard'}: {url} (Ctrl+C stops it)")
-    # In the environment, as other programs can read a command line.
-    key = secrets.token_urlsafe(32)
-    environment = {**os.environ, UI_KEY: key}
+    typer.echo(f"Dashboard: {url} (Ctrl+C stops it)")
     ended = threading.Event()
-    link = url if debug else f"{url}/?key={key}"
+    # After the #, so that the browser sends the key to no server as part of an address.
+    link = f"{url}/#key={key}"
     threading.Thread(target=_open_browser, args=(port, link, ended), daemon=True).start()
     try:
-        code = subprocess.call(
-            [sys.executable, "-m", "streamlit", "run", str(page), *flags], env=environment
-        )
+        server.serve(dashboard, sock)
     except KeyboardInterrupt:
         return
     finally:
         ended.set()
-    raise typer.Exit(code)
+        sock.close()
 
 
 def _open_browser(port: int, link: str, ended: threading.Event) -> None:
