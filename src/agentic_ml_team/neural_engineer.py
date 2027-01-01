@@ -52,7 +52,6 @@ from agentic_ml_team.neural_changes import (
     must_read,
     needs_code,
 )
-from agentic_ml_team.packages import PackageError
 from agentic_ml_team.proposals import NeuralDraft
 from agentic_ml_team.retrieval_cv import Encodes, Frozen
 from agentic_ml_team.spec import ModelSpec
@@ -291,7 +290,10 @@ class Embeddings:
         # With questions too few to keep any apart, those that it trained on.
         checked = tried_on.checked or tried_on.data.queries.column("text").to_pylist()
         try:
-            package = self._package(work, code, tried)
+            # The baseline's own image and not a new one from the same ``encode.py``: what it was
+            # built on may have changed since, and every try is scored as the baseline was.
+            package = work.run.package
+            assert package is not None, "the run has a baseline"
             started = time.monotonic()
             try:
                 self.encoder.encode(
@@ -302,8 +304,6 @@ class Embeddings:
                 self.executor.count_gpu(work.run.id, tried.attempt_id, seconds)
         except ScoringJobLost:
             return Trial(tried)
-        except PackageError as error:
-            return Trial(tried, problem=f"packaging failed: {error.summary}")
         except EvaluationError as error:
             problem = f"encoding failed: {hide(str(error).splitlines()[0])}"
             return Trial(tried, problem=f"{problem}\n{safe(error.log)}" if error.log else problem)
@@ -312,11 +312,3 @@ class Embeddings:
             f"and {len(passages)} passages"
         )
         return Trial(tried, package, did=did)
-
-    def _package(self, work: Work, code: Build, tried: Tried) -> str:
-        """The encoder package, from mlteam's own ``encode.py`` alone. It gets each fold's model."""
-        with tempfile.TemporaryDirectory(prefix="mlteam-encoder-") as folder:
-            (Path(folder) / "encode.py").write_text(
-                code.files["encode.py"], encoding="utf-8", newline="\n"
-            )
-            return self.executor.package(Path(folder), engineer.package_tag(work, tried))

@@ -496,51 +496,56 @@ def _current_attempt(session: Session, run: Run, fit: Fit) -> Attempt:
 
 
 def _crown(engine: Engine, run: Run, noise_rule: thresholds.NoiseRule) -> None:
-    """Record the run's baseline as its champion 1, unless it already is, and its result.
+    with Session(engine) as session, session.begin():
+        lock_run(session, run.id)
+        crown(session, run, noise_rule)
+
+
+def crown(session: Session, run: Run, noise_rule: thresholds.NoiseRule) -> None:
+    """Record the run's baseline as its champion 1, unless it already is, and its result. The caller
+    must hold the run's row lock.
 
     Refused unless every fold and seed has a result that counts: another command may have reset
     some since this one did them.
     """
-    with Session(engine) as session, session.begin():
-        lock_run(session, run.id)
-        found = report(session, run.id)
-        assert found is not None, "cross-validation has started"
-        experiment = found.experiment
-        counted = session.scalars(
-            select(Result.id)
-            .join(LogicalJob, LogicalJob.id == Result.logical_job_id)
-            .where(
-                LogicalJob.experiment_id == experiment.id,
-                LogicalJob.split == JobSplit.CV,
-                Result.authoritative,
-            )
-            .order_by(Result.id)
-        ).all()
-        if len(counted) != found.total or not found.noise:
-            raise ScoringError(
-                f"cross-validation is not complete: {len(counted)} of {found.total} fits count, as "
-                "another command reset the others. No champion was recorded. To do them again, "
-                "repeat the mlteam run command"
-            )
-        _note_result(session, found)
-        keep_thresholds(session, found, noise_rule)
-        if session.get(Champion, (run.id, 1)) is None:
-            session.add(Champion(run_id=run.id, number=1, experiment_id=experiment.id))
-            measured = thresholds.stored(session, run.data_hash, noise_rule)
-            limits = (
-                f". The smallest gain, or limit as a guard, on this dataset: "
-                f"{thresholds.summary(measured)}"
-                if measured
-                else ""
-            )
-            notebook.record(
-                session,
-                experiment.id,
-                notebook.EntryKind.DECISION,
-                "cross_validate",
-                f"Champion 1 of the run: it is the baseline, so no rule had to judge it{limits}",
-                details={"results": list(counted)},
-            )
+    found = report(session, run.id)
+    assert found is not None, "cross-validation has started"
+    experiment = found.experiment
+    counted = session.scalars(
+        select(Result.id)
+        .join(LogicalJob, LogicalJob.id == Result.logical_job_id)
+        .where(
+            LogicalJob.experiment_id == experiment.id,
+            LogicalJob.split == JobSplit.CV,
+            Result.authoritative,
+        )
+        .order_by(Result.id)
+    ).all()
+    if len(counted) != found.total or not found.noise:
+        raise ScoringError(
+            f"cross-validation is not complete: {len(counted)} of {found.total} fits count, as "
+            "another command reset the others. No champion was recorded. To do them again, "
+            "repeat the mlteam run command"
+        )
+    _note_result(session, found)
+    keep_thresholds(session, found, noise_rule)
+    if session.get(Champion, (run.id, 1)) is None:
+        session.add(Champion(run_id=run.id, number=1, experiment_id=experiment.id))
+        measured = thresholds.stored(session, run.data_hash, noise_rule)
+        limits = (
+            f". The smallest gain, or limit as a guard, on this dataset: "
+            f"{thresholds.summary(measured)}"
+            if measured
+            else ""
+        )
+        notebook.record(
+            session,
+            experiment.id,
+            notebook.EntryKind.DECISION,
+            "cross_validate",
+            f"Champion 1 of the run: it is the baseline, so no rule had to judge it{limits}",
+            details={"results": list(counted)},
+        )
 
 
 def keep_thresholds(session: Session, found: "Report", rule: thresholds.NoiseRule) -> None:

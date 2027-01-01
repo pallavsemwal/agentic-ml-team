@@ -85,6 +85,7 @@ from agentic_ml_team import (
     query_folds,
     records,
     retrieval_cv,
+    reuse,
     thresholds,
 )
 from agentic_ml_team.config import ConfigError, Settings
@@ -455,7 +456,12 @@ def _prepare(team: Team, database_url: str) -> tuple[Run, cross_validation.Repor
                 "MLTEAM_WORKER_TIMEOUT_S with it), then mlteam run. Nothing was asked of a model "
                 "or spent"
             )
-    team.spec = graph.finished_spec(database_url, run)
+        # A run that reuses a baseline took none of the steps that made it.
+        made_by = reuse.source_of(session, run)
+    if team.fine_tune is not None:
+        assert run.package is not None, "it was scored"
+        team.evaluator.resolve(run.package)  # Every try is scored with it. Raises if it is gone.
+    team.spec = graph.finished_spec(database_url, made_by)
     team.n_folds = found.n_folds
     if found.n_seeds != team.settings.cv_seeds:
         team.say(

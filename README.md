@@ -669,8 +669,9 @@ this machine. See [ADR 0014](docs/adr/0014-gpu-jobs-at-a-cloud-provider.md).
    If it fails with "no free GPU", try the other kind: `MLTEAM_MODAL_GPU=A10`, or `L4`. Modal does not
    charge for the wait.
 
-5. Set `MLTEAM_GPU_BACKEND=modal`, and start a new run with `mlteam run`. A run keeps to the GPU that it
-   began on, so a run from this machine cannot go on at Modal.
+5. Set `MLTEAM_GPU_BACKEND=modal`, and start a new run: with `mlteam run`, or, without training a
+   baseline again, [from a finished one](#reusing-a-finished-baseline). A run's tries keep to the GPU that
+   it was made for, so a run from this machine cannot go on at Modal.
 
 With the default limits, an hour costs about $1.10 on an L4 and $1.35 on an A10. Your training data, the code that
 agents wrote and the model cache are uploaded to your own Modal workspace; no keys are. What a job used is
@@ -707,6 +708,28 @@ scored: half a fine-tune is not a smaller model, as it is with AutoGluon.
 
 If the command stops, repeat it: only the missing fits are done. Fits and encodings all count towards the
 run's [GPU hours](#spend-caps). Use `MLTEAM_CV_SEEDS` to choose how many of the frozen seeds are used.
+
+#### Reusing a finished baseline
+
+A campaign belongs to one run. To start another campaign on a baseline that is already measured:
+
+```sh
+uv run mlteam run --data data/fiqa --baseline <run>
+uv run mlteam improve <new run> --data data/fiqa
+```
+
+The first command trains and scores nothing. The new run gets its own copy of the baseline's scores and
+scoring image, and its cost and GPU hours start at zero. The gate and its limits are the same. Until the
+new run's campaign begins, repeating the command gives the same run; after that, a new one.
+
+The tries may train on another GPU than the baseline did, for example on Modal with a baseline from this
+machine: set `MLTEAM_GPU_BACKEND` before the first command. Scoring stays on this machine either way, with
+the baseline's own image. The run records which baseline it reuses and what each side trained on.
+`mlteam status`, the notebook and the dashboard show it. How much the GPU alone changes a score has not been
+measured, so be careful with a gain that only just passes.
+
+It is refused if the baseline is not finished, is of other data, was made by another version of mlteam's
+fine-tune or scoring code, or if its scoring image is no longer in Docker.
 
 #### Improving a fine-tune
 
@@ -754,7 +777,7 @@ What else differs from a table:
   baseline's code already reads needs no engineer. Code is refused before it trains if it changes only
   comments, never reads a setting that the proposal sets, or by the engineer's own word leaves part of
   the idea out.
-- **Scoring is always the baseline's.** mlteam's own `encode.py` encodes the texts of every try: the
+- **Scoring is always the baseline's.** Its own image, with mlteam's `encode.py`, encodes the texts of every try: the
   instruction, at most 512 tokens, half precision. The model that training leaves must keep the start
   model's pooling, prompts, modules and tokenizer, which is checked after every fit. Training is free, and
   so is its text length (`max_tokens`).
@@ -870,6 +893,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/query_folds.py` | Folds over queries, the sealed test queries, and what a fit gets of them |
 | `src/agentic_ml_team/retrieval_metrics.py` | nDCG@10 and recall@100 for each query |
 | `src/agentic_ml_team/retrieval_cv.py` | The same for a fine-tune over query folds, and the untrained reference |
+| `src/agentic_ml_team/reuse.py` | Starting a run from another run's finished baseline |
 | `src/agentic_ml_team/retrieval_final.py` | The final test of a fine-tune, next to the run's baseline |
 | `src/agentic_ml_team/noise.py` | Row and seed noise of per-row losses |
 | `src/agentic_ml_team/approvals.py` | Approval requests and the user's decisions |

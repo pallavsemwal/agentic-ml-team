@@ -240,7 +240,10 @@ def run(
     data: Annotated[
         Path, typer.Option(exists=True, resolve_path=True, help="Data file or folder.")
     ],
-    brief: Annotated[str, typer.Option(help="The problem, in plain language.")],
+    brief: Annotated[
+        str | None,
+        typer.Option(help="The problem, in plain language. Required without --baseline."),
+    ] = None,
     refs: Annotated[
         list[str] | None,
         typer.Option(help="Reference repository or paper. Repeat for more than one."),
@@ -262,6 +265,14 @@ def run(
             "requirements.txt, instead of the agents' baseline.",
         ),
     ] = None,
+    baseline: Annotated[
+        str | None,
+        typer.Option(
+            metavar="RUN",
+            help="Reuse the finished baseline of this run, a run key or run ID, and train nothing. "
+            "For a retrieval dataset. The brief and the seed are that run's.",
+        ),
+    ] = None,
 ) -> None:
     """Start a run and wait for it, or report the existing one for the same data and seed.
 
@@ -269,7 +280,21 @@ def run(
 
     A folder with queries is a retrieval dataset, such as fiqa. Its baseline is mlteam's own
     fine-tune, which needs the GPU, and no agents.
+
+    With --baseline, the run gets a copy of a baseline that another run finished, for a new campaign
+    with mlteam improve. Its tries may train on another GPU than the baseline did
+    (MLTEAM_GPU_BACKEND). They are scored as the baseline was.
     """
+    if baseline is not None:
+        if brief is not None or refs or retry or package is not None or seed != 42:
+            raise typer.BadParameter(
+                "goes only with --data and --budget: the rest is that run's",
+                param_hint="--baseline",
+            )
+        _run_from_baseline(baseline, data, budget)
+        return
+    if brief is None:
+        raise typer.BadParameter("is required", param_hint="--brief")
     if not brief.strip():
         raise typer.BadParameter("must not be empty", param_hint="--brief")
     # A folder without queries is one of tables, which is refused below: it cannot be frozen yet.
@@ -350,6 +375,47 @@ def run(
             typer.echo("The run is paused. After your answer, repeat the mlteam run command")
     if record.status != RunStatus.SUCCEEDED:
         raise typer.Exit(1)
+
+
+def _run_from_baseline(name: str, data: Path, budget: Decimal) -> None:
+    with _explain_errors():
+        # Imported late because the numeric libraries are slow to load.
+        from agentic_ml_team import reuse
+        from agentic_ml_team.thresholds import NoiseRule
+
+        settings = load_settings()
+        if not (data / "queries.parquet").is_file():
+            raise ConfigError("--baseline is only for a retrieval dataset: give its folder")
+        _fine_tune_settings(settings)  # Raises if this machine could not run a campaign.
+        engine = _engine(settings)
+        with Session(engine) as session:
+            source = _find_run(session, name)
+        asked = reuse.Reuse(
+            source_id=source.id,
+            data=data,
+            data_hash=hash_data(data),
+            trains_on=_gpu(settings),
+            budget_usd=budget,
+            noise_rule=NoiseRule.from_settings(settings),
+        )
+        resolve = _backend(settings).resolve
+        started = reuse.start_from(
+            engine, settings.runs_dir.resolve(), asked, _caps(settings), resolve
+        )
+        record = started.run
+        typer.echo(
+            "Created run. Nothing was trained"
+            if started.created
+            else "Run already exists, and its campaign has not begun; nothing was created"
+        )
+        typer.echo(f"  Run key:   {record.run_key}")
+        typer.echo(f"  Run ID:    {record.id}")
+        typer.echo(f"  Directory: {started.directory}")
+        if record.budget_usd != budget:
+            typer.echo("Note: this run keeps its original budget, not the one given.")
+        _report(engine, record)
+        _report_folds(engine, record)
+        typer.echo(f"To start its campaign: mlteam improve {record.run_key} --data <folder>")
 
 
 DataFile = Annotated[Path, typer.Option(exists=True, dir_okay=False, resolve_path=True)]
@@ -1192,23 +1258,33 @@ def _modal_worker(root: Path, token_id: str, token_secret: str, gpu: "Gpu") -> M
     return ModalWorker(root, token_id, token_secret, gpu)
 
 
+def _gpu(settings: Settings) -> str:
+    """What trains a retrieval run's models: ``local``, or such as ``modal-a10``."""
+    return "local" if settings.gpu_backend == "local" else f"modal-{settings.modal_gpu.lower()}"
+
+
 def _gpu_suffix(settings: Settings) -> str:
     """What a retrieval run's key says about a GPU that is not this machine's."""
-    return "" if settings.gpu_backend == "local" else f"-modal-{settings.modal_gpu.lower()}"
+    from agentic_ml_team.reuse import gpu_suffix
+
+    return gpu_suffix(_gpu(settings))
 
 
 def _refuse_another_gpu(settings: Settings, record: Run) -> None:
-    """Raise if a retrieval run was trained on another kind of GPU than is set now. Its champion's
-    scores would be compared with scores from this one.
+    """Raise if a retrieval run trains on another kind of GPU than is set now. Its tries would be
+    compared with each other. A run that reuses a baseline may differ from that, and says so.
     """
-    hypothesis = record.run_key.split("/")[1]
-    _, found, gpu = hypothesis.partition("-modal-")
-    if found + gpu == _gpu_suffix(settings):
+    from agentic_ml_team.reuse import LOCAL, gpu_of
+
+    gpu = gpu_of(record.run_key)
+    if gpu == _gpu(settings):
         return
-    wanted = f"modal and MLTEAM_MODAL_GPU={gpu.upper()}" if found else "local"
+    name = gpu.removeprefix("modal-").upper()
+    wanted = "local" if gpu == LOCAL else f"modal and MLTEAM_MODAL_GPU={name}"
     raise ConfigError(
         f"run {record.run_key} trains on another GPU than .env says now. Set "
-        f"MLTEAM_GPU_BACKEND={wanted}, or start a new run with mlteam run"
+        f"MLTEAM_GPU_BACKEND={wanted}, or start a new run from its baseline with "
+        "mlteam run --baseline"
     )
 
 
@@ -1421,6 +1497,13 @@ def _report(engine: Engine, record: Run) -> None:
     with Session(engine) as session:
         experiment = current(session, record.id).experiment
         gpu_s = gpu_seconds(session, record.id)
+        reused = None
+        if record.baseline_of_id is not None:
+            from agentic_ml_team.reuse import describe as reuse_text
+
+            reused = reuse_text(record, session.get_one(Run, record.baseline_of_id).run_key)
+    if reused is not None:
+        typer.echo(reused)
     typer.echo(f"Outcome: {experiment.status}")
     typer.echo(f"Cost: ${record.cost_usd:.2f}")
     if gpu_s:
