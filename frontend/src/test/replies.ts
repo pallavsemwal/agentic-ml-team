@@ -61,7 +61,7 @@ export const replies = {
 };
 
 export const RUN = replies.run.run.id;
-export const OTHER = replies.version.runs.find((one) => one.run.id !== RUN)?.run.id ?? "";
+export const OTHER = replies.version.runs.find((one) => one.id !== RUN)?.id ?? "";
 
 const session: Is.Session = {
   gpu: "a made-up GPU", worker: "local", run_cap_usd: 30, month_cap_usd: 60, gpu_cap_h: 8,

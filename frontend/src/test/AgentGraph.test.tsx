@@ -56,9 +56,11 @@ test("a click on a step opens what it left, and the address keeps it", async () 
 });
 
 test("the address of a step opens it again", async () => {
-  open(`/runs/${RUN}?round=1&step=build`);
+  const { user } = open(`/runs/${RUN}?round=1&step=build`);
   const panel = within(await screen.findByRole("region", { name: "What the chosen step left" }));
-  expect((await panel.findAllByText(/NameError: slow/)).length).toBeGreaterThan(0);
+  expect(await panel.findByText("Did not work")).toBeVisible();
+  await user.click(panel.getByText("Try 1"));
+  expect(await panel.findByText("NameError: slow")).toBeVisible();
 });
 
 test("the graph of a run that goes on is asked for again by itself", async () => {

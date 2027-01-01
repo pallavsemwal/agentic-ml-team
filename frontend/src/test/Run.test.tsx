@@ -52,13 +52,13 @@ test("each tab is in the address, and shows its part of the run", async () => {
 });
 
 test("an agent's call opens with what it was asked, and closes", async () => {
-  const { user } = open(`/runs/${RUN}?step=lead`);
-  const panel = within(await screen.findByRole("region", { name: "What the chosen step left" }));
   const id = replies.lead.calls[0]?.id;
-  open(`/runs/${RUN}?step=lead`, { [`/runs/${RUN}/calls/${id}`]: replies.call }).unmount();
+  const { user } = open(`/runs/${RUN}?step=lead`, { [`/runs/${RUN}/calls/${id}`]: replies.call });
+  const panel = within(await screen.findByRole("region", { name: "What the chosen step left" }));
   const call = (await panel.findAllByText(/a-model/))[0]?.closest("summary");
   if (!call) throw new Error("the call cannot be opened");
   await user.click(call);
+  await user.click(panel.getByRole("button", { name: "Prompt" }));
   expect(await panel.findByText("Asked of the lead")).toBeVisible();
   await user.click(call);
   expect(panel.queryByText("Asked of the lead")).toBeNull();

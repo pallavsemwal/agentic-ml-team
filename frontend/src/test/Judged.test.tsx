@@ -40,7 +40,7 @@ test("a duplicate links to the earlier idea", async () => {
   expect(said.getByRole("link", { name: "P1" })).toHaveAttribute("href", `/runs/${OTHER}/tries/P1`);
   expect(said.getByRole("listitem")).toHaveTextContent("91% alike");
   const refused = await card("Refused as a repeat");
-  expect(refused.getByText(/an earlier campaign/)).toBeVisible();
+  expect(refused.getByRole("link", { name: `run ${OTHER.slice(0, 8)}` })).toHaveAttribute("href", `/runs/${OTHER}`);
   expect(refused.getByText("Longer texts")).toBeVisible();
 });
 

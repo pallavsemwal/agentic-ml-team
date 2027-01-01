@@ -12,6 +12,7 @@ const drawn = vi.hoisted(() => ({
 }));
 
 vi.unmock("../components/CodeDiff");
+vi.mock("monaco-editor/features/codicon/register", () => ({}));
 vi.mock("monaco-editor/features/diffEditor/register", () => ({}));
 vi.mock("monaco-editor/features/find/register", () => ({}));
 vi.mock("monaco-editor/languages/definitions/python/register", () => ({}));

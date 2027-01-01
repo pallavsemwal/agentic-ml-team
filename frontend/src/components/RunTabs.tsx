@@ -174,7 +174,7 @@ function Groups(of: Of) {
                       { name: "Kind", cell: (row) => row.kind },
                       { name: one.of_queries ? "Queries" : "Rows", cell: (row) => row.size.toLocaleString("en"), right: true },
                       ...(one.findings[0]?.scores ?? []).map((score, at) => ({
-                        name: capital(score.label),
+                        name: score.label,
                         right: true,
                         cell: (row: (typeof one.findings)[number]) => (
                           <span className="nowrap">

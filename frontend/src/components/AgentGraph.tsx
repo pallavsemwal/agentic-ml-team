@@ -31,6 +31,7 @@ function StepNode({ data }: NodeProps<Step>) {
       <button
         type="button"
         className={`step nodrag nopan tone-${look(step.status).tone} status-${step.status.replaceAll(" ", "-")}`}
+        style={{ pointerEvents: "all" }} // React Flow takes them from nodes that cannot be moved.
         aria-pressed={name === step.id}
         aria-label={`${step.who}: ${step.title}. ${step.status}${step.note ? `, ${step.note}` : ""}`}
         onClick={() => choose(step.id)}

@@ -338,7 +338,12 @@ function CodeCard({ run, name, live }: { run: string; name: string; live: boolea
                         <button key={one.name} type="button" aria-pressed={one === file} onClick={() => setChosen(one.name)}>
                           {one.name}
                           {one.flags.length > 0 && <span className="count tone-warn">{one.flags.length}</span>}
-                          {!one.changed && name !== "baseline" && <span className="quiet"> same</span>}
+                          {!one.changed && name !== "baseline" && (
+                            <>
+                              {" "}
+                              <span className="quiet">same</span>
+                            </>
+                          )}
                         </button>
                       ))}
                     </div>

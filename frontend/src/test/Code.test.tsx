@@ -30,7 +30,7 @@ test("the code that changed is opened first, and settings are laid out to be com
       files: [settings, file("encode.py", "a = 1", "a = 2"), file("more.json", '{"b": 1}', '{"b": 2}')],
     },
   });
-  expect(await screen.findByRole("figure")).toHaveAccessibleName("encode.py, what changed");
+  expect(await screen.findByRole("figure", { name: "encode.py, what changed" })).toBeVisible();
   expect(screen.getByRole("button", { name: "settings.json same" })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "more.json" }));
   expect(screen.getByTestId("after").textContent).toBe('{\n  "b": 2\n}');

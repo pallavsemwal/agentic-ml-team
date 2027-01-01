@@ -1,6 +1,7 @@
 // The only part of the app that loads Monaco, so it is loaded only on the page of a try.
 // Of its features, only those that reading a diff needs.
 import * as monaco from "monaco-editor/editor/editor.api";
+import "monaco-editor/features/codicon/register";
 import "monaco-editor/features/diffEditor/register";
 import "monaco-editor/features/find/register";
 import "monaco-editor/languages/definitions/python/register";
