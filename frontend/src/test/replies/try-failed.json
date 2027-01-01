@@ -1,0 +1,123 @@
+{
+ "run": {
+  "id": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
+  "run_key": "recipes@c0c0c0c0/ft-new/s42/full",
+  "dataset": "recipes",
+  "version": "c0c0c0c0",
+  "status": "succeeded",
+  "state": "succeeded",
+  "driven": false,
+  "problem": null,
+  "brief": "Find the recipe for a question.",
+  "score": {
+   "metric": "ndcg_at_10",
+   "label": "nDCG@10",
+   "value": 0.71
+  },
+  "cost_usd": 3.5,
+  "budget_usd": 20.0,
+  "attempt": 1,
+  "started": "2026-03-04T14:31:00+05:30",
+  "trains_on": "local"
+ },
+ "name": "P4",
+ "previous": "P3",
+ "next": null,
+ "proposal": {
+  "name": "P4",
+  "type": "neural",
+  "round": 1,
+  "hypothesis": "A new pooling",
+  "max_cost_usd": 1.5,
+  "gated_actions": [],
+  "refused": false,
+  "state": "implementation failed",
+  "assessment": {
+   "summary": "No code ran, so the idea was not tested.",
+   "at": "2026-03-04T16:11:00+05:30",
+   "guess": false,
+   "written_by_run": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
+   "cause": null,
+   "cause_said": null,
+   "status": "untested",
+   "status_said": "never given a fair test",
+   "evidence": []
+  },
+  "prediction": null,
+  "duplicates": null,
+  "reason": null,
+  "competing_explanation": "The data is noisy.",
+  "explanation_kind": null,
+  "disproof": "The score falls on every fold.",
+  "finding_ids": [
+   "F1"
+  ],
+  "change": {
+   "method": "Method 4: change it."
+  },
+  "builds_on": "baseline",
+  "settings": [],
+  "refusal": null
+ },
+ "experiment": {
+  "id": "c1955c33-b43a-571f-a2c6-181e89313edb",
+  "number": 3,
+  "status": "implementation failed",
+  "meaning": "untested: its code did not work",
+  "reason": "No code worked.",
+  "hypothesis": "A new pooling",
+  "code_commit": "0000000000000000000000000000000000000000",
+  "config_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "package": "sha256:x"
+ },
+ "stages": [],
+ "metric": {
+  "name": "ndcg_at_10",
+  "label": "nDCG@10"
+ },
+ "scores": [],
+ "rulings": [],
+ "picks": [],
+ "notebook": [
+  {
+   "id": 1,
+   "at": "2026-03-04T16:10:00+05:30",
+   "attempt": 1,
+   "kind": "result",
+   "step": "diff_check",
+   "status": null,
+   "summary": "The diff check failed.",
+   "private_note": null,
+   "details": "{\n  \"against\": \"6940f29d-20ff-5b3a-a016-82dda6d92471\",\n  \"checked\": false,\n  \"problem\": \"The reply could not be read.\"\n}",
+   "guess": false,
+   "judgement": false
+  }
+ ],
+ "diff_check": {
+  "recorded": true,
+  "checked": false,
+  "problem": "The reply could not be read.",
+  "flagged": 0
+ },
+ "builds": [],
+ "review": null,
+ "jobs": [],
+ "errors": [
+  {
+   "what": "How it ended",
+   "detail": "No code worked."
+  }
+ ],
+ "spread": null,
+ "totals": {
+  "compute_usd": 0,
+  "agents_usd": 0.0,
+  "gpu_s": null,
+  "jobs_s": 0,
+  "jobs": 0,
+  "retries": 0,
+  "repairs": 0,
+  "where": []
+ },
+ "calls": []
+}

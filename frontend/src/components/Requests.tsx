@@ -31,7 +31,15 @@ export function Waiting({ request, named }: { request: Request | Pending; named?
       <div className="waiting-text">
         <p className="waiting-what">{capital(request.what)}</p>
         {request.why && <Said>{request.why}</Said>}
-        {more?.hypothesis && <Said>{`Idea: ${more.hypothesis}`}</Said>}
+        {more && request.opens_test_set ? (
+          <Said>
+            {more.champion === null
+              ? "The run has no champion on record."
+              : `It scores champion ${more.champion}: ${more.hypothesis}`}
+          </Said>
+        ) : (
+          more?.hypothesis && <Said>{`Idea: ${more.hypothesis}`}</Said>
+        )}
         <p className="quiet small">
           {named && (
             <>
@@ -41,7 +49,7 @@ export function Waiting({ request, named }: { request: Request | Pending; named?
           Asked {day(request.asked)}
           {request.expires && `, expires ${day(request.expires)}`}
           {more?.cost_usd != null && `. It would cost at most ${usd(more.cost_usd)}`}
-          {more?.champion != null && `. Best model so far: champion ${more.champion}`}.
+          {!request.opens_test_set && more?.champion != null && `. Best model so far: champion ${more.champion}`}.
         </p>
         {said && <Notice tone="good">{said}</Notice>}
       </div>

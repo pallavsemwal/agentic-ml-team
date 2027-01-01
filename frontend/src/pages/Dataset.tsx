@@ -5,7 +5,7 @@ import { Entries } from "../components/Details";
 import { Head } from "../components/Head";
 import { StatusBadge, heldState } from "../components/Judged";
 import {
-  Badge, Card, type Column, Empty, Loading, NotRecorded, Stat, Stats, StateIcon, Table, Tabs, TryLink,
+  Badge, Card, type Column, Empty, Loading, More, NotRecorded, Stat, Stats, StateIcon, Table, Tabs, TryLink,
   paths,
 } from "../components/ui";
 import { capital, count, day, gain, usd } from "../format";
@@ -90,33 +90,58 @@ function ByStatus({ tries }: { tries: HistoryTry[] }) {
     const status = one.assessment?.status ?? null;
     return known.includes(status) ? status : null;
   };
+  const groups = GROUPS.map((group) => ({
+    ...group,
+    mine: tries.filter((one) => of(one) === group.status),
+  }));
   return (
     <div className="ideas">
-      {GROUPS.map((group) => {
-        const mine = tries.filter((one) => of(one) === group.status);
-        if (!mine.length && group.status === null) return null;
+      <dl className="tally">
+        {groups.map(({ status, title, mine }) => (
+          <div key={title} className={mine.length ? undefined : "quiet"}>
+            <dt>
+              <StateIcon state={status ?? "untested"} /> {title}
+            </dt>
+            <dd>{mine.length}</dd>
+          </div>
+        ))}
+      </dl>
+      {groups.map((group) => {
+        if (!group.mine.length) return null;
+        // What was never run is out of the way, unless that is what the group is about.
+        const aside = group.status === null ? group.mine.filter((one) => one.state === "not tested") : [];
+        const mine = group.mine.filter((one) => !aside.includes(one));
         return (
           <section key={group.title} className="idea-group">
             <header>
               <h3>
                 <StateIcon state={group.status ?? "untested"} /> {group.title}
-                <span className="count">{mine.length}</span>
+                <span className="count">{group.mine.length}</span>
               </h3>
               <p className="quiet small">{group.says}</p>
             </header>
-            {mine.length ? (
-              <ul>
-                {mine.map((one) => (
-                  <IdeaLine key={`${one.run_id}${one.name}`} one={one} />
-                ))}
-              </ul>
-            ) : (
-              <p className="quiet small">None.</p>
-            )}
+            <div>
+              <Lines of={mine} />
+              {aside.length > 0 && (
+                <More title={`${count(aside.length, "idea")} that ${aside.length === 1 ? "was" : "were"} never tried`}>
+                  <Lines of={aside} />
+                </More>
+              )}
+            </div>
           </section>
         );
       })}
     </div>
+  );
+}
+
+function Lines({ of }: { of: HistoryTry[] }) {
+  return (
+    <ul>
+      {of.map((one) => (
+        <IdeaLine key={`${one.run_id}${one.name}`} one={one} />
+      ))}
+    </ul>
   );
 }
 

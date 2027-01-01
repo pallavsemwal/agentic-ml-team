@@ -8,7 +8,7 @@ import type {
 import { Chart } from "./Chart";
 import { Calls, Entries, Jobs } from "./Details";
 import {
-  Badge, Empty, Facts, Loading, Log, More, Notice, NotRecorded, Said, Table, Tabs, TryLink,
+  Badge, Card, Empty, Facts, Loading, Log, More, Notice, NotRecorded, Said, Table, Tabs, TryLink,
 } from "./ui";
 
 /** Everything else of a run, each asked for when it is opened. */
@@ -16,6 +16,7 @@ export function RunTabs(props: {
   run: string;
   live: boolean;
   problems: number;
+  activity: Happened[];
   chosen: string;
   choose: (id: string) => void;
 }) {
@@ -28,7 +29,19 @@ export function RunTabs(props: {
     agents: ["Agent calls", () => <Agents {...{ run, live }} />],
     notebook: ["Notebook", () => <Notebook {...{ run, live }} />],
     steps: ["Steps", () => <Steps {...{ run, live }} />],
-    log: ["Log", () => <LiveLog {...{ run, live }} />],
+    log: [
+      "Log",
+      () => (
+        <div className="halves">
+          <Card title="Latest events">
+            <Activity of={props.activity} />
+          </Card>
+          <Card title="Log of the job">
+            <LiveLog {...{ run, live }} />
+          </Card>
+        </div>
+      ),
+    ],
     problems: [
       <>
         Problems {props.problems > 0 && <span className="count tone-bad">{props.problems}</span>}
@@ -53,6 +66,21 @@ type Of = { run: string; live: boolean };
 
 function useTab<T>({ run, live }: Of, name: string) {
   return useApi<T>(`/runs/${run}/tabs/${name}`, live ? "soon" : "later");
+}
+
+type Happened = { at: string; text: string };
+
+export function Activity({ of }: { of: Happened[] }) {
+  if (!of.length) return <Empty>Nothing has happened yet.</Empty>;
+  return (
+    <ol className="activity">
+      {of.map((event, at) => (
+        <li key={at}>
+          <time className="quiet">{day(event.at)}</time> {event.text}
+        </li>
+      ))}
+    </ol>
+  );
 }
 
 export function LiveLog({ run, live }: Of) {

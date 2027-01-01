@@ -92,7 +92,7 @@ def test_the_latest_judgement_counts_and_an_unknown_word_is_shown() -> None:
 
 
 def test_a_prediction_belongs_to_its_proposal() -> None:
-    said = {"slice": "short ones", "direction": "down"}
+    said: dict[str, Any] = {"slice": "short ones", "direction": "down"}
     entries = [
         note("prediction", EntryKind.HYPOTHESIS, proposal="P1", **said),
         note("prediction", proposal="P2", change=1, held=True, **said),

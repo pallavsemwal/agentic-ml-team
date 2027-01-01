@@ -8,7 +8,7 @@ import { Head } from "../components/Head";
 import { StatusBadge } from "../components/Judged";
 import { NodePanel } from "../components/NodePanel";
 import { Waiting } from "../components/Requests";
-import { LiveLog, RunTabs } from "../components/RunTabs";
+import { Activity, LiveLog, RunTabs } from "../components/RunTabs";
 import {
   Badge, Card, type Column, Empty, Loading, More, Notice, Said, Stat, Stats, Table, TryLink, paths,
 } from "../components/ui";
@@ -39,7 +39,7 @@ function Shown({ page }: { page: RunPage }) {
         name={`Run ${run.id.slice(0, 8)}`}
         title={
           <>
-            Run <span className="mono">{run.id.slice(0, 8)}</span> <Badge state={run.state} text={run.status} />
+            Run <span className="mono">{run.id.slice(0, 8)}</span> <Badge state={run.state} text={run.driven ? undefined : run.status} />
           </>
         }
         side={<RunActions run={run} rounds={page.rounds.length} />}
@@ -49,7 +49,7 @@ function Shown({ page }: { page: RunPage }) {
           <span className="mono">{run.run_key}</span>. Started {day(run.started)}, attempt {run.attempt}.
         </p>
         <Stats>
-          <Stat name="Baseline" value={number(run.score?.value)} note={run.score?.label ?? "not scored"} />
+          <Stat name="Baseline" value={number(run.score?.value)} note={run.score ? `${run.score.label} on validation` : "not scored"} />
           <Stat
             name="Best model"
             value={page.champion === null ? "–" : page.champion === 1 ? "Baseline" : `Champion ${page.champion}`}
@@ -82,17 +82,7 @@ function Shown({ page }: { page: RunPage }) {
           <div className="halves">
             <div>
               <h3>Latest events</h3>
-              {page.activity.length ? (
-                <ol className="activity">
-                  {page.activity.map((event, at) => (
-                    <li key={at}>
-                      <time className="quiet">{day(event.at)}</time> {event.text}
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                <Empty>Nothing has happened yet.</Empty>
-              )}
+              <Activity of={page.activity} />
             </div>
             <div>
               <h3>Live log</h3>
@@ -102,7 +92,7 @@ function Shown({ page }: { page: RunPage }) {
         </Card>
       )}
       <Rounds page={page} />
-      {page.ended && <Notice tone="flat">{`The campaign ended: ${page.ended}`}</Notice>}
+      {page.ended && <Notice tone="flat">{page.ended}</Notice>}
       <Tried page={page} score={score} />
       <Rest page={page} />
     </>
@@ -268,6 +258,7 @@ function Rest({ page }: { page: RunPage }) {
         run={page.run.id}
         live={page.run.driven}
         problems={page.problems}
+        activity={page.activity}
         chosen={search.get("view") ?? "scores"}
         choose={(view) =>
           setSearch(

@@ -94,7 +94,7 @@ export function Empty({ children }: { children: ReactNode }) {
 }
 
 export function NotRecorded({ what }: { what?: string }) {
-  return <span className="quiet">{what ? `${what}: not recorded` : "Not recorded"}</span>;
+  return <span className="quiet nowrap">{what ? `${what}: not recorded` : "Not recorded"}</span>;
 }
 
 export function Notice({ tone, children }: { tone: string; children: ReactNode }) {

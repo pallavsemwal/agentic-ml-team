@@ -21,6 +21,21 @@ test("the head of the code says how many places are outside the idea, and each f
   expect(code.getByRole("button", { name: /encode\.py/ })).toHaveTextContent("1");
 });
 
+test("the code that changed is opened first, and settings are laid out to be compared", async () => {
+  const file = (name: string, before: string, after: string) => ({ name, before, after, changed: true, flags: [] });
+  const settings = file("settings.json", '{"epochs": 1}', '{"epochs": 1}\n');
+  const { user } = open(`/runs/${RUN}/tries/P1`, {
+    [`/runs/${RUN}/tries/P1/code`]: {
+      ...replies.code,
+      files: [settings, file("encode.py", "a = 1", "a = 2"), file("more.json", '{"b": 1}', '{"b": 2}')],
+    },
+  });
+  expect(await screen.findByRole("figure")).toHaveAccessibleName("encode.py, what changed");
+  expect(screen.getByRole("button", { name: "settings.json same" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "more.json" }));
+  expect(screen.getByTestId("after").textContent).toBe('{\n  "b": 2\n}');
+});
+
 test("a diff check that failed is not a check that found nothing", async () => {
   open(`/runs/${RUN}/tries/P4`, {
     [`/runs/${RUN}/tries/P4/code`]: {

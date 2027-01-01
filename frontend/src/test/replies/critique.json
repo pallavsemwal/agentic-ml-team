@@ -1,0 +1,48 @@
+{
+ "name": "critique",
+ "title": "Review the work",
+ "who": "Critic",
+ "status": "done",
+ "note": "0 concerns",
+ "times": 1,
+ "seconds": 120.0,
+ "cost_usd": 0.05,
+ "errors": [],
+ "entries": [
+  {
+   "id": 1,
+   "at": "2026-03-04T16:06:00+05:30",
+   "attempt": 1,
+   "kind": "result",
+   "step": "critique",
+   "status": null,
+   "summary": "Nothing stands out.",
+   "private_note": null,
+   "details": "{\n  \"leakage\": [\n    {\n      \"check\": \"target_leakage\",\n      \"answer\": \"clear\",\n      \"reason\": \"The code shows no sign of it.\"\n    },\n    {\n      \"check\": \"held_out_fit\",\n      \"answer\": \"clear\",\n      \"reason\": \"The code shows no sign of it.\"\n    },\n    {\n      \"check\": \"inconsistent_prediction\",\n      \"answer\": \"clear\",\n      \"reason\": \"The code shows no sign of it.\"\n    },\n    {\n      \"check\": \"fold_shortcut\",\n      \"answer\": \"clear\",\n      \"reason\": \"The code shows no sign of it.\"\n    },\n    {\n      \"check\": \"evaluation_changed\",\n      \"answer\": \"clear\",\n      \"reason\": \"The code shows no sign of it.\"\n    }\n  ],\n  \"concerns\": []\n}",
+   "guess": false,
+   "judgement": false
+  }
+ ],
+ "calls": [
+  {
+   "id": "21e787f7-ce6f-5eba-ad10-0d93322dc371",
+   "agent": "critic",
+   "number": 1,
+   "status": "accepted",
+   "model": "a-model",
+   "cost_usd": 0.05,
+   "input_tokens": 1200,
+   "output_tokens": 300,
+   "started": "2026-03-04T16:03:00+05:30",
+   "seconds": 120.0,
+   "problem": null
+  }
+ ],
+ "proposals": null,
+ "picks": null,
+ "policy": null,
+ "requests": null,
+ "builds": null,
+ "decision": null,
+ "review": null
+}

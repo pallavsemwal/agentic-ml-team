@@ -1,0 +1,112 @@
+{
+ "run": {
+  "id": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
+  "run_key": "recipes@c0c0c0c0/ft-new/s42/full",
+  "dataset": "recipes",
+  "version": "c0c0c0c0",
+  "status": "succeeded",
+  "state": "succeeded",
+  "driven": false,
+  "problem": null,
+  "brief": "Find the recipe for a question.",
+  "score": {
+   "metric": "ndcg_at_10",
+   "label": "nDCG@10",
+   "value": 0.71
+  },
+  "cost_usd": 3.5,
+  "budget_usd": 20.0,
+  "attempt": 1,
+  "started": "2026-03-04T14:31:00+05:30",
+  "trains_on": "local"
+ },
+ "name": "P2",
+ "previous": "P1",
+ "next": "P3",
+ "proposal": {
+  "name": "P2",
+  "type": "neural",
+  "round": 1,
+  "hypothesis": "Texts that are longer",
+  "max_cost_usd": 1.5,
+  "gated_actions": [],
+  "refused": true,
+  "state": "refused as a repeat",
+  "assessment": null,
+  "prediction": null,
+  "duplicates": {
+   "flagged": true,
+   "matches": [
+    {
+     "run_id": "d0ade5e4-6026-5a03-99f2-a2ca23ba001d",
+     "proposal": "P1",
+     "similarity": 0.91,
+     "status": "refuted",
+     "status_said": "tested, and it did not help"
+    }
+   ]
+  },
+  "reason": null,
+  "competing_explanation": "The data is noisy.",
+  "explanation_kind": null,
+  "disproof": "The score falls on every fold.",
+  "finding_ids": [
+   "F1"
+  ],
+  "change": {
+   "method": "Method 2: change it."
+  },
+  "builds_on": "baseline",
+  "settings": [],
+  "refusal": {
+   "summary": "P2 repeats an idea of an earlier campaign.",
+   "because": "Both make the texts longer.",
+   "repeats": "P1",
+   "earlier": {
+    "name": "P1",
+    "run_id": "d0ade5e4-6026-5a03-99f2-a2ca23ba001d",
+    "run_key": "recipes@c0c0c0c0/ft-old/s42/full",
+    "same_campaign": false,
+    "hypothesis": "Longer texts",
+    "status": "rejected",
+    "meaning": "tested: it did not beat the champion",
+    "result": null
+   },
+   "more": {
+    "earlier gain": "-0.02"
+   }
+  }
+ },
+ "experiment": null,
+ "stages": [],
+ "metric": {
+  "name": "ndcg_at_10",
+  "label": "nDCG@10"
+ },
+ "scores": [],
+ "rulings": [],
+ "picks": [],
+ "notebook": [],
+ "diff_check": {
+  "recorded": false,
+  "checked": false,
+  "problem": null,
+  "flagged": 0
+ },
+ "builds": [],
+ "review": null,
+ "jobs": [],
+ "errors": [],
+ "spread": null,
+ "totals": {
+  "compute_usd": 0,
+  "agents_usd": 0.0,
+  "gpu_s": null,
+  "jobs_s": 0,
+  "jobs": 0,
+  "retries": 0,
+  "repairs": 0,
+  "where": []
+ },
+ "calls": []
+}

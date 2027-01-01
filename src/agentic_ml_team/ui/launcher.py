@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -183,9 +184,13 @@ def run(folder: Path) -> int:
 
         app([asked["name"], *asked["args"]], prog_name="mlteam")
     except SystemExit as ended:
+        if isinstance(ended.code, str):
+            print(ended.code, file=sys.stderr, flush=True)
         code = ended.code if isinstance(ended.code, int) else int(ended.code is not None)
     except KeyboardInterrupt:
         code = STOPPED
+    except Exception:
+        traceback.print_exc()  # Before the file that says it has ended, so that no one misses it.
     finally:
         done.set()
         part = folder / f"{ENDED}.part"

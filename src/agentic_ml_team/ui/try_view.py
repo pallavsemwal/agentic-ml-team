@@ -5,7 +5,6 @@ A proposal that was refused or never picked has a page too, with what there is.
 """
 
 from collections.abc import Sequence
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Engine, select
@@ -18,11 +17,12 @@ from agentic_ml_team.store import (
     Experiment,
     LogicalJob,
     NotebookEntry,
+    Outcome,
     ProposalRecord,
     Run,
     Training,
 )
-from agentic_ml_team.ui import code_view, explain, judgements, queries, rounds, sequence, views
+from agentic_ml_team.ui import code_view, explain, judgements, queries, rounds, views
 from agentic_ml_team.ui.rounds import RoundView, proposal_name
 from agentic_ml_team.ui.views import Json, label, words
 
@@ -50,7 +50,7 @@ def page(engine: Engine, view: queries.RunView, name: str) -> Json | None:
         return None
     entries = [] if experiment is None else entries_on(view, experiment.id)
     mine = [] if record is None else rounds_of(view, record)
-    fixed = sequence.criteria(view.entries)
+    fixed = views.criteria_of(view)
     jobs = [] if experiment is None else jobs_of(engine, view, experiment)
     builds = [] if experiment is None else builds_of(view, experiment)
     spread = None
@@ -75,7 +75,7 @@ def page(engine: Engine, view: queries.RunView, name: str) -> Json | None:
         else {
             "id": str(experiment.id),
             "number": experiment.number,
-            "status": words(experiment.status),
+            "status": views.state_of(experiment.status, driven=view.row.driven),
             "meaning": notebook.MEANING[experiment.status],
             "reason": experiment.status_reason,
             "hypothesis": experiment.hypothesis,
@@ -142,11 +142,7 @@ def proposal_row(engine: Engine, view: queries.RunView, record: ProposalRecord) 
         "explanation_kind": draft.get("explanation_kind"),
         "disproof": draft.get("disproof"),
         "finding_ids": draft.get("finding_ids") or [],
-        "change": {
-            words(key): value if isinstance(value, str) else _text(value)
-            for key, value in (draft.get("change") or {}).items()
-            if value is not None and key != "type"
-        },
+        "change": views.change_of(record),
         "builds_on": views.experiment_name(view, base),
         "settings": settings_changed(view, record),
         "refusal": refusal(engine, view, record),
@@ -163,18 +159,14 @@ def settings_changed(view: queries.RunView, record: ProposalRecord) -> list[Json
         return []
     old, new = source.config, record.config
     return [
-        {"name": words(key), "before": _text(old.get(key)), "after": _text(new.get(key))}
+        {
+            "name": words(key),
+            "before": views.as_text(old.get(key)),
+            "after": views.as_text(new.get(key)),
+        }
         for key in new
         if old.get(key) != new[key]
     ]
-
-
-def _text(value: Any) -> str:
-    if value is None:
-        return "none"
-    if isinstance(value, list):
-        return "; ".join(map(_text, value)) or "none"
-    return str(value)
 
 
 # What the notebook's entry about a refusal has of its own, beside what is shown in words.
@@ -197,7 +189,7 @@ def refusal(engine: Engine, view: queries.RunView, record: ProposalRecord) -> Js
         "repeats": details.get("repeats"),
         "earlier": earlier,
         "more": {
-            words(key): _text(value)
+            words(key): views.as_text(value)
             for key, value in details.items()
             if key not in _KNOWN and isinstance(value, str | int | float)
         },
@@ -238,7 +230,7 @@ def ruling_row(view: queries.RunView, one: RoundView) -> Json | None:
     if not entries:
         return None
     fixed = rounds.criteria(view.entries)
-    metric = fixed.get("primary_metric", "log_loss")
+    metric = fixed.get("primary_metric") or views.criteria_of(view).metric
     explained = views.ruling_of(one, explain.rule(view.entries), metric)
     gains = entries[-1].details.get("gains", {})
     return {
@@ -352,7 +344,8 @@ def errors_of(
     mine: Sequence[RoundView],
 ) -> list[Json]:
     found: list[Json] = []
-    if experiment is not None and experiment.status_reason:
+    judged = (Outcome.EVALUATED, Outcome.ACCEPTED, Outcome.REJECTED)  # So nothing went wrong.
+    if experiment is not None and experiment.status_reason and experiment.status not in judged:
         found.append({"what": "How it ended", "detail": experiment.status_reason})
     for tried in builds:
         if tried.build.problem:

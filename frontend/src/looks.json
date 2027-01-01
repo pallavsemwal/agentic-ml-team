@@ -29,6 +29,7 @@
   "interrupted": ["cross", "bad"],
   "did not hold": ["cross", "bad"],
   "undetermined": ["help", "warn"],
+  "stopped before its end": ["help", "warn"],
   "blocked": ["block", "warn"],
   "waiting for you": ["hand", "warn"],
   "concern": ["flag", "warn"],

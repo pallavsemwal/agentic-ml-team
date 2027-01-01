@@ -98,6 +98,7 @@ class Campaign:
             )
         )  # fmt: skip
         self.experiment("baseline", 1, None, Outcome.EVALUATED, "The fine-tuned baseline")
+        self.job("baseline", "holdout", 0)
         self.add(
             Score(
                 run_id=self.run, split="validation", data_hash=HASH, package="sha256:base",
@@ -183,7 +184,6 @@ class Campaign:
         attempt = self.job(on, "cv", fold, number)
         job_id = self.id(f"{on} cv {fold}")
         result = Result(
-            id=self.id(f"{on} result {fold}"),
             logical_job_id=job_id, attempt_id=attempt, package="sha256:x", authoritative=True,
             created_at=self.now(),
         )  # fmt: skip
@@ -193,6 +193,8 @@ class Campaign:
                 reason="The baseline's settings", settings={}, train_s=180, created_at=self.now(),
             ),
             result,
+        )  # fmt: skip
+        self.add(
             FoldPrediction(
                 result_id=result.id, rows=[4 * fold + n for n in range(4)], classes=[],
                 probabilities=[],
@@ -363,7 +365,8 @@ def _first_try(run: Campaign) -> None:
         slice="long questions", direction="up", change=-0.01, held=False,
     )  # fmt: skip
     run.step("critique", "critic")
-    run.note("x1", "result", "critique", "Nothing stands out.", **DEFAULT_REPLIES["critique"])
+    review = {key: value for key, value in DEFAULT_REPLIES["critique"].items() if key != "summary"}
+    run.note("x1", "result", "critique", "Nothing stands out.", **review)
     run.note(
         "x1", "hypothesis", "reflect", "Training may have stopped too early.",
         guess=True, written_by_run=str(NEW), cause="recipe", idea_status="confounded",

@@ -7,6 +7,7 @@ goes out as plain text, which the app must never draw as HTML or Markdown.
 
 import json
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
@@ -43,6 +44,13 @@ NO_ROUNDS = "No round has run. `mlteam improve` starts them, on a run that succe
 
 def words(name: str) -> str:
     return name.replace("_", " ")
+
+
+def state_of(status: str, *, driven: bool) -> str:
+    """How a try stands. Only a run that a command drives has a try that runs."""
+    if status in (Outcome.PENDING, Outcome.RUNNING) and not driven:
+        return "stopped before its end"
+    return words(status)
 
 
 def dollars(amount: Decimal | None) -> float | None:
@@ -200,9 +208,18 @@ def explained_row(one: explain.Explained | None) -> Json | None:
 # One run.
 
 
+def criteria_of(view: queries.RunView) -> sequence.Criteria:
+    """Before its campaign begins, a run has only the metrics that its baseline was scored by."""
+    fixed = sequence.criteria(view.entries)
+    scored = [metric for fit in view.fits for metric in fit.losses]
+    if scored and fixed.metric not in scored:
+        return replace(fixed, metric=scored[0])
+    return fixed
+
+
 def run_page(engine: Engine, view: queries.RunView) -> Json:
     """What the page of a run shows at first. Everything else is asked for when it is opened."""
-    fixed = sequence.criteria(view.entries)
+    fixed = criteria_of(view)
     items = experiment_items(view)
     rule = explain.rule(view.entries)
     ruled = explain.campaign(view.rounds, fixed.metric)
@@ -348,7 +365,11 @@ def node(engine: Engine, view: queries.RunView, number: int, name: str) -> Json 
     match name:
         case "propose":
             said["proposals"] = [
-                idea_row(view, record) | {"reason": one.reasons.get(proposal_name(record))}
+                idea_row(view, record)
+                | {
+                    "reason": one.reasons.get(proposal_name(record)),
+                    "change": change_of(record),
+                }
                 for record in chosen.proposals
             ]
         case "lead":
@@ -366,7 +387,7 @@ def node(engine: Engine, view: queries.RunView, number: int, name: str) -> Json 
             said["builds"] = build_rows(engine, chosen.tries)
         case "decide":
             fixed = rounds.criteria(view.entries)
-            metric = fixed.get("primary_metric", "log_loss")
+            metric = fixed.get("primary_metric") or criteria_of(view).metric
             ruling = ruling_of(one, explain.rule(view.entries), metric)
             said["decision"] = explained_row(ruling)
         case "critique" if chosen.entries:
@@ -498,7 +519,7 @@ def idea_row(view: queries.RunView, record: ProposalRecord) -> Json:
         if refused
         else "not tested"
         if experiment is None
-        else words(experiment.status),
+        else state_of(experiment.status, driven=view.row.driven),
         # Each is None if it is not recorded.
         "assessment": judgements.assessment(own),
         "prediction": judgements.prediction(notes, name),
@@ -506,10 +527,27 @@ def idea_row(view: queries.RunView, record: ProposalRecord) -> Json:
     }
 
 
+def as_text(value: Any) -> str:
+    if value is None:
+        return "none"
+    if isinstance(value, list):
+        return "; ".join(map(as_text, value)) or "none"
+    return str(value)
+
+
+def change_of(record: ProposalRecord) -> dict[str, str]:
+    """What the idea would do, in the proposer's words."""
+    return {
+        words(key): value if isinstance(value, str) else as_text(value)
+        for key, value in (record.draft.get("change") or {}).items()
+        if value is not None and key != "type"
+    }
+
+
 def experiment_items(view: queries.RunView) -> list[sequence.Item]:
     if view.folds is None:
         return []
-    fixed = sequence.criteria(view.entries)
+    fixed = criteria_of(view)
     scores = queries.fold_scores(view.fits)
     return sequence.sequence(view.loop, view.rounds, scores, fixed, view.folds.n_folds)
 
@@ -524,7 +562,7 @@ def item_row(engine: Engine, view: queries.RunView, item: sequence.Item, metric:
         "round": item.round,
         "name": item.name,
         "what": item.what,
-        "state": item.state,
+        "state": state_of(item.state, driven=view.row.driven),
         "score": score,
         "gain": item.gain,
         "fits": item.fits,
@@ -645,7 +683,7 @@ def agents(view: queries.RunView) -> Json:
 
 def scores(engine: Engine, view: queries.RunView) -> Json:
     fixed = rounds.criteria(view.entries)
-    metric = fixed.get("primary_metric", "log_loss")
+    metric = fixed.get("primary_metric") or criteria_of(view).metric
     return {
         "candidates": [
             spread_row(engine, view, spread, metric, rounds.min_gain(fixed))
@@ -796,7 +834,7 @@ def groups(view: queries.RunView) -> Json:
 
 
 def champions(engine: Engine, view: queries.RunView) -> Json:
-    metric = rounds.criteria(view.entries).get("primary_metric", "log_loss")
+    metric = criteria_of(view).metric
     names = {p.experiment_id: proposal_name(p) for p in view.loop.proposals}
     shown = metrics_of(view)
     rows, crowned = [], []

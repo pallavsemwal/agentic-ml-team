@@ -283,7 +283,7 @@ def test_the_views_of_a_campaign(explorer: Lab) -> None:  # noqa: F811
     lead = get(f"/runs/{run_id}/rounds/{newest['number']}/nodes/lead")
     assert "A reason of the lead" in texts(lead)
 
-    assert page["activity"] == []  # Nothing runs.
+    assert page["activity"]  # Closed at first, with the log: ``Run.test.tsx``.
     log = get(f"/runs/{run_id}/log")
     assert log["job"] is None and "No job of the run has a log now." in log["text"]
     assert all(entry["summary"] for entry in tab(run_id, "notebook")["entries"])

@@ -1,0 +1,75 @@
+{
+ "attempts": [
+  {
+   "number": 1,
+   "cost_usd": 0.25,
+   "calls": [
+    {
+     "id": "be410db4-fecb-5e33-b624-c20bd1b0d0a1",
+     "agent": "diagnostician",
+     "number": 1,
+     "status": "accepted",
+     "model": "a-model",
+     "cost_usd": 0.05,
+     "input_tokens": 1200,
+     "output_tokens": 300,
+     "started": "2026-03-04T14:58:00+05:30",
+     "seconds": 120.0,
+     "problem": null
+    },
+    {
+     "id": "ba9af709-c2ee-5d32-b828-79ec69aff3fb",
+     "agent": "proposer",
+     "number": 1,
+     "status": "accepted",
+     "model": "a-model",
+     "cost_usd": 0.05,
+     "input_tokens": 1200,
+     "output_tokens": 300,
+     "started": "2026-03-04T15:01:00+05:30",
+     "seconds": 120.0,
+     "problem": null
+    },
+    {
+     "id": "097b9360-1af5-58aa-9fa3-44095616cd83",
+     "agent": "lead",
+     "number": 1,
+     "status": "accepted",
+     "model": "a-model",
+     "cost_usd": 0.05,
+     "input_tokens": 1200,
+     "output_tokens": 300,
+     "started": "2026-03-04T15:13:00+05:30",
+     "seconds": 120.0,
+     "problem": null
+    },
+    {
+     "id": "ad5541a1-9133-5b02-bdf4-9e4b13309010",
+     "agent": "ML engineer",
+     "number": 1,
+     "status": "accepted",
+     "model": "a-model",
+     "cost_usd": 0.05,
+     "input_tokens": 1200,
+     "output_tokens": 300,
+     "started": "2026-03-04T15:17:00+05:30",
+     "seconds": 120.0,
+     "problem": null
+    },
+    {
+     "id": "21e787f7-ce6f-5eba-ad10-0d93322dc371",
+     "agent": "critic",
+     "number": 1,
+     "status": "accepted",
+     "model": "a-model",
+     "cost_usd": 0.05,
+     "input_tokens": 1200,
+     "output_tokens": 300,
+     "started": "2026-03-04T16:03:00+05:30",
+     "seconds": 120.0,
+     "problem": null
+    }
+   ]
+  }
+ ]
+}

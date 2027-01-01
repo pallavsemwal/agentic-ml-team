@@ -10,7 +10,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from starlette.testclient import TestClient
 
 from agentic_ml_team.errors import NO_POSTGRES, OLD_SCHEMA, MlteamError
-from agentic_ml_team.ui import reads, server
+from agentic_ml_team.ui import reads, server, writes
 from ui_client import KEY, ORIGIN, PORT, FakeCommands, client
 
 STOP = "/api/commands/6f0f1d5e-0000-4000-8000-000000000000/stop"
@@ -57,15 +57,15 @@ def test_a_write_from_another_page_is_refused(origin: str | None) -> None:
 
 def test_every_write_needs_key_and_origin() -> None:
     app = server.create_app(key=KEY, port=PORT, commands=FakeCommands(), app_dir=Path("x"))
-    writes = [
-        route.path
-        for router in (reads.router(FakeCommands()), server.writes.router(FakeCommands()))
+    paths = [
+        getattr(route, "path", "")
+        for router in (reads.router(FakeCommands()), writes.router(FakeCommands()))
         for route in router.routes
         if "POST" in getattr(route, "methods", ())
     ]
-    assert len(writes) == 8
+    assert len(paths) == 8
     page = TestClient(app, base_url=ORIGIN)
-    for path in writes:
+    for path in paths:
         assert page.post(f"/api{path}", json={}).status_code == 401, path
         keyed = page.post(f"/api{path}", json={}, headers={server.KEY_HEADER: KEY})
         assert keyed.status_code == 403, path
@@ -75,7 +75,7 @@ def test_reads_and_writes_are_apart() -> None:
     """So that a server without the second one can only read."""
     methods = [
         {method for route in router.routes for method in getattr(route, "methods", ())}
-        for router in (reads.router(FakeCommands()), server.writes.router(FakeCommands()))
+        for router in (reads.router(FakeCommands()), writes.router(FakeCommands()))
     ]
     assert methods == [{"GET"}, {"POST"}]
 

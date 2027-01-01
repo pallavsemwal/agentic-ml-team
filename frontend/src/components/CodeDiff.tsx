@@ -25,8 +25,11 @@ monaco.languages.setMonarchTokensProvider("settings", {
   },
 });
 
-const colour = (name: string) =>
-  getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+/** A colour of the page. The build shortens #ffffff to #fff, which Monaco does not take. */
+function colour(name: string): string {
+  const found = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return found.replace(/^#(.)(.)(.)$/, "#$1$1$2$2$3$3");
+}
 
 function paint(dark: boolean): void {
   monaco.editor.defineTheme("mlteam", {

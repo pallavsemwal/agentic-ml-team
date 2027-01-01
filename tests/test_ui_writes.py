@@ -8,12 +8,12 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from httpx import Response
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
 from agentic_ml_team import cli
+from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.run_key import hash_data
 from agentic_ml_team.store import Run, RunStatus
 from ui_client import FakeCommands, client
@@ -41,7 +41,7 @@ def made(db: Engine, data_hash: str = "d" * 64, seed: int = 42) -> Run:
     return run
 
 
-def press(commands: FakeCommands, path: str, **body: Any) -> Response:
+def press(commands: FakeCommands, path: str, **body: Any) -> Any:
     return client(commands).post(f"/api/commands/{path}", json=body)
 
 
@@ -104,7 +104,7 @@ def test_a_run_is_the_command_with_the_same_options(commands: FakeCommands) -> N
 def test_each_button_is_its_command(db: Engine, commands: FakeCommands) -> None:
     run = made(db)
     of = {"run_id": str(run.id), "confirmed": True}
-    expected = [
+    expected: list[tuple[str, dict[str, Any], str]] = [
         ("run-from-baseline", {"data": "d"}, f"run --data=d --baseline={run.id} --budget=10"),
         ("improve", {"data": "d"}, f"improve {run.id} --data=d"),
         (
@@ -139,7 +139,7 @@ def test_the_commands_exist_with_these_options(
     assert len(commands.started) == 6
 
     def stop(*_: Any, **__: Any) -> None:
-        raise cli.MlteamError("stopped before it began")
+        raise MlteamError("stopped before it began")
 
     monkeypatch.setattr(cli, "load_settings", stop)
     for one in commands.started:
@@ -214,7 +214,10 @@ def test_a_run_that_does_not_exist_gets_no_command(db: Engine, commands: FakeCom
 # What was started.
 
 
-def test_a_command_is_shown_with_its_output_and_can_be_stopped(commands: FakeCommands) -> None:
+def test_a_command_is_shown_with_its_output_and_can_be_stopped(
+    commands: FakeCommands, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql+psycopg://no-one@127.0.0.1:1/none")
     started = press(commands, "run", data="d", brief="b", confirmed=True).json()
     page = client(commands)
     assert page.get("/api/commands").json()["commands"] == [started]

@@ -81,6 +81,9 @@ function Left({ run, node }: { run: string; node: NodeDetail }) {
                 </span>
               </p>
               <Said>{one.hypothesis}</Said>
+              {Object.entries(one.change).map(([name, value]) => (
+                <Said key={name}>{`${capital(name)}: ${value}`}</Said>
+              ))}
               {one.reason && <Said>{`Why: ${one.reason}`}</Said>}
             </li>
           ))}

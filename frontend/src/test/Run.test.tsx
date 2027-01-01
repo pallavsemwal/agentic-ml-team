@@ -15,6 +15,23 @@ test("the run says what it is, what it scored and what it cost", async () => {
   expect(tries.getByText("Open to retest")).toBeVisible();
 });
 
+test("a run that a command drives is running, also when its baseline was scored long ago", async () => {
+  const page = { ...replies.run, run: { ...replies.run.run, driven: true, state: "running", status: "succeeded, finishing" } };
+  open(`/runs/${RUN}`, { [`/runs/${RUN}`]: page });
+  expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(/Running$/);
+  expect(screen.queryByText(/finishing/)).toBeNull();
+});
+
+test("the latest events are with the log, closed at first", async () => {
+  const page = { ...replies.run, activity: [{ at: "2026-03-04T10:00:00Z", text: "critique: finished after 2 s" }] };
+  const { user } = open(`/runs/${RUN}`, { [`/runs/${RUN}`]: page });
+  await screen.findByRole("heading", { level: 1 });
+  expect(screen.queryByText(/critique: finished/)).toBeNull();
+  await user.click(screen.getByRole("tab", { name: "Log" }));
+  expect(screen.getByText(/critique: finished after 2 s/)).toBeVisible();
+  expect(await screen.findByText(replies.log.text)).toBeVisible();
+});
+
 test("each tab is in the address, and shows its part of the run", async () => {
   const { user } = open(`/runs/${RUN}`);
   const expected: [string, string, RegExp][] = [

@@ -44,22 +44,26 @@ class FakeCommands:
 
 
 def client(
-    commands: FakeCommands | None = None, *, key: str = KEY, sent: str | bytes | None = KEY
+    commands: FakeCommands | None = None,
+    *,
+    key: str = KEY,
+    sent: str | None = KEY,
+    raises: bool = False,
 ) -> TestClient:
-    """``key``: the server's. ``sent``: what the page sends, or None for a page without one."""
+    """``key``: the server's. ``sent``: what the page sends, or None for a page without one.
+    ``raises``: an error of the server's own code fails the test with its traceback."""
     app = server.create_app(
         key=key, port=PORT, commands=commands or FakeCommands(), app_dir=Path("no-app")
     )
-    page = TestClient(app, base_url=ORIGIN, raise_server_exceptions=False)
-    page.headers["origin"] = ORIGIN
+    headers: dict[str, Any] = {"origin": ORIGIN}
     if sent is not None:
-        page.headers[server.KEY_HEADER] = sent
-    return page
+        headers[server.KEY_HEADER] = sent.encode()  # As bytes, since it need not be ASCII.
+    return TestClient(app, base_url=ORIGIN, headers=headers, raise_server_exceptions=raises)
 
 
 def get(path: str) -> Any:
     """What the page would show. Every error fails the test."""
-    reply = client().get(f"/api{path}")
+    reply = client(raises=True).get(f"/api{path}")
     assert reply.status_code == 200, reply.text
     return reply.json()
 

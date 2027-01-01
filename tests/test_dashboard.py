@@ -8,7 +8,6 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from httpx import Response
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
@@ -23,7 +22,7 @@ from ui_client import KEY, client, get, texts
 PACKAGE = "sha256:made-up"
 
 
-def click(team: Campaigner, request: int, verdict: str, **more: Any) -> Response:  # noqa: F811
+def click(team: Campaigner, request: int, verdict: str, **more: Any) -> Any:  # noqa: F811
     """A click on a button, and on the one that the page then asks with."""
     body = {"verdict": verdict, "confirmed": True} | more
     return client().post(f"/api/runs/{team.run_id}/requests/{request}", json=body)
@@ -32,8 +31,8 @@ def click(team: Campaigner, request: int, verdict: str, **more: Any) -> Response
 # Without a database.
 
 
-@pytest.mark.parametrize("key", [None, "", "wrong", "wröng".encode()])
-def test_without_the_key_the_page_shows_nothing(key: str | bytes | None) -> None:
+@pytest.mark.parametrize("key", [None, "", "wrong", "wröng"])
+def test_without_the_key_the_page_shows_nothing(key: str | None) -> None:
     page = client(sent=key)
     for reply in (page.get("/api/home"), page.get("/api/session"), page.get("/api/no-such")):
         assert (reply.status_code, reply.json()) == (401, {"error": server.NO_KEY})
@@ -104,7 +103,8 @@ def test_opening_the_test_set_needs_a_second_confirm(team: Campaigner) -> None: 
         approvals.require_opening(team.db, [Scoring(team.run_id, PACKAGE)])
     [request] = team.decisions()
     [waiting] = get("/home")["waiting"]
-    assert waiting["opens_test_set"] and "champion 1: h" in texts(waiting)
+    assert waiting["opens_test_set"]
+    assert (waiting["champion"], waiting["hypothesis"]) == (1, "h")  # "It scores champion 1: h".
 
     # Neither the first click nor a yes is enough: the run's name has to be typed in.
     for more in (
@@ -162,7 +162,9 @@ def test_the_page_shows_what_runs_now(team: Campaigner) -> None:  # noqa: F811
     assert (facts["Step"], facts["Doing"]) == ("propose", "Working")
     assert running["now"]["title"] == "Suggest ideas"
     # The run itself succeeded when its baseline was scored.
-    assert running["run"]["state"] == "running" and "finishing" not in texts(running)
+    assert running["run"]["state"] == "running" and "finishing" not in texts(
+        [running["headline"], running["now"], running["facts"]]
+    )  # What the page shows of it, beside the state: ``Run.test.tsx``.
 
 
 def test_the_page_without_runs(db: Engine) -> None:

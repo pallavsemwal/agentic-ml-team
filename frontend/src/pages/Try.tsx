@@ -10,7 +10,7 @@ import {
   Badge, Card, Empty, Facts, Loading, Notice, NotRecorded, Said, Stat, Stats, Table, TryLink, paths,
 } from "../components/ui";
 import { capital, count, gain, number, time, usd } from "../format";
-import type { Code, DiffCheck, Proposal, Refusal, TryPage } from "../types";
+import type { Code, CodeFile, DiffCheck, Proposal, Refusal, TryPage } from "../types";
 
 const CodeDiff = lazy(() => import("../components/CodeDiff"));
 
@@ -64,11 +64,13 @@ function Shown({ page }: { page: TryPage }) {
         <p className="lead">{proposal?.hypothesis ?? experiment?.hypothesis}</p>
         {experiment && (
           <Stats>
-            <Stat
-              name="Better by"
-              value={gain(won?.mean)}
-              note={won ? `${page.metric.label}, ± ${number(won.se)}` : "not decided"}
-            />
+            {proposal && (
+              <Stat
+                name="Better by"
+                value={gain(won?.mean)}
+                note={won ? `${page.metric.label}, ± ${number(won.se)}` : "not decided"}
+              />
+            )}
             <Stat
               name={page.metric.label}
               value={number(main?.value)}
@@ -83,7 +85,7 @@ function Shown({ page }: { page: TryPage }) {
               />
             ))}
             <Stat name="Cost" value={usd(totals.compute_usd + totals.agents_usd)} note={`${usd(totals.compute_usd)} compute`} />
-            <Stat name="Job time" value={time(totals.jobs_s)} note={count(totals.jobs, "job")} />
+            <Stat name="Job time" value={totals.jobs ? time(totals.jobs_s) : "–"} note={count(totals.jobs, "job")} />
             <Stat
               name="Retries"
               value={totals.retries}
@@ -173,7 +175,14 @@ function ProposalCard({ run, of }: { run: string; of: Proposal }) {
     ["Builds on", <TryLink key="on" run={run} name={of.builds_on} />],
     ["Round", of.round],
     ["Allowed to cost", `at most ${usd(of.max_cost_usd)}`],
-    ...(of.finding_ids.length ? [["Aims at groups", of.finding_ids.join(", ")] as [string, string]] : []),
+    ...(of.finding_ids.length ? [
+          [
+            "Aims at groups",
+            <Link key="groups" to={`${paths.run(run)}?view=groups`}>
+              {of.finding_ids.join(", ")}
+            </Link>,
+          ] as [string, React.ReactNode],
+        ] : []),
     ...(of.gated_actions.length ? [["Needs your approval for", of.gated_actions.join(", ")] as [string, string]] : []),
   ];
   return (
@@ -273,6 +282,29 @@ function checkSaid(check: DiffCheck): React.ReactNode {
   return <Badge state="clear" text="Diff check: nothing outside the idea" />;
 }
 
+/** Settings are kept on one line, so they are laid out to be compared. Flags are for the lines as
+ * they are kept, so a flagged file stays as it is. */
+function laidOut(file: CodeFile): CodeFile {
+  if (!file.name.endsWith(".json") || file.flags.length) return file;
+  try {
+    const lay = (text: string | null) => text && JSON.stringify(JSON.parse(text), null, 2);
+    const [before, after] = [lay(file.before), lay(file.after)];
+    return { ...file, before, after, changed: file.changed && before !== after };
+  } catch {
+    return file;
+  }
+}
+
+/** The file to read first: a flagged one, or else the code that changed. */
+function first(files: CodeFile[]): CodeFile | undefined {
+  return (
+    files.find((one) => one.flags.length) ??
+    files.find((one) => one.changed && one.name.endsWith(".py")) ??
+    files.find((one) => one.changed) ??
+    files[0]
+  );
+}
+
 /** The change from what it was built on, or from another model of the run. */
 function CodeCard({ run, name, live }: { run: string; name: string; live: boolean }) {
   const [against, setAgainst] = useState("");
@@ -281,10 +313,11 @@ function CodeCard({ run, name, live }: { run: string; name: string; live: boolea
   const query = against && `?against=${against}`;
   const found = useApi<Code>(`/runs/${run}/tries/${encodeURIComponent(name)}/code${query}`, live ? "later" : false);
   return (
-    <Card title={name === "baseline" ? "Its code" : "The code, and what changed"} side={found.data && checkSaid(found.data.check)} flush>
+    <Card title={name === "baseline" ? "Its code" : "The code, and what changed"} side={name !== "baseline" && found.data && checkSaid(found.data.check)} flush>
       <Loading of={found}>
         {(code) => {
-          const file = code.files.find((one) => one.name === chosen) ?? code.files[0];
+          const files = code.files.map(laidOut);
+          const file = files.find((one) => one.name === chosen) ?? first(files);
           return (
             <>
               {code.problem && (
@@ -301,7 +334,7 @@ function CodeCard({ run, name, live }: { run: string; name: string; live: boolea
                 <>
                   <div className="code-bar">
                     <div className="choices" role="group" aria-label="Which file">
-                      {code.files.map((one) => (
+                      {files.map((one) => (
                         <button key={one.name} type="button" aria-pressed={one === file} onClick={() => setChosen(one.name)}>
                           {one.name}
                           {one.flags.length > 0 && <span className="count tone-warn">{one.flags.length}</span>}

@@ -19,10 +19,11 @@ from agentic_ml_team.store import (
     Opening,
     ProposalRecord,
     Score,
+    Step,
 )
 from agentic_ml_team.ui import code_view, judgements, queries, sequence, views
 from agentic_ml_team.ui.rounds import proposal_name
-from agentic_ml_team.ui.views import Json, label, words
+from agentic_ml_team.ui.views import Json, label
 
 
 def datasets(engine: Engine, rows: Sequence[queries.RunRow]) -> list[Json]:
@@ -87,9 +88,14 @@ def version(engine: Engine, rows: Sequence[queries.RunRow]) -> Json:
     with Session(engine) as session:
         tried = _tries_by_run(session)
         proposed = session.execute(
-            select(ProposalRecord.run_id, func.count(), func.max(ProposalRecord.round))
+            select(ProposalRecord.run_id, func.count())
             .where(ProposalRecord.run_id.in_(ids))
             .group_by(ProposalRecord.run_id)
+        ).all()
+        last_rounds = session.execute(
+            select(Step.run_id, func.max(Step.round))
+            .where(Step.run_id.in_(ids), Step.round.is_not(None))
+            .group_by(Step.run_id)
         ).all()
         champions = session.execute(
             select(Champion.run_id, func.max(Champion.number))
@@ -109,7 +115,8 @@ def version(engine: Engine, rows: Sequence[queries.RunRow]) -> Json:
             .order_by(Score.run_id, Score.of_baseline, Score.metric)
         ).all()
         rules = session.get(EvaluationRules, data_hash)
-    ideas = {run_id: (count, last) for run_id, count, last in proposed}
+    ideas = {run_id: count for run_id, count in proposed}
+    rounds = {run_id: last for run_id, last in last_rounds}
     crowned = {run_id: number for run_id, number in champions}
     keys = {row.run.id: row.run.run_key for row in rows}
     return {
@@ -139,8 +146,8 @@ def version(engine: Engine, rows: Sequence[queries.RunRow]) -> Json:
             views.run_row(row)
             | {
                 "tries": tried.get(row.run.id, 0),
-                "ideas": ideas.get(row.run.id, (0, 0))[0],
-                "rounds": ideas.get(row.run.id, (0, 0))[1],
+                "ideas": ideas.get(row.run.id, 0),
+                "rounds": rounds.get(row.run.id, 0),
                 "champion": crowned.get(row.run.id),
             }
             for row in rows
@@ -239,7 +246,9 @@ def _tried(
     gains: Mapping[str, Any] = ruled[-1].details.get("gains", {}) if ruled else {}
     check = code_view.diff_check(entries)
     ended = ruled[-1].summary if ruled else None if experiment is None else experiment.status_reason
-    state = "not tested" if experiment is None else words(experiment.status)
+    state = (
+        "not tested" if experiment is None else views.state_of(experiment.status, driven=row.driven)
+    )
     if refused is not None or record.repeats_id is not None:
         state = "refused as a repeat"
     return {

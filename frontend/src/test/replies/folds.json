@@ -1,0 +1,150 @@
+{
+ "summary": {
+  "done": 2,
+  "total": 2,
+  "failed": 0,
+  "n_seeds": 1,
+  "frozen_seeds": 5,
+  "champion": 1,
+  "cut_off": null,
+  "noise": [
+   {
+    "metric": "ndcg_at_10",
+    "label": "nDCG@10",
+    "mean": 0.7,
+    "row_noise": 0.02,
+    "seed_noise": null,
+    "se": null,
+    "reseed_gain": null
+   },
+   {
+    "metric": "recall_at_100",
+    "label": "recall@100",
+    "mean": 0.9,
+    "row_noise": 0.016903085,
+    "seed_noise": null,
+    "se": null,
+    "reseed_gain": null
+   }
+  ]
+ },
+ "metrics": [
+  {
+   "name": "ndcg_at_10",
+   "label": "nDCG@10"
+  },
+  {
+   "name": "recall_at_100",
+   "label": "recall@100"
+  }
+ ],
+ "fits": [
+  {
+   "attempt_id": "8a79cefb-c63a-5d33-92c2-e184f3825a6c",
+   "what": "fold",
+   "number": 1,
+   "state": "finished",
+   "where": "Modal",
+   "started": "2026-03-04T14:43:00+05:30",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": null,
+   "experiment": 1,
+   "seed": 0,
+   "fold": 1,
+   "train_s": 180.0,
+   "cut_off": false,
+   "counts": true,
+   "scores": {
+    "ndcg_at_10": 0.71,
+    "recall_at_100": 0.9
+   }
+  },
+  {
+   "attempt_id": "0b877c75-7912-501c-a773-c642a27b8a67",
+   "what": "fold",
+   "number": 1,
+   "state": "finished",
+   "where": "Modal",
+   "started": "2026-03-04T14:51:00+05:30",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": null,
+   "experiment": 1,
+   "seed": 0,
+   "fold": 2,
+   "train_s": 180.0,
+   "cut_off": false,
+   "counts": true,
+   "scores": {
+    "ndcg_at_10": 0.69,
+    "recall_at_100": 0.9
+   }
+  },
+  {
+   "attempt_id": "604a4c93-8863-5eb4-acaf-c5609f16b5a2",
+   "what": "fold",
+   "number": 1,
+   "state": "finished",
+   "where": "Modal",
+   "started": "2026-03-04T15:38:00+05:30",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": null,
+   "experiment": 2,
+   "seed": 0,
+   "fold": 1,
+   "train_s": 180.0,
+   "cut_off": false,
+   "counts": true,
+   "scores": {
+    "ndcg_at_10": 0.68,
+    "recall_at_100": 0.89
+   }
+  },
+  {
+   "attempt_id": "0a4988da-d8ea-5095-904b-6f060d7e736b",
+   "what": "fold",
+   "number": 1,
+   "state": "failed",
+   "where": "Modal",
+   "started": "2026-03-04T15:46:00+05:30",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": "The container was lost",
+   "experiment": 2,
+   "seed": 0,
+   "fold": 2,
+   "train_s": null,
+   "cut_off": false,
+   "counts": false,
+   "scores": {}
+  },
+  {
+   "attempt_id": "4a2e0568-8e52-5c2e-95ee-67570c57dfba",
+   "what": "fold",
+   "number": 2,
+   "state": "finished",
+   "where": "Modal",
+   "started": "2026-03-04T15:51:00+05:30",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": null,
+   "experiment": 2,
+   "seed": 0,
+   "fold": 2,
+   "train_s": 180.0,
+   "cut_off": false,
+   "counts": true,
+   "scores": {
+    "ndcg_at_10": 0.67,
+    "recall_at_100": 0.88
+   }
+  }
+ ]
+}

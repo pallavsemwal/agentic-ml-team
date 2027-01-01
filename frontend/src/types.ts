@@ -340,7 +340,7 @@ export type NodeDetail = {
   errors: string[];
   entries: Entry[];
   calls: Call[];
-  proposals: (Idea & { reason: string | null })[] | null;
+  proposals: (Idea & { reason: string | null; change: Record<string, string | undefined> })[] | null;
   picks: Pick[] | null;
   policy: { proposal: string; ruling: string; why: string }[] | null;
   requests: Request[] | null;

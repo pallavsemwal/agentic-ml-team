@@ -123,6 +123,7 @@ test("approving that the test set opens needs the run's name too", async () => {
   const asks = dialog("Approve this request?");
   const confirm = asks.getByRole("button", { name: "Approve" });
   expect(asks.getByText(/opens only once/)).toBeVisible();
+  expect(screen.getByText("It scores champion 1: A slower learning rate")).toBeVisible();
   expect(confirm).toBeDisabled();
   await user.type(asks.getByLabelText(/to confirm/), KEY);
   await user.click(confirm);

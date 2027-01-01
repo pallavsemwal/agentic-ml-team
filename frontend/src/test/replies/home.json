@@ -1,0 +1,50 @@
+{
+ "waiting": [],
+ "running": [],
+ "latest": {
+  "id": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
+  "run_key": "recipes@c0c0c0c0/ft-new/s42/full",
+  "dataset": "recipes",
+  "version": "c0c0c0c0",
+  "status": "succeeded",
+  "state": "succeeded",
+  "driven": false,
+  "problem": null,
+  "brief": "Find the recipe for a question.",
+  "score": {
+   "metric": "ndcg_at_10",
+   "label": "nDCG@10",
+   "value": 0.71
+  },
+  "cost_usd": 3.5,
+  "budget_usd": 20.0,
+  "attempt": 1,
+  "started": "2026-03-04T14:31:00+05:30",
+  "trains_on": "local"
+ },
+ "datasets": [
+  {
+   "name": "recipes",
+   "versions": [
+    {
+     "version": "c0c0c0c0",
+     "rules": {
+      "target": "relevance",
+      "metric": "ndcg_at_10",
+      "label": "nDCG@10",
+      "n_folds": 2,
+      "n_seeds": 5,
+      "group_column": null,
+      "frozen": "2026-03-01T14:30:00+05:30"
+     },
+     "opened": null,
+     "runs": 2,
+     "tries": 6,
+     "cost_usd": 7.0,
+     "running": 0,
+     "latest": "2026-03-04T14:31:00+05:30"
+    }
+   ]
+  }
+ ]
+}

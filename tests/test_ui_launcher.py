@@ -34,6 +34,9 @@ def improve(run: str):
 @app.command()
 def fail():
     raise SystemExit("it broke")
+@app.command()
+def crash():
+    raise RuntimeError("it broke")
 """
 
 
@@ -96,8 +99,9 @@ def test_a_command_is_started_once_and_stops_as_with_ctrl_c(
 
 
 @pytest.mark.slow
-def test_a_command_that_fails_says_so(processes: Processes, waits: None) -> None:
-    ended = until(processes, processes.start("fail", [], None), lambda one: one.state != "running")
+@pytest.mark.parametrize("name", ["fail", "crash"])
+def test_a_command_that_fails_says_so(processes: Processes, waits: None, name: str) -> None:
+    ended = until(processes, processes.start(name, [], None), lambda one: one.state != "running")
     assert (ended.state, ended.exit_code) == ("failed", 1)
     assert "it broke" in processes.output(ended.id)
 

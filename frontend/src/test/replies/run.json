@@ -1,0 +1,530 @@
+{
+ "run": {
+  "id": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
+  "run_key": "recipes@c0c0c0c0/ft-new/s42/full",
+  "dataset": "recipes",
+  "version": "c0c0c0c0",
+  "status": "succeeded",
+  "state": "succeeded",
+  "driven": false,
+  "problem": null,
+  "brief": "Find the recipe for a question.",
+  "score": {
+   "metric": "ndcg_at_10",
+   "label": "nDCG@10",
+   "value": 0.71
+  },
+  "cost_usd": 3.5,
+  "budget_usd": 20.0,
+  "attempt": 1,
+  "started": "2026-03-04T14:31:00+05:30",
+  "trains_on": "local"
+ },
+ "reused": null,
+ "outcome": "evaluated",
+ "facts": [
+  {
+   "name": "Campaign",
+   "value": "round 1, champion 1"
+  },
+  {
+   "name": "Last ruling",
+   "value": "round 1, P1: rejected"
+  },
+  {
+   "name": "Last result",
+   "value": "experiment 2, fold 2, seed 0: loss ndcg_at_10 0.3300, recall_at_100 0.1200"
+  }
+ ],
+ "headline": "Round 1. The best model so far is the baseline. Tries: 1 dropped.",
+ "champion": 1,
+ "accepted": 0,
+ "ruled": 1,
+ "now": null,
+ "activity": [
+  {
+   "at": "2026-03-04T14:47:00+05:30",
+   "text": "experiment 1, fold 1, seed 0, try 1: finished"
+  },
+  {
+   "at": "2026-03-04T14:55:00+05:30",
+   "text": "experiment 1, fold 2, seed 0, try 1: finished"
+  },
+  {
+   "at": "2026-03-04T14:58:00+05:30",
+   "text": "diagnose: started"
+  },
+  {
+   "at": "2026-03-04T14:58:00+05:30",
+   "text": "diagnostician, try 1: asked"
+  },
+  {
+   "at": "2026-03-04T15:00:00+05:30",
+   "text": "diagnose: finished after 120.0 s"
+  },
+  {
+   "at": "2026-03-04T15:00:00+05:30",
+   "text": "diagnostician, try 1: replied after 120.0 s"
+  },
+  {
+   "at": "2026-03-04T15:01:00+05:30",
+   "text": "propose: started"
+  },
+  {
+   "at": "2026-03-04T15:01:00+05:30",
+   "text": "proposer, try 1: asked"
+  },
+  {
+   "at": "2026-03-04T15:03:00+05:30",
+   "text": "propose: finished after 120.0 s"
+  },
+  {
+   "at": "2026-03-04T15:03:00+05:30",
+   "text": "proposer, try 1: replied after 120.0 s"
+  },
+  {
+   "at": "2026-03-04T15:13:00+05:30",
+   "text": "lead: started"
+  },
+  {
+   "at": "2026-03-04T15:13:00+05:30",
+   "text": "lead, try 1: asked"
+  },
+  {
+   "at": "2026-03-04T15:15:00+05:30",
+   "text": "lead: finished after 120.0 s"
+  },
+  {
+   "at": "2026-03-04T15:15:00+05:30",
+   "text": "lead, try 1: replied after 120.0 s"
+  },
+  {
+   "at": "2026-03-04T15:17:00+05:30",
+   "text": "build: started"
+  },
+  {
+   "at": "2026-03-04T15:17:00+05:30",
+   "text": "ML engineer, try 1: asked"
+  },
+  {
+   "at": "2026-03-04T15:19:00+05:30",
+   "text": "build: finished after 120.0 s"
+  },
+  {
+   "at": "2026-03-04T15:19:00+05:30",
+   "text": "ML engineer, try 1: replied after 120.0 s"
+  },
+  {
+   "at": "2026-03-04T15:34:00+05:30",
+   "text": "score: started"
+  },
+  {
+   "at": "2026-03-04T15:36:00+05:30",
+   "text": "score: finished after 120.0 s"
+  },
+  {
+   "at": "2026-03-04T15:42:00+05:30",
+   "text": "experiment 2, fold 1, seed 0, try 1: finished"
+  },
+  {
+   "at": "2026-03-04T15:50:00+05:30",
+   "text": "experiment 2, fold 2, seed 0, try 1: failed"
+  },
+  {
+   "at": "2026-03-04T15:55:00+05:30",
+   "text": "experiment 2, fold 2, seed 0, try 2: finished"
+  },
+  {
+   "at": "2026-03-04T15:58:00+05:30",
+   "text": "decide: started"
+  },
+  {
+   "at": "2026-03-04T16:00:00+05:30",
+   "text": "decide: finished after 120.0 s"
+  },
+  {
+   "at": "2026-03-04T16:03:00+05:30",
+   "text": "critique: started"
+  },
+  {
+   "at": "2026-03-04T16:03:00+05:30",
+   "text": "critic, try 1: asked"
+  },
+  {
+   "at": "2026-03-04T16:05:00+05:30",
+   "text": "critique: finished after 120.0 s"
+  },
+  {
+   "at": "2026-03-04T16:05:00+05:30",
+   "text": "critic, try 1: replied after 120.0 s"
+  }
+ ],
+ "job": null,
+ "waiting": [],
+ "setup": {
+  "nodes": [
+   {
+    "id": "detect",
+    "title": "Look at the data",
+    "who": "Data detective",
+    "status": "not run",
+    "note": "",
+    "seconds": null,
+    "cost_usd": null,
+    "times": 0
+   },
+   {
+    "id": "baseline",
+    "title": "Choose a baseline",
+    "who": "Baseline builder",
+    "status": "not run",
+    "note": "",
+    "seconds": null,
+    "cost_usd": null,
+    "times": 0
+   },
+   {
+    "id": "run",
+    "title": "Train it",
+    "who": "Worker",
+    "status": "not run",
+    "note": "",
+    "seconds": null,
+    "cost_usd": null,
+    "times": 0
+   },
+   {
+    "id": "evaluate",
+    "title": "Score it",
+    "who": "Evaluator",
+    "status": "not run",
+    "note": "",
+    "seconds": null,
+    "cost_usd": null,
+    "times": 0
+   },
+   {
+    "id": "cross_validate",
+    "title": "Measure the noise",
+    "who": "Workers and evaluator",
+    "status": "not run",
+    "note": "",
+    "seconds": null,
+    "cost_usd": null,
+    "times": 0
+   }
+  ],
+  "edges": [
+   {
+    "source": "detect",
+    "target": "baseline"
+   },
+   {
+    "source": "baseline",
+    "target": "run"
+   },
+   {
+    "source": "run",
+    "target": "evaluate"
+   },
+   {
+    "source": "evaluate",
+    "target": "cross_validate"
+   }
+  ]
+ },
+ "rounds": [
+  {
+   "number": 1,
+   "proposal": "P1",
+   "nomination": false,
+   "hypothesis": "A slower learning rate",
+   "outcome": "rejected",
+   "headline": "Dropped early: nDCG@10 loss rose by 0.02 on the first seed.",
+   "graph": {
+    "nodes": [
+     {
+      "id": "diagnose",
+      "title": "Find weak spots",
+      "who": "Diagnostician",
+      "status": "done",
+      "note": "",
+      "seconds": 120.0,
+      "cost_usd": 0.05,
+      "times": 1
+     },
+     {
+      "id": "propose",
+      "title": "Suggest ideas",
+      "who": "Proposer",
+      "status": "done",
+      "note": "4 proposals, 1 repeat refused",
+      "seconds": 120.0,
+      "cost_usd": 0.05,
+      "times": 1
+     },
+     {
+      "id": "lead",
+      "title": "Pick an idea",
+      "who": "Lead",
+      "status": "done",
+      "note": "P1; shadow rule: P1, agrees",
+      "seconds": 120.0,
+      "cost_usd": 0.05,
+      "times": 1
+     },
+     {
+      "id": "gates",
+      "title": "Check the limits",
+      "who": "Policy, and you",
+      "status": "done",
+      "note": "2 allowed, 0 blocked",
+      "seconds": null,
+      "cost_usd": null,
+      "times": 1
+     },
+     {
+      "id": "build",
+      "title": "Write the code",
+      "who": "ML engineer",
+      "status": "done",
+      "note": "1 repair",
+      "seconds": 120.0,
+      "cost_usd": 0.55,
+      "times": 1
+     },
+     {
+      "id": "score",
+      "title": "Train and score",
+      "who": "Workers and evaluator",
+      "status": "done",
+      "note": "",
+      "seconds": 120.0,
+      "cost_usd": 0.75,
+      "times": 1
+     },
+     {
+      "id": "decide",
+      "title": "Keep or drop",
+      "who": "Acceptance rule",
+      "status": "done",
+      "note": "dropped after the first seeds",
+      "seconds": 120.0,
+      "cost_usd": null,
+      "times": 1
+     },
+     {
+      "id": "critique",
+      "title": "Review the work",
+      "who": "Critic",
+      "status": "done",
+      "note": "0 concerns",
+      "seconds": 120.0,
+      "cost_usd": 0.05,
+      "times": 1
+     }
+    ],
+    "edges": [
+     {
+      "source": "diagnose",
+      "target": "propose"
+     },
+     {
+      "source": "propose",
+      "target": "lead"
+     },
+     {
+      "source": "lead",
+      "target": "gates"
+     },
+     {
+      "source": "gates",
+      "target": "build"
+     },
+     {
+      "source": "build",
+      "target": "score"
+     },
+     {
+      "source": "score",
+      "target": "decide"
+     },
+     {
+      "source": "decide",
+      "target": "critique"
+     }
+    ]
+   }
+  }
+ ],
+ "ended": null,
+ "metric": {
+  "name": "ndcg_at_10",
+  "label": "nDCG@10"
+ },
+ "explores": true,
+ "bar": 0.01,
+ "min_gain": 0.01,
+ "experiments": [
+  {
+   "round": null,
+   "name": "Baseline",
+   "what": "baseline",
+   "state": "champion",
+   "score": 0.7,
+   "gain": null,
+   "fits": 2,
+   "planned": 2,
+   "builds_on": "",
+   "idea": ""
+  },
+  {
+   "round": 1,
+   "name": "P1",
+   "what": "try",
+   "state": "dropped",
+   "score": 0.675,
+   "gain": -0.02,
+   "fits": 2,
+   "planned": 2,
+   "builds_on": "champion",
+   "idea": "A slower learning rate"
+  }
+ ],
+ "ideas": [
+  {
+   "name": "P1",
+   "type": "neural",
+   "round": 1,
+   "hypothesis": "A slower learning rate",
+   "max_cost_usd": 1.5,
+   "gated_actions": [],
+   "refused": false,
+   "state": "rejected",
+   "assessment": {
+    "summary": "Training may have stopped too early.",
+    "at": "2026-03-04T16:07:00+05:30",
+    "guess": true,
+    "written_by_run": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
+    "cause": "recipe",
+    "cause_said": "the training recipe",
+    "status": "confounded",
+    "status_said": "lost for another reason, open to retest",
+    "evidence": [
+     "The loss was still falling.",
+     "The epochs changed too."
+    ]
+   },
+   "prediction": {
+    "slice": "long questions",
+    "direction": "up",
+    "cites": [
+     "F1"
+    ],
+    "change": -0.01,
+    "held": false
+   },
+   "duplicates": {
+    "flagged": false,
+    "matches": []
+   }
+  },
+  {
+   "name": "P2",
+   "type": "neural",
+   "round": 1,
+   "hypothesis": "Texts that are longer",
+   "max_cost_usd": 1.5,
+   "gated_actions": [],
+   "refused": true,
+   "state": "refused as a repeat",
+   "assessment": null,
+   "prediction": null,
+   "duplicates": {
+    "flagged": true,
+    "matches": [
+     {
+      "run_id": "d0ade5e4-6026-5a03-99f2-a2ca23ba001d",
+      "proposal": "P1",
+      "similarity": 0.91,
+      "status": "refuted",
+      "status_said": "tested, and it did not help"
+     }
+    ]
+   }
+  },
+  {
+   "name": "P3",
+   "type": "neural",
+   "round": 1,
+   "hypothesis": "Another loss",
+   "max_cost_usd": 1.5,
+   "gated_actions": [],
+   "refused": false,
+   "state": "not tested",
+   "assessment": null,
+   "prediction": null,
+   "duplicates": null
+  },
+  {
+   "name": "P4",
+   "type": "neural",
+   "round": 1,
+   "hypothesis": "A new pooling",
+   "max_cost_usd": 1.5,
+   "gated_actions": [],
+   "refused": false,
+   "state": "implementation failed",
+   "assessment": {
+    "summary": "No code ran, so the idea was not tested.",
+    "at": "2026-03-04T16:11:00+05:30",
+    "guess": false,
+    "written_by_run": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
+    "cause": null,
+    "cause_said": null,
+    "status": "untested",
+    "status_said": "never given a fair test",
+    "evidence": []
+   },
+   "prediction": null,
+   "duplicates": null
+  }
+ ],
+ "chart": {
+  "kind": "outcomes",
+  "title": "Gain in nDCG@10 loss (above 0: better than the champion then)",
+  "rows": [
+   {
+    "label": "Round 1, P1: rejected",
+    "who": "rejected",
+    "value": -0.02,
+    "low": -0.024,
+    "high": -0.016,
+    "se": 0.004
+   }
+  ],
+  "spans": [],
+  "lines": [
+   {
+    "at": 0
+   },
+   {
+    "at": 0.01,
+    "name": "bar 0.01"
+   },
+   {
+    "at": -0.01,
+    "name": "dropped below -0.01"
+   }
+  ]
+ },
+ "problems": 1,
+ "attempts": [
+  {
+   "number": 1,
+   "state": "finished",
+   "reason": null
+  }
+ ],
+ "cut_off": null
+}
