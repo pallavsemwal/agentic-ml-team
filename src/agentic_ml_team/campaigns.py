@@ -14,7 +14,9 @@ and the cause of a loss. ``reflection`` records both when a try ends, and this r
 from before they were recorded, they are worked out here each time and never written:
 
 - It lost in a way that says nothing here: ``confounded``, by the harness or how it was measured.
-- It lost, with nothing on record that explains it otherwise: ``refuted``, marked as a guess.
+- It lost, and no one looked at why: ``confounded``, as the cause is unknown. ``unexplained`` lists
+  these. The next campaign on the data looks at each once before its first proposals
+  (``reflection.look_back``), which adds an entry and changes no old record.
 
 A live try is ``untested`` as an idea: it has a score, but no rule has judged it.
 """
@@ -182,12 +184,21 @@ def _judged(
         return recorded
     if status == Outcome.ACCEPTED:
         return Judged("supported", None, "It became the champion", guess=False)
-    return Judged(
-        "refuted",
-        "idea",
-        "Its cause was not recorded. It lost, and nothing on record explains that but the idea",
-        guess=True,
-    )
+    return Judged("confounded", "unknown", "It lost, and no one has looked at why yet", guess=False)
+
+
+def unexplained(session: Session, run: Run) -> list[PastTry]:
+    """The losses of other campaigns on the data that count for this run and have no cause on
+    record.
+    """
+    return [
+        past
+        for past in tries(session, run)
+        if past.run.id != run.id
+        and past.incomparable is None
+        and past.experiment.status == Outcome.REJECTED
+        and reflected(session, past.experiment.id) is None
+    ]
 
 
 def said_of(problem: str) -> str:

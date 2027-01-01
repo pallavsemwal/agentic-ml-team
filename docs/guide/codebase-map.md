@@ -75,7 +75,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `digest.py` | What the proposer and the lead read before each pick: the digest of those tries, with the lessons, the recipe card and the slices |
 | `lessons.py`, `recipe.py`, `recipes/` | General lessons for every task, and the recipe card of each family of models. Only a person changes them |
 | `slices.py` | Fixed groups of development queries with their scores, and whether a proposal's prediction held |
-| `reflection.py` | Why a try lost: plain code where the records tell, else one call to the diagnostician |
+| `reflection.py` | Why a try lost: plain code where the records tell, else one call to the diagnostician. Also looks once at older losses that no one explained |
 | `replay.py` | `mlteam replay-proposer`: asks the proposer again on a past campaign, with more context each time |
 | `policy.py` | Which proposals may run, and when the campaign ends |
 | `engineer.py` | The agent that writes a candidate's code. Tries it on a sample and repairs it |

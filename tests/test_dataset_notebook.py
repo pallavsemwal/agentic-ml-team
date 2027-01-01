@@ -19,6 +19,7 @@ from agentic_ml_team.digest import Memory, Size
 from agentic_ml_team.llm import Llm, LlmAccess
 from agentic_ml_team.notebook import EntryKind
 from agentic_ml_team.proposals import ProposalDraft, Rules
+from agentic_ml_team.spend import CapError
 from agentic_ml_team.store import (
     Attempt,
     AttemptState,
@@ -362,8 +363,8 @@ def test_the_digest_has_facts_and_marks_guesses(book: Notebook) -> None:
     lines = found.text.splitlines()
     assert f"{name} (an earlier campaign, other)" in lines
     assert "  Gain over the baseline: log loss -0.0200 (seeds 0, 1)" in lines
-    assert "  Status of the idea: refuted, cause idea" in lines
-    assert "  Guess, which may be wrong: Said of it" in lines
+    assert "  Guess, which may be wrong: the idea is refuted, cause idea. Said of it" in lines
+    assert "Status of the idea" not in found.text  # That would be told as a fact.
     assert "Open to retest" not in found.text
 
 
@@ -568,13 +569,111 @@ def test_an_accepted_idea_is_supported_and_a_live_one_is_left_open(
     assert claude.nodes() == []
 
 
-def test_an_old_loss_counts_as_refuted_by_a_guess(book: Notebook) -> None:
+# Losses from before causes were recorded.
+
+
+def test_an_old_loss_is_unknown_and_not_a_failed_idea(book: Notebook) -> None:
+    earlier = book.run()
+    book.tried(earlier, SIGMOID)
     run = book.run()
-    book.tried(run, SIGMOID)
+
     with Session(book.db) as session:
         [past] = campaigns.tries(session, session.get_one(Run, run.id))
-    assert (past.judged.status, past.judged.cause, past.judged.guess) == ("refuted", "idea", True)
-    assert book.notes(run, "reflect") == []
+    assert (past.judged.status, past.judged.cause) == ("confounded", "unknown")
+    lines = book.digest(run).text.splitlines()
+    assert "  Status of the idea: confounded, cause unknown" in lines
+    assert "  Why: It lost, and no one has looked at why yet" in lines
+    assert not [line for line in lines if line.startswith("  Guess")]
+    assert f"{past.name}" in lines[-1] and lines[-1].startswith("Open to retest")
+    assert book.propose(run, draft(other(SIGMOID)))[0].repeats is None
+    assert book.notes(earlier, "reflect") == []
+
+
+def look_back(
+    book: Notebook, run: Run, before_call: Callable[[], None] = lambda: None
+) -> list[tuple[str, str | None]]:
+    """Each old try that was looked at, with the cause that was found."""
+    found = reflection.look_back(
+        book.db, Llm(book.db, LlmAccess(), before_call), MODEL, run_id=run.id, limits=LIMITS,
+        where=lambda past: ["Where it lost"],
+    )  # fmt: skip
+    return [(past.name, None if judged is None else judged.cause) for past, judged in found]
+
+
+def test_an_old_loss_is_looked_at_on_the_books_of_the_new_campaign(
+    book: Notebook, claude: FakeClaude
+) -> None:
+    earlier = book.run()
+    book.tried(earlier, SIGMOID)
+    [ruled] = book.notes(earlier, "decide")
+    run = book.run()
+    claude.script(
+        "reflect",
+        Reply(
+            {"cause": "idea", "why": "It does not help.", "evidence_ids": ["E1"]},
+            input_tokens=1_000_000,
+        ),
+    )
+
+    assert look_back(book, run) == [(f"{str(earlier.id)[:8]}/P1", "idea")]
+    assert look_back(book, run) == []  # It is on record now.
+
+    assert claude.nodes() == ["reflect"]
+    assert "Where it lost" in asked(claude.requests[0][1])
+    [entry] = book.notes(earlier, "reflect")
+    assert entry.details["written_by_run"] == str(run.id)
+    assert (entry.details["guess"], entry.details["idea_status"]) == (True, "refuted")
+    with Session(book.db) as session:
+        assert session.get_one(Run, run.id).cost_usd == 2
+        assert session.get_one(Run, earlier.id).cost_usd == 0
+    # What was there is as it was, and the idea is refused from now on.
+    [kept] = book.notes(earlier, "decide")
+    assert (kept.summary, kept.details) == (ruled.summary, ruled.details)
+    assert book.propose(run, draft(other(SIGMOID)))[0].repeats is not None
+
+
+def test_only_comparable_losses_without_a_cause_are_looked_at(
+    book: Notebook, claude: FakeClaude
+) -> None:
+    book.tried(book.run(folds="other"), SIGMOID)
+    book.tried(book.run(), SIGMOID, judged=("confounded", "recipe"))
+    book.tried(book.run(), SIGMOID, status=Outcome.ACCEPTED)
+    book.tried(book.run(), SIGMOID, status=Outcome.IMPLEMENTATION_FAILED)
+    book.tried(book.run("b"), SIGMOID)
+    noisy = book.run()
+    book.tried(noisy, SIGMOID, gain=-0.001, se=0.01)
+
+    # Plain code settles that one.
+    assert look_back(book, book.run()) == [(f"{str(noisy.id)[:8]}/P1", "measurement")]
+    assert claude.nodes() == []
+
+
+def test_a_failed_look_records_nothing_and_goes_on(book: Notebook, claude: FakeClaude) -> None:
+    first, second = book.run(), book.run()
+    book.tried(first, SIGMOID)
+    book.tried(second, STACK)
+    claude.script("reflect", Reply("not JSON"))
+
+    found = look_back(book, book.run())
+
+    assert [cause for _, cause in found] == [None, "idea"]
+    assert claude.nodes() == ["reflect"] * 2  # One call for each.
+    assert book.notes(first, "reflect") == [] and len(book.notes(second, "reflect")) == 1
+
+
+def test_a_cap_stops_the_look_and_keeps_what_was_found(book: Notebook, claude: FakeClaude) -> None:
+    first, second = book.run(), book.run()
+    book.tried(first, SIGMOID)
+    book.tried(second, STACK)
+
+    def cap() -> None:
+        if claude.nodes():
+            raise CapError("the run cap is reached")
+
+    with pytest.raises(CapError):
+        look_back(book, book.run(), cap)
+
+    assert len(book.notes(first, "reflect")) == 1 and book.notes(second, "reflect") == []
 
 
 def test_only_tries_on_the_same_data_are_found(book: Notebook) -> None:

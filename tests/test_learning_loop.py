@@ -10,6 +10,7 @@ from typing import Any
 
 import pyarrow.parquet as pq
 import pytest
+from sqlalchemy import text
 from typer.testing import CliRunner
 
 import test_retrieval_cv
@@ -129,13 +130,55 @@ def test_the_next_campaign_learns_from_the_last(bench: Bench) -> None:  # noqa: 
     assert f"repeats P1 of campaign {name[:8]}" in " ".join(result.output.split())
     for node in ("propose", "lead"):
         [prompt] = bench.prompts(node)
-        for part in (name, STACK, "+    return []", "Status of the idea: refuted, cause idea",
-                     "Guess, which may be wrong: Stacking adds nothing here."):  # fmt: skip
+        for part in (name, STACK, "+    return []", "the idea is refuted, cause idea",
+                     "Guess, which may be wrong: ", "Stacking adds nothing here."):  # fmt: skip
             assert part in prompt, (node, part)
     # The judge does not read the notebook (planning doc 9.2), and neither does the engineer.
     for node in ("critique", "engineer", "diff_check"):
         for prompt in bench.prompts(node):
             assert name not in prompt and STACK not in prompt and "Guess" not in prompt
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_the_next_campaign_first_looks_at_old_losses(
+    bench: Bench,  # noqa: F811
+    answers: bool,
+) -> None:
+    """As if the first campaign had ended before causes were recorded."""
+    bench.claude.script("propose", proposed(other(STACK), other("Round the ages")))
+    bench.claude.script("engineer", WORSE)
+    assert bench.improve().exit_code == 0
+    with bench.db.begin() as connection:
+        connection.execute(text("DELETE FROM notebook_entries WHERE step = 'reflect'"))
+    earlier = bench.run_id
+
+    second_campaign(bench)
+    bench.claude.script("propose", proposed(other(STACK), other("Hash the names")))
+    bench.claude.script("lead", Reply({"action": "run", "proposal_id": "P2", "reason": "r"}))
+    bench.claude.script("engineer", BETTER)
+    if not answers:
+        bench.claude.script("reflect", Reply("not JSON"))
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    nodes = bench.claude.nodes()
+    assert nodes.index("reflect") == nodes.index("propose") - 1 and nodes.count("reflect") == 1
+    of_old = [
+        note["details"]
+        for note in bench.notes("reflect")
+        if note["details"]["written_by_run"] == bench.run_id
+        and note["experiment_id"] in old_experiments(bench, earlier)
+    ]
+    assert len(of_old) == int(answers)
+    assert len(bench.notes("look_back")) == 1
+    [prompt] = bench.prompts("propose")
+    assert ("the idea is refuted, cause idea" in prompt) is answers
+    assert ("Status of the idea: confounded, cause unknown" in prompt) is not answers
+    assert ("repeats P1 of campaign" in " ".join(result.output.split())) is answers
+
+
+def old_experiments(bench: Bench, run_id: str) -> set[Any]:  # noqa: F811
+    return {row["id"] for row in bench.query(f"SELECT id FROM experiments WHERE run_id='{run_id}'")}
 
 
 def test_a_campaign_can_go_by_its_own_run(
@@ -195,8 +238,8 @@ def long_and_short(monkeypatch: pytest.MonkeyPatch) -> None:
         write(folder)
         table = pq.read_table(folder / "queries.parquet")
         texts = [
-            f"{text} Please say it in full" if n % 3 == 0 else text
-            for n, text in enumerate(table["text"].to_pylist())
+            f"{said} Please say it in full" if n % 3 == 0 else said
+            for n, said in enumerate(table["text"].to_pylist())
         ]
         at = table.column_names.index("text")
         pq.write_table(table.set_column(at, "text", [texts]), folder / "queries.parquet")
@@ -302,29 +345,33 @@ def test_a_replay_compares_what_the_proposer_does_with_more_context(
     campaign: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     improve(campaign, "up", BAD)
-    monkeypatch.setenv("MLTEAM_REPLAY_IDEAS", "2")
+    monkeypatch.setenv("MLTEAM_REPLAY_IDEAS", "3")
+    monkeypatch.setenv("MLTEAM_REPLAY_IDEAS_PER_CALL", "2")
     before, jobs = everything(campaign), len(campaign.worker.jobs)
     campaign.claude.reset()
 
     declined = replay(campaign, says="n\n")
     assert declined.exit_code == 1 and "No model was asked" in declined.output
-    assert "4 calls to claude-sonnet-5-5: about $" in declined.output
+    assert "8 calls to claude-sonnet-5-5: about $" in declined.output
     assert "at most $" in declined.output and campaign.claude.requests == []
 
     other_loss = {"type": "loss", "loss": "contrastive", "temperature": 0.05, "margin": None}
-    campaign.claude.script("propose", *[proposed_neural(MINED, other_loss)] * 4)
+    campaign.claude.script(
+        "propose", *[proposed_neural(MINED, other_loss), proposed_neural(MINED)] * 4
+    )
     result = replay(campaign, "--yes")
 
     assert result.exit_code == 0, result.output
-    assert campaign.claude.nodes() == ["propose"] * 4
-    facts, card, slices, causes = (asked(body) for _, body in campaign.claude.requests)
+    assert campaign.claude.nodes() == ["propose"] * 8
+    prompts = [asked(body) for _, body in campaign.claude.requests]
+    facts, card, slices, causes = prompts[::2]
     for prompt, has in (
         (facts, (False, False, False)),
         (card, (True, False, False)),
         (slices, (True, True, False)),
         (causes, (True, True, True)),
     ):
-        parts = ("Recipe card", '"name": "long_queries"', "Status of the idea: ")
+        parts = ("Recipe card", '"name": "long_queries"', "Guess, which may be wrong: the idea is ")
         assert tuple(part in prompt for part in parts) == has
         assert not re.search(r"(train|dev|test)\d+", prompt)
     # Nothing was trained or recorded.
@@ -339,10 +386,12 @@ def test_a_replay_compares_what_the_proposer_does_with_more_context(
         "digest + recipe card + slices + causes",
     ]
     for one in written["batches"]:
-        assert (one["duplicates"], one["refused"]) == (1, 1)
+        assert (one["calls"], one["planned_calls"]) == (2, 2)
+        assert (len(one["ideas"]), one["distinct"]) == (3, 2)
+        assert (one["duplicates"], one["refused"]) == (2, 2)
         assert one["ideas"][0]["close_to"][0].endswith("/P1") and not one["ideas"][1]["close_to"]
-    assert [one["cite_recipe"] for one in written["batches"]] == [0, 2, 2, 2]
-    assert [one["cite_try"] for one in written["batches"]] == [2, 0, 0, 0]
+    assert [one["cite_recipe"] for one in written["batches"]] == [0, 3, 3, 3]
+    assert [one["cite_try"] for one in written["batches"]] == [3, 0, 0, 0]
 
 
 def test_a_replay_stops_at_its_own_limit(campaign: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -359,6 +408,6 @@ def test_a_replay_stops_at_its_own_limit(campaign: Lab, monkeypatch: pytest.Monk
 
     assert result.exit_code == 0, result.output
     assert campaign.claude.nodes() == ["propose"]
-    assert "Stopped before digest + recipe card: " in result.output
+    assert "Stopped before call 1 of digest + recipe card: " in result.output
     # It is on no run's books.
     assert query(campaign.db, "SELECT cost_usd FROM runs") == spent

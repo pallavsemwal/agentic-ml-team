@@ -884,15 +884,20 @@ def replay_proposer(
             limits=slices.Limits.of(settings),
             options=_training_options(settings),
             ideas=settings.replay_ideas,
+            ideas_per_call=settings.replay_ideas_per_call,
             model=model,
             access=access,
         )
         for one in planned:
-            typer.echo(f"{one.variant.name}: a prompt of {len(one.request.prompt)} characters")
+            typer.echo(
+                f"{one.variant.name}: {len(one.requests)} calls with a prompt of "
+                f"{len(one.requests[0].prompt)} characters"
+            )
+        calls = sum(len(one.requests) for one in planned)
         usual = sum(one.usual_usd for one in planned)
         most = sum(one.most_usd for one in planned)
         typer.echo(
-            f"{len(planned)} calls to {model}: about ${usual:.2f}, and at most ${most:.2f}. "
+            f"{calls} calls to {model}: about ${usual:.2f}, and at most ${most:.2f}. "
             f"It stops at ${settings.replay_cap_usd:.2f}"
         )
         if not yes and not typer.confirm("Spend that?", default=False):

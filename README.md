@@ -309,7 +309,9 @@ another reason, such as a bad learning rate or a bug, may be tried again.
 - **The diff check** compares the engineer's code with the code it started from, before it trains, and
   flags what goes beyond the idea. It trains either way.
 - **The cause of a loss** is recorded once a try has lost. Where the records do not settle it, it is the
-  diagnostician's guess, marked as one. The acceptance rule and the critic do not read it.
+  diagnostician's guess, marked as one. The acceptance rule and the critic do not read it. Losses from
+  before causes were recorded count as unknown. The next campaign on the data looks at each once, before
+  its first proposals and on its own budget.
 - **General lessons** (`lessons.py`) and **a recipe card** for each family of models
   (`src/agentic_ml_team/recipes/`) hold for every dataset. Nothing adds to them by itself.
 - **For an embedding model**, the proposer also sees how fixed slices of the development queries score,
@@ -321,10 +323,11 @@ To see what each of these is worth, ask the proposer again on a past retrieval c
 uv run mlteam replay-proposer <run> --data data/fiqa
 ```
 
-It asks once with the digest alone, then adds the recipe card, the slices, and the causes of past
-losses. It counts how many ideas are close to an earlier one and what they cite. It costs money, so it
-shows an estimate and asks first, and it stops at `MLTEAM_REPLAY_CAP_USD`. It trains nothing, only reads
-the database, and writes to `runs/replays/`, which Git ignores.
+It asks for 20 ideas with the digest alone, then for 20 more each time it adds the recipe card, the
+slices, and the causes of past losses. It counts how many ideas are close to an earlier one and what
+they cite. It costs money, so it shows an estimate and asks first, and it stops at
+`MLTEAM_REPLAY_CAP_USD`. It trains nothing, only reads the database, and writes to `runs/replays/`,
+which Git ignores.
 
 #### The leakage audit
 
@@ -457,7 +460,7 @@ Git; never commit credentials.
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DIAGNOSE_*` | What `mlteam diagnose` looks for and reports. See `.env.example` |
 | `MLTEAM_PROPOSE_MIN`, `MLTEAM_PROPOSE_MAX` | How many proposals the proposer hands back at a time. Defaults: 2 and 3. |
-| `MLTEAM_REPLAY_IDEAS`, `MLTEAM_REPLAY_CAP_USD` | For `mlteam replay-proposer`: how many ideas it asks for at a time, and its own spend limit. Defaults: 5 and 3. |
+| `MLTEAM_REPLAY_IDEAS`, `MLTEAM_REPLAY_IDEAS_PER_CALL`, `MLTEAM_REPLAY_CAP_USD` | For `mlteam replay-proposer`: how many ideas it asks for with each kind of context, how many of them in one call, and its own spend limit in dollars. Defaults: 20, 5 and 3. |
 | `MLTEAM_PROPOSE_MODEL` | The model for the proposer, like the agents' models below. |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL`, `MLTEAM_DIAGNOSE_MODEL`, `MLTEAM_CRITIQUE_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
 | `MLTEAM_AUDIT_SOLO_SHARE` | How much of the baseline's gain a column may reach alone before [the leakage audit](#the-leakage-audit) flags it. Default: 0.8 |

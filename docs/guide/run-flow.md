@@ -48,7 +48,7 @@ audit -> begin -> diagnose -> propose -> lead -> build -> score -> decide -> cri
 | --- | --- | --- |
 | **audit** | Once, before round 1. A script scores each column alone, and an agent says which are not known when a prediction is made. You are asked about each flagged column. If you approve any drop, a **rescore** step scores the champion again without those columns | `audit.py` |
 | **diagnose** | Scripts find where the champion fails, and an agent names likely causes. Once per champion | `diagnostics.py`, `diagnostician.py` |
-| **propose** | Two or three typed changes, after reading the digest of every campaign on the same data. Exact and near-repeats are refused, and so are ideas that an earlier campaign refuted unless the proposal says what is different | `proposer.py`, `digest.py`, `proposals.py` |
+| **propose** | Two or three typed changes, after reading the digest of every campaign on the same data. Before the first ones, older losses without a cause are looked at once. Exact and near-repeats are refused, and so are ideas that an earlier campaign refuted unless the proposal says what is different | `proposer.py`, `digest.py`, `proposals.py` |
 | **lead** | Asks you for the approvals that are missing, then picks from what the policy allows, or stops. The notebook also has the shadow rule's pick | `lead.py`, `policy.py`, `approvals.py` |
 | **build** | The engineer writes the code and tries it on a sample, with up to `MLTEAM_BUILD_REPAIRS` repairs. Then the diff check flags what goes beyond the idea, and it trains either way | `engineer.py`, `diff_check.py` |
 | **score** | The champion's folds with the first seed; the other seeds only if that gained | `cross_validation.py` |

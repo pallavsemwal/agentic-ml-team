@@ -286,16 +286,20 @@ def report(session: Session, run: Run, queries: Queries, limits: Limits, **until
     return Report(facts)
 
 
-def describe(found: Report) -> str:
-    """One line for each slice, on what the last try did to it: evidence for the reflection."""
+def moved(session: Session, run: Run, experiment_id: UUID, queries: Queries, limits: Limits) -> str:
+    """What a try of the run did to each slice, against the run's baseline: evidence on why it lost.
+    The slice of what it hurt most is not there, as it is picked by this loss and says nothing.
+    """
+    baseline = _baseline(session, run.id)
+    kept, _ = _usable(_all(session, queries, limits, None, baseline), limits)
+    gained = {name: gains(session, baseline, experiment_id, name) for name in queries.metrics}
     return "; ".join(
-        f"{one['name']} "
+        f"{one.name} "
         + ", ".join(
-            f"{LABELS.get(name, name)} {change:+.4f}"
-            for name, change in one.get("last_try_change", {}).items()
+            f"{LABELS.get(name, name)} {_rounded(each[one.mask].mean()):+.4f}"
+            for name, each in gained.items()
         )
-        for one in found.facts["slices"]
-        if not one["name"].startswith(FELL)  # Picked by this loss, so it says nothing.
+        for one in kept
     )
 
 

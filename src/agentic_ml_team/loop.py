@@ -39,11 +39,12 @@ criteria in its state, whatever is stored for the dataset later.
 
 **The dataset's notebook** (#203). ``propose`` and ``lead`` get a digest of every campaign on the
 same data (``digest``), and ``propose`` the recipe card (``recipe``) and where the model fails
-(``slices``) too. ``build`` ends with a check of what the code changed beyond its idea
-(``diff_check``). ``critique`` ends with what became of the proposal's prediction, and with the
-cause of a loss (``reflection``). That is so if the campaign began with MLTEAM_NOTEBOOK_SCOPE at
-``dataset``. It is fixed with the criteria, and a campaign from before it goes on with its own run's
-notebook.
+(``slices``) too. Before the campaign's first proposals, ``propose`` looks once at why earlier tries
+lost, for those that no one looked at (``reflection.look_back``). ``build`` ends with a check of
+what the code changed beyond its idea (``diff_check``). ``critique`` ends with what became of the
+proposal's prediction, and with the cause of a loss (``reflection``). That is so if the campaign
+began with MLTEAM_NOTEBOOK_SCOPE at ``dataset``. It is fixed with the criteria, and a campaign from
+before it goes on with its own run's notebook.
 
 **Counters.** The policy's counters are worked out from Postgres each time (``counters``). The graph
 keeps only where the round is, so a resumed command cannot count anything twice.
@@ -76,6 +77,7 @@ from agentic_ml_team import (
     approvals,
     audit,
     baseline,
+    campaigns,
     critic,
     cross_validation,
     diagnostician,
@@ -980,6 +982,8 @@ def _diagnose(team: Team, state: State) -> State:
 
 
 def _propose(team: Team, state: State) -> State:
+    if (state["round"], state["turn"]) == (1, 1):
+        _look_back(team)
     with Session(team.engine) as session:
         tries = team.tries(session)
     made = proposer.run_node(
@@ -1482,6 +1486,74 @@ def _critique(team: Team, state: State) -> State:
     return {"next": "begin"}
 
 
+def _reflection_limits(team: Team) -> reflection.Limits:
+    return reflection.Limits(
+        noise=team.settings.reflect_noise,
+        diff_characters=team.settings.reflect_diff_characters,
+        min_gain=team.resolved.min_gain or 0.0,
+        primary_metric=team.judge.primary_metric,
+    )
+
+
+def _where_it_moved(
+    session: Session,
+    run: Run,
+    experiment_id: UUID,
+    queries: slices.Queries,
+    limits: slices.Limits,
+) -> list[str]:
+    said = slices.moved(session, run, experiment_id, queries, limits)
+    return [f"The change on each slice of the queries: {said}"] if said else []
+
+
+_LOOKED_BACK = "look_back"
+
+
+def _look_back(team: Team) -> None:
+    """Before the campaign's first proposals: find out why earlier tries on the data lost, for those
+    that no one looked at. Once for each campaign, so a try whose call failed is not asked about
+    again.
+    """
+    if not team.remembers:
+        return
+    with Session(team.engine, expire_on_commit=False) as session:
+        run = session.get_one(Run, team.run_id)
+        done = session.scalar(
+            select(NotebookEntry.id)
+            .join(Experiment, Experiment.id == NotebookEntry.experiment_id)
+            .where(Experiment.run_id == run.id, NotebookEntry.step == _LOOKED_BACK)
+            .limit(1)
+        )
+        if done is not None or not campaigns.unexplained(session, run):
+            return
+    queries, limits = team.queries(run), slices.Limits.of(team.settings)
+
+    def where(past: campaigns.PastTry) -> list[str]:
+        if queries is None:
+            return []
+        with Session(team.engine) as session:
+            return _where_it_moved(session, past.run, past.experiment.id, queries, limits)
+
+    looked = reflection.look_back(
+        team.engine,
+        team.ask(),
+        team.models.diagnose,
+        run_id=team.run_id,
+        limits=_reflection_limits(team),
+        where=where,
+    )
+    lines = [
+        f"{past.name}: still unknown, as the diagnostician gave no usable answer"
+        if judged is None
+        else f"{past.name}: {judged.status}, cause {judged.cause}"
+        for past, judged in looked
+    ]
+    told = "\n".join(["Why earlier tries on this dataset lost", *lines])
+    _note(team, notebook.EntryKind.RESULT, _LOOKED_BACK, told)
+    for line in lines:
+        team.say(f"  Looked back at {line}")
+
+
 def _reflect(team: Team, pick: str) -> None:
     """Record what became of the try's prediction and, if it has ended, of its idea. That comes
     after the review, as a concern of the critic can be evidence. The critic does not get any of it.
@@ -1492,26 +1564,20 @@ def _reflect(team: Team, pick: str) -> None:
         run = session.get_one(Run, team.run_id)
         record = proposals.find(session, run.id, pick)
         experiment = session.get_one(Experiment, record.experiment_id)
-    where = []
+    where: list[str] = []
     limits = slices.Limits.of(team.settings)
     if (queries := team.queries(run)) is not None:
         with Session(team.engine) as session, session.begin():
             slices.record_outcome(session, run, record, queries, limits)
             if experiment.status == Outcome.REJECTED:
-                found = slices.report(session, run, queries, limits)
-                where = [f"The change on each slice of the queries: {slices.describe(found)}"]
+                where = _where_it_moved(session, run, experiment.id, queries, limits)
     judged = reflection.run_node(
         team.engine,
         team.ask(),
         team.models.diagnose,
         run_id=team.run_id,
         record=record,
-        limits=reflection.Limits(
-            noise=team.settings.reflect_noise,
-            diff_characters=team.settings.reflect_diff_characters,
-            min_gain=team.resolved.min_gain or 0.0,
-            primary_metric=team.judge.primary_metric,
-        ),
+        limits=_reflection_limits(team),
         where=where,
     )
     if judged is not None:

@@ -54,7 +54,7 @@
 
 **Diff check** — Compares a candidate's code with the code that the ML engineer started from, before it trains, and flags what the idea does not need. It is recorded and stops nothing (`diff_check.py`).
 
-**Cause** — Why a try lost: `idea`, `recipe` (training settings), `harness` (a fault, or a change beyond the idea), `compute`, `measurement` or `unknown`. Plain code settles it where the records do; otherwise it is the diagnostician's guess (`reflection.py`).
+**Cause** — Why a try lost: `idea`, `recipe` (training settings), `harness` (a fault, or a change beyond the idea), `compute`, `measurement` or `unknown`. Plain code settles it where the records do; otherwise it is the diagnostician's guess. A loss that no one looked at is `unknown`, until the next campaign on the data does so before its first proposals (`reflection.py`).
 
 **Status of an idea** — `supported` (accepted), `refuted` (it lost because of the idea), `confounded` (it lost for another cause, or an unknown one) or `untested`. Only a refuted idea needs a reason to come back.
 

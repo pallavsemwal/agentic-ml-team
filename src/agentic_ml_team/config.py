@@ -125,9 +125,11 @@ class Settings(BaseSettings):
     # How many proposals the proposer (`proposer`) hands back at a time.
     propose_min: int = Field(default=2, ge=1)
     propose_max: int = Field(default=3, ge=1, validate_default=True)
-    # `mlteam replay-proposer` asks for this many ideas at a time, and stops before a call that
-    # could take it over its own spend limit. It costs money, and is on no run's books.
-    replay_ideas: int = Field(default=5, ge=1)
+    # `mlteam replay-proposer` asks for `replay_ideas` with each kind of context, at most
+    # `replay_ideas_per_call` at a time, and stops before a call that could take it over its own
+    # spend limit. It costs money, and is on no run's books.
+    replay_ideas: int = Field(default=20, ge=1)
+    replay_ideas_per_call: int = Field(default=5, ge=1)
     replay_cap_usd: Decimal = Field(default=Decimal(3), gt=0)
 
     # The ML engineer (`engineer`) tries a candidate's code on about `build_rows` training rows,

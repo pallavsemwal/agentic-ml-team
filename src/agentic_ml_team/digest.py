@@ -7,9 +7,9 @@ settings, never from what an agent says about it. The reason is the one in the v
 which has no private notes.
 
 **Causes.** Under the facts, each try has the status of its idea and why it lost
-(``campaigns.Judged``). Where that is a judgement, it is marked as a guess that may be wrong. Ideas
-that lost for another cause than themselves are listed as open to retest. Nothing that judges a
-score reads any of it.
+(``campaigns.Judged``). Where that is a judgement, all of it is on a line that calls it a guess.
+Ideas that lost for another cause than themselves, or for an unknown one, are listed as open to
+retest. Nothing that judges a score reads any of it.
 
 **One dataset.** ``campaigns`` gives only the tries of runs on the same data. A result that cannot
 be compared with this run's is named, and its numbers are left out.
@@ -384,10 +384,12 @@ def _judged(past: PastTry) -> list[str]:
         return []
     judged = past.judged
     cause = "" if judged.cause is None else f", cause {judged.cause}"
+    why = " ".join(judged.why.split())
+    if judged.guess:
+        return [f"  Guess, which may be wrong: the idea is {judged.status}{cause}. {why}"]
     said = [f"  Status of the idea: {judged.status}{cause}"]
     if judged.status != "untested":  # Else how it ended says all.
-        kind = "Guess, which may be wrong" if judged.guess else "Why"
-        said.append(f"  {kind}: {' '.join(judged.why.split())}")
+        said.append(f"  Why: {why}")
     return said
 
 

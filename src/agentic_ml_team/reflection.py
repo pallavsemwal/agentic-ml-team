@@ -17,6 +17,10 @@ scored, and one whose score is too noisy to rule out a gain that counts. The dia
 the rest, in one call, and must name the evidence that it goes by. If that fails, for whatever
 reason, the cause is ``unknown`` and the status ``confounded``, and the campaign goes on.
 
+**Older losses** (``look_back``) from before causes were recorded get the same look once, before the
+first proposals of the next campaign on the data. That campaign pays for it and is named as the one
+that wrote it. If there is no usable answer, nothing is written: the cause stays unknown.
+
 What is written is a hypothesis beside the facts. The acceptance rule does not read it, and neither
 does the critic. ``campaigns.reflected`` reads it back.
 """
@@ -32,12 +36,13 @@ from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
 from agentic_ml_team import campaigns, diff_check, notebook
-from agentic_ml_team.campaigns import REFLECT, Cause, Judged
+from agentic_ml_team.campaigns import REFLECT, Cause, Judged, PastTry
 from agentic_ml_team.llm import Llm
 from agentic_ml_team.metrics import LABELS
 from agentic_ml_team.records import describe_error
 from agentic_ml_team.replies import Reason
 from agentic_ml_team.spec import Strict
+from agentic_ml_team.spend import CapError
 from agentic_ml_team.store import (
     Attempt,
     Build,
@@ -142,32 +147,70 @@ def run_node(
         if lost.settled is not None:
             judged = lost.settled
         else:
-            judged, note = _ask(llm, model, run_id, lost, limits)
+            try:
+                judged = _ask(llm, model, run_id, lost, limits)
+            except Exception as error:  # Whatever it is, the campaign goes on.
+                why = "The cause is not known: the diagnostician gave no usable answer"
+                judged = Judged("confounded", "unknown", why, False, lost.evidence)
+                note = describe_error(error)
     with Session(engine) as session, session.begin():
         _write(session, run, experiment_id, judged, note)
     return judged
 
 
-def _ask(
-    llm: Llm, model: str, run_id: UUID, lost: Lost, limits: Limits
-) -> tuple[Judged, str | None]:
+def look_back(
+    engine: Engine,
+    llm: Llm,
+    model: str,
+    *,
+    run_id: UUID,
+    limits: Limits,
+    where: Callable[[PastTry], Sequence[str]],
+) -> list[tuple[PastTry, Judged | None]]:
+    """Look once at each loss of an earlier campaign that has no cause on record, and add what is
+    found to its experiment. None for a try whose call failed, which gets no entry.
+
+    The calls are on the books of ``run_id``. Raises ``CapError`` at its spend cap, with what was
+    found until then kept.
+    """
+    with Session(engine, expire_on_commit=False) as session:
+        run = session.get_one(Run, run_id)
+        found: list[tuple[PastTry, Lost]] = [
+            (past, _lost(session, past.run, past.record, limits, where(past)))
+            for past in campaigns.unexplained(session, run)
+        ]
+    said: list[tuple[PastTry, Judged | None]] = []
+    for past, lost in found:
+        judged = lost.settled
+        if judged is None:
+            try:
+                judged = _ask(llm, model, run_id, lost, limits)
+            except CapError:
+                raise
+            except Exception:  # The call is on record, and the campaign goes on.
+                said.append((past, None))
+                continue
+        with Session(engine) as session, session.begin():
+            _write(session, run, past.experiment.id, judged)
+        said.append((past, judged))
+    return said
+
+
+def _ask(llm: Llm, model: str, run_id: UUID, lost: Lost, limits: Limits) -> Judged:
+    """The diagnostician's word, in one call. ``run_id`` pays for it."""
     names = {f"E{number}": fact for number, fact in enumerate(lost.evidence, 1)}
-    try:
-        reply = llm.ask(
-            run_id,
-            AGENT,
-            model,
-            prompt(lost, names, limits.diff_characters),
-            ReflectionReply,
-            _check_reply(names),
-            attempts=1,
-        )
-    except Exception as error:  # Whatever it is, the campaign goes on.
-        why = "The cause is not known: the diagnostician gave no usable answer"
-        return Judged("confounded", "unknown", why, False, lost.evidence), describe_error(error)
+    reply = llm.ask(
+        run_id,
+        AGENT,
+        model,
+        prompt(lost, names, limits.diff_characters),
+        ReflectionReply,
+        _check_reply(names),
+        attempts=1,
+    )
     chosen = tuple(names[name] for name in dict.fromkeys(reply.evidence_ids))
     status: Literal["refuted", "confounded"] = "refuted" if reply.cause == "idea" else "confounded"
-    return Judged(status, reply.cause, reply.why, True, chosen), None
+    return Judged(status, reply.cause, reply.why, True, chosen)
 
 
 def _check_reply(names: Mapping[str, str]) -> Callable[[ReflectionReply], None]:

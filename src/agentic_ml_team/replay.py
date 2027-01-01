@@ -1,7 +1,9 @@
 """Replay the proposer on a past campaign, to compare what different context does for it (#203).
 
 The proposer is asked for a batch of ideas on the notebook of a campaign's dataset as that campaign
-left it: runs that began later are left out. It is asked once for each variant, and each has what
+left it: runs that began later are left out. Each variant gets the same number of ideas
+(``MLTEAM_REPLAY_IDEAS``), in several calls that do not know of each other, so that there are enough
+to compare and each call is about as large as in a campaign. Each variant has what
 the one before it has and one thing more: the digest of facts alone, the recipe card, the slices,
 and the causes and statuses of past ideas. Code then counts how many of the ideas are close to an
 earlier proposal, how many would be refused, and how many cite a recipe line, a slice or a try.
@@ -59,10 +61,13 @@ VARIANTS = (
 
 @dataclass(frozen=True)
 class Planned:
+    """One variant, with its calls. They differ only in how many ideas they ask for."""
+
     variant: Variant
-    request: proposer.Request
-    usual_usd: Decimal
+    requests: list[proposer.Request]
+    usual_usd: Decimal  # Of all its calls.
     most_usd: Decimal
+    most_usd_per_call: Decimal
 
 
 @dataclass(frozen=True)
@@ -84,6 +89,11 @@ class Batch:
     variant: str
     ideas: list[Idea]
     cost_usd: str
+    # How many of the planned calls gave ideas.
+    calls: int
+    planned_calls: int
+    # How many of the ideas' changes differ from one another.
+    distinct: int
     # How many ideas are close to an earlier one, and how many of them would be refused.
     duplicates: int
     refused: int
@@ -103,12 +113,13 @@ def plan(
     limits: slices.Limits,
     options: baseline.Options,
     ideas: int,
+    ideas_per_call: int,
     model: str,
     access: LlmAccess,
 ) -> list[Planned]:
     """What each variant would ask, and what that may cost. Asks no model."""
     _, price = find_price(model, access.prices)
-    size = proposer.Size(ideas, ideas)
+    counts = [min(ideas_per_call, ideas - at) for at in range(0, ideas, ideas_per_call)]
     planned = []
     with Session(engine, expire_on_commit=False) as session:
         run = session.get_one(Run, run_id)
@@ -128,24 +139,30 @@ def plan(
                 recipe_characters=memory.recipe_characters,
             )
             known = proposals.refuted_before(session, run, until=run.created_at)
-            request = proposer.prepare(
-                session,
-                run,
-                diagnosis=diagnosis,
-                columns=(),
-                options=options,
-                size=size,
-                learned=learned,
-                tries=exploring.live(session, run.id),
-                refuted=known if variant.causes else (),
-                again=proposals.reopened(session, run) if variant.causes else (),
-            )
-            tokens = math.ceil(len(request.prompt) / _LETTERS_PER_TOKEN)
+            by_count = {
+                count: proposer.prepare(
+                    session,
+                    run,
+                    diagnosis=diagnosis,
+                    columns=(),
+                    options=options,
+                    size=proposer.Size(count, count),
+                    learned=learned,
+                    tries=exploring.live(session, run.id),
+                    refuted=known if variant.causes else (),
+                    again=proposals.reopened(session, run) if variant.causes else (),
+                )
+                for count in set(counts)
+            }
+            requests = [by_count[count] for count in counts]
+            letters = max(len(request.prompt) for request in requests)
+            tokens = math.ceil(letters / _LETTERS_PER_TOKEN)
             usual, most = (
                 price.cost(tokens, reply, tokens if price.cache_write else 0)
                 for reply in (_USUAL_REPLY, proposer.MAX_TOKENS)
             )
-            planned.append(Planned(variant, request, usual, most))
+            calls = len(requests)
+            planned.append(Planned(variant, requests, usual * calls, most * calls, most))
     return planned
 
 
@@ -176,8 +193,8 @@ def replay(
     close_at: float,
     say: Callable[[str], None],
 ) -> list[Batch]:
-    """Ask for each batch once and count. Stops before a call that could go over ``cap_usd``, with
-    what it has.
+    """Ask for each variant's ideas and count. Stops before a call that could go over ``cap_usd``,
+    with what it has.
     """
     spent = [Decimal(0)]
 
@@ -186,37 +203,45 @@ def replay(
 
     llm = Llm(engine, access, lambda: None, charge=charge)
     batches = []
+    full = False
     for one in planned:
-        if spent[0] + one.most_usd > cap_usd:
+        before, replies = spent[0], []
+        for number, request in enumerate(one.requests, 1):
+            if full := spent[0] + one.most_usd_per_call > cap_usd:
+                say(
+                    f"Stopped before call {number} of {one.variant.name}: it may cost "
+                    f"${one.most_usd_per_call:.2f}, and ${cap_usd - spent[0]:.2f} of "
+                    "MLTEAM_REPLAY_CAP_USD is left"
+                )
+                break
+            try:
+                reply = llm.ask(
+                    run_id,
+                    "proposer replay",
+                    model,
+                    request.prompt,
+                    request.reply_type,
+                    request.check,
+                    max_tokens=proposer.MAX_TOKENS,
+                    partial=request.partial,
+                    attempts=1,
+                )
+            except InvalidOutput as error:  # It was paid for, and the others still count.
+                say(f"{one.variant.name}, call {number}: {error}")
+                continue
+            replies.append(reply)
+        if replies:
+            batch = _count(engine, run_id, one, replies, spent[0] - before, close_at)
+            batches.append(batch)
             say(
-                f"Stopped before {one.variant.name}: it may cost ${one.most_usd:.2f}, and "
-                f"${cap_usd - spent[0]:.2f} of MLTEAM_REPLAY_CAP_USD is left"
+                f"{batch.variant}: {len(batch.ideas)} ideas ({batch.distinct} distinct) from "
+                f"{batch.calls} of {batch.planned_calls} calls, {batch.duplicates} close to an "
+                f"earlier one, {batch.refused} that would be refused; {batch.cite_recipe} cite the "
+                f"recipe card, {batch.cite_slice} a slice, {batch.cite_try} a try. "
+                f"${spent[0] - before:.4f}"
             )
+        if full:
             break
-        before = spent[0]
-        request = one.request
-        try:
-            reply = llm.ask(
-                run_id,
-                "proposer replay",
-                model,
-                request.prompt,
-                request.reply_type,
-                request.check,
-                max_tokens=proposer.MAX_TOKENS,
-                partial=request.partial,
-                attempts=1,
-            )
-        except InvalidOutput as error:  # It was paid for, and the others can still be compared.
-            say(f"{one.variant.name}: {error}. ${spent[0] - before:.4f}")
-            continue
-        batch = _count(engine, run_id, one, reply, spent[0] - before, close_at)
-        batches.append(batch)
-        say(
-            f"{batch.variant}: {len(batch.ideas)} ideas, {batch.duplicates} close to an earlier "
-            f"one, {batch.refused} that would be refused; {batch.cite_recipe} cite the recipe "
-            f"card, {batch.cite_slice} a slice, {batch.cite_try} a try. ${spent[0] - before:.4f}"
-        )
     return batches
 
 
@@ -224,16 +249,17 @@ def _count(
     engine: Engine,
     run_id: UUID,
     planned: Planned,
-    reply: proposer.Reply,
+    replies: list[proposer.Reply],
     cost: Decimal,
     close_at: float,
 ) -> Batch:
     ideas = []
     with Session(engine) as session:
         run = session.get_one(Run, run_id)
-        for draft in reply.proposals:
+        rules = planned.requests[0].rules
+        for draft in (draft for reply in replies for draft in reply.proposals):
             matches, refused = proposals.compare(
-                session, run, draft, planned.request.rules, close_at, until=run.created_at
+                session, run, draft, rules, close_at, until=run.created_at
             )
             ideas.append(
                 Idea(
@@ -246,7 +272,7 @@ def _count(
                     refused and draft.different is None,
                 )
             )
-    learned = planned.request.learned
+    learned = planned.requests[0].learned
 
     def citing(names: object) -> int:
         assert isinstance(names, tuple)
@@ -256,6 +282,9 @@ def _count(
         planned.variant.name,
         ideas,
         str(cost),
+        calls=len(replies),
+        planned_calls=len(planned.requests),
+        distinct=len({json.dumps(idea.change, sort_keys=True) for idea in ideas}),
         duplicates=sum(bool(idea.close_to) for idea in ideas),
         refused=sum(idea.refused for idea in ideas),
         cite_recipe=citing(learned.recipe),
