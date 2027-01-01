@@ -210,6 +210,8 @@ def header(view: queries.RunView) -> None:
         else:
             badge(view.row.status, str(run.status))
     st.text(run.brief)
+    if view.reused is not None:
+        block(view.reused)
     outcomes = [str(one.outcome) for one in view.rounds if one.outcome is not None]
     facts = {
         "Baseline on validation": (

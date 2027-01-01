@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlalchemy import Engine, ScalarSelect, func, select, text, true
 from sqlalchemy.orm import Session, defer
 
-from agentic_ml_team import approvals, notebook
+from agentic_ml_team import approvals, notebook, reuse
 from agentic_ml_team.cross_validation import Report, loss_table, report
 from agentic_ml_team.engineer import diff
 from agentic_ml_team.noise import Noise, measure
@@ -133,6 +133,7 @@ class FitRow:
 @dataclass(frozen=True)
 class RunView:
     row: RunRow
+    reused: str | None  # Which baseline the run reuses, and what trains where.
     outcome: Outcome
     attempts: list[AttemptView]  # Newest first.
     problems: list[Problem]  # Oldest first.
@@ -209,9 +210,11 @@ def load_run(engine: Engine, run_id: UUID) -> RunView | None:
             current = live.live(
                 steps, calls, jobs, latest_round=latest, scoring=_unscored(fits), now=now()
             )
+        source = reuse.source_of(session, row.run)
         done = [(fit.job, fit.attempt, fit.experiment) for fit in fits]
         return RunView(
             row=row,
+            reused=reuse.describe(row.run, source.run_key),
             outcome=outcome,
             attempts=views,
             problems=problems,

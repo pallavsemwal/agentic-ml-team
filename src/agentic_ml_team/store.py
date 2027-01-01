@@ -147,6 +147,10 @@ class Run(Base):
         ),
         CheckConstraint("attempt >= 1", name="ck_runs_attempt"),
         CheckConstraint("top_up_usd >= 0", name="ck_runs_top_up_usd"),
+        CheckConstraint(
+            "num_nonnulls(baseline_of_id, trains_on, baseline_trained_on) IN (0, 3)",
+            name="ck_runs_reused_baseline",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -162,6 +166,13 @@ class Run(Base):
     status_reason: Mapped[str | None] = mapped_column(Text)
     # Image ID of the model package the run produced.
     package: Mapped[str | None] = mapped_column(Text)
+    # The run whose baseline this one has a copy of, and what trained it and what trains this run's
+    # tries: "local", "modal-l4" or "modal-a10" (``reuse``). All NULL if it made its own.
+    baseline_of_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("runs.id", name="fk_runs_baseline_of_id")
+    )
+    trains_on: Mapped[str | None] = mapped_column(Text)
+    baseline_trained_on: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

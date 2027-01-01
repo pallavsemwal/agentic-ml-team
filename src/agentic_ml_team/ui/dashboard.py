@@ -201,6 +201,8 @@ def run_card(engine: Engine, view: queries.RunView) -> None:
             badge("running" if view.row.driven else view.row.status)
         if run.status_reason:
             block(run.status_reason)
+        if view.reused is not None:
+            block(view.reused)
         if not view.rounds:
             run_facts(view)
             details(engine, view, None)

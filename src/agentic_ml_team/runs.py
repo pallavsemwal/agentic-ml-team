@@ -7,7 +7,8 @@ next attempt under the same logical job.
 import os
 import shutil
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -54,38 +55,46 @@ def start_run(engine: Engine, runs_dir: Path, request: RunRequest, caps: Caps) -
     """
     key, run_id = str(request.key), uuid4()
     directory = runs_dir / str(run_id)
+    with (
+        removed_on_error(directory),
+        Session(engine, expire_on_commit=False) as session,
+        session.begin(),
+    ):
+        run = insert_run(
+            session,
+            run_id=run_id,
+            run_key=key,
+            data_hash=request.key.data_hash,
+            brief=request.brief,
+            budget_usd=request.budget_usd,
+        )
+        if run is None:
+            run = _existing_run(session, request)
+            return StartedRun(run, runs_dir / str(run.id), created=False)
+        require_rules(session, request.key.data_hash)
+        check_caps(session, run, caps)
+        record_experiment(session, run, hypothesis=request.key.hypothesis, seed=request.key.seed)
+        manifest = {
+            "run_id": str(run_id),
+            "run_key": key,
+            "data": str(request.data),
+            "data_sha256": request.key.data_hash,
+            "brief": request.brief,
+            "refs": list(request.refs),
+            "budget_usd": str(request.budget_usd),
+        }
+        create_workspace(directory, run_key=key, manifest=manifest)
+    return StartedRun(run, directory, created=True)
+
+
+@contextmanager
+def removed_on_error(directory: Path) -> Iterator[None]:
+    """For making a run: without its row, its directory goes too."""
     try:
-        with Session(engine, expire_on_commit=False) as session, session.begin():
-            run = insert_run(
-                session,
-                run_id=run_id,
-                run_key=key,
-                data_hash=request.key.data_hash,
-                brief=request.brief,
-                budget_usd=request.budget_usd,
-            )
-            if run is None:
-                run = _existing_run(session, request)
-                return StartedRun(run, runs_dir / str(run.id), created=False)
-            require_rules(session, request.key.data_hash)
-            check_caps(session, run, caps)
-            record_experiment(
-                session, run, hypothesis=request.key.hypothesis, seed=request.key.seed
-            )
-            manifest = {
-                "run_id": str(run_id),
-                "run_key": key,
-                "data": str(request.data),
-                "data_sha256": request.key.data_hash,
-                "brief": request.brief,
-                "refs": list(request.refs),
-                "budget_usd": str(request.budget_usd),
-            }
-            create_workspace(directory, run_key=key, manifest=manifest)
+        yield
     except BaseException:
         _remove(directory)
         raise
-    return StartedRun(run, directory, created=True)
 
 
 def retry_failed_run(engine: Engine, runs_dir: Path, request: RunRequest, caps: Caps) -> StartedRun:

@@ -23,6 +23,13 @@ class RunKey:
     seed: int
     rung: Rung
 
+    @classmethod
+    def parse(cls, key: str, data_hash: str) -> "RunKey":
+        """The parts of a run key. It has only the start of the data's hash."""
+        dataset, hypothesis, seed, rung = key.split("/")
+        seed_number = int(seed.removeprefix("s"))
+        return cls(dataset.split("@")[0], data_hash, hypothesis, seed_number, Rung(rung))
+
     def __str__(self) -> str:
         version = self.data_hash[:8]
         return f"{self.dataset}@{version}/{self.hypothesis}/s{self.seed}/{self.rung}"

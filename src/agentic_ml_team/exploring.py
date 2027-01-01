@@ -158,6 +158,8 @@ def nomination(
             Experiment.run_id == run_id,
             LogicalJob.split == JobSplit.CV,
             LogicalJob.status == Outcome.EVALUATED,
+            # A reused baseline's fits took no time here, so they say nothing of what one takes.
+            Attempt.gpu_s.is_not(None),
         )
     ).one()
     fit_h = used / fits / 3600 if used else None
