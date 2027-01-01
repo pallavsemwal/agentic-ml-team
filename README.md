@@ -768,7 +768,11 @@ uses the Postgres or MLflow fixtures counts as slow without a marker. In the qui
 that starts Docker or connects to Postgres fails at once and asks to be marked slow. The quick
 set takes under a minute; the full set takes much longer. Naming files, tests or
 a `-m` expression runs exactly what is named, so `uv run pytest tests/test_run.py` runs that file's
-slow tests too. CI always runs the full set.
+slow tests too.
+
+CI always runs the full set, in 4 parallel jobs that each have their own Postgres; lint, format and
+mypy have a job of their own. The slowest files are shared out by name in
+`.github/workflows/ci.yml`; any other file, a new one included, runs in the `rest` job.
 
 Tests get the default settings: they do not see `.env`, or settings and keys in your shell. The one
 exception is `MLTEAM_DATABASE_URL`, for the server that holds their throwaway databases.
