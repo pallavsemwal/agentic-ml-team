@@ -73,6 +73,8 @@ class Change(Strict):
                 "starts from that candidate's code. What that one changed: "
                 f"{cls.of(base).description}"
             )
+        if draft.different is not None:
+            text = f"{text}\nWhat its proposer says is different from like ideas: {draft.different}"
         return cls(hypothesis=draft.hypothesis, description=text)
 
 

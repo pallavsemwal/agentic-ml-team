@@ -37,6 +37,14 @@ for answers about the audit: by then its scores can be seen. The measured part i
 begins, since a drop makes ``rescore`` measure it again. From then on the campaign goes by the
 criteria in its state, whatever is stored for the dataset later.
 
+**The dataset's notebook** (#203). ``propose`` and ``lead`` get a digest of every campaign on the
+same data (``digest``), and ``propose`` the recipe card (``recipe``) and where the model fails
+(``slices``) too. ``build`` ends with a check of what the code changed beyond its idea
+(``diff_check``). ``critique`` ends with what became of the proposal's prediction, and with the
+cause of a loss (``reflection``). That is so if the campaign began with MLTEAM_NOTEBOOK_SCOPE at
+``dataset``. It is fixed with the criteria, and a campaign from before it goes on with its own run's
+notebook.
+
 **Counters.** The policy's counters are worked out from Postgres each time (``counters``). The graph
 keeps only where the round is, so a resumed command cannot count anything twice.
 
@@ -72,6 +80,8 @@ from agentic_ml_team import (
     cross_validation,
     diagnostician,
     diagnostics,
+    diff_check,
+    digest,
     engineer,
     exploring,
     graph,
@@ -84,8 +94,10 @@ from agentic_ml_team import (
     proposer,
     query_folds,
     records,
+    reflection,
     retrieval_cv,
     reuse,
+    slices,
     thresholds,
 )
 from agentic_ml_team.config import ConfigError, Settings
@@ -128,7 +140,7 @@ NO_SANDBOX = (
 # The criteria that no one changes once the first proposal could have been seen (ADR 0007).
 _FIXED = (
     "accept_policy", "primary_metric", "screen_seeds", "family_alpha", "min_gain", "guard_metrics",
-    "guard_t", "guard_hard_limits", "max_proposals", "no_progress_limit",
+    "guard_t", "guard_hard_limits", "max_proposals", "no_progress_limit", "notebook_scope",
 )  # fmt: skip
 
 # What else decides them, until they are fixed.
@@ -177,6 +189,7 @@ class Models:
     engineer: str
     critique: str
     audit: str
+    diff_check: str
 
     @classmethod
     def of(cls, settings: Settings) -> "Models":
@@ -187,6 +200,7 @@ class Models:
             engineer=settings.engineer_model,
             critique=settings.critique_model,
             audit=settings.audit_model or settings.critique_model,
+            diff_check=settings.diff_check_model or settings.critique_model,
         )
 
     def check(self, access: LlmAccess) -> None:
@@ -225,6 +239,8 @@ class Team:
     resolved: Settings = field(init=False)
     judge: acceptance.Acceptance = field(init=False)
     n_folds: int = field(init=False)
+    # The campaign goes by the whole notebook of its dataset. Set with the criteria.
+    remembers: bool = field(init=False, default=False)
     # The command began at a pause after a fault: repeating it is what lets it go on.
     repeated: bool = field(init=False, default=False)
 
@@ -263,6 +279,25 @@ class Team:
             lambda: self.executor.check_caps(self.run_id),
             lambda call: records.save_call(self.engine, call, self.llm.secrets),
         )
+
+    @property
+    def memory(self) -> digest.Memory | None:
+        """How much of the dataset's notebook agents get, if the campaign goes by it."""
+        return digest.Memory.of(self.settings) if self.remembers else None
+
+    def queries(self, run: Run) -> slices.Queries | None:
+        """What the slices are made from, for a retrieval run. Reading it takes a few seconds."""
+        if self.fine_tune is None:
+            return None
+        return slices.Queries.load(self.engine, run, self.data, self.evaluation_dir)
+
+    def where_it_fails(self) -> slices.Report | None:
+        """Where the model fails, by slices of the queries. None for a model of a table."""
+        with Session(self.engine, expire_on_commit=False) as session:
+            run = session.get_one(Run, self.run_id)
+            if (queries := self.queries(run)) is None:
+                return None
+            return slices.report(session, run, queries, slices.Limits.of(self.settings))
 
     @property
     def explores(self) -> bool:
@@ -534,6 +569,7 @@ def _go_by(team: Team, criteria: dict[str, Any]) -> None:
     # A campaign from before tries has no word on them, and goes on without.
     if criteria.get("explore"):
         team.judge = team.judge.exploring(criteria["explore_margin"])
+    team.remembers = criteria.get("notebook_scope") == "dataset"
 
 
 def _go_by_measured(team: Team, run: Run, found: cross_validation.Report) -> None:
@@ -579,6 +615,8 @@ def _fix_criteria(team: Team, state: State) -> dict[str, Any]:
             settings = thresholds.resolve(team.settings, measured)
             criteria = settings.model_dump(mode="json", include=set(_FIXED))
             criteria |= {"seeds": list(team.judge.seeds)}
+            if "notebook_scope" not in state.get("chosen", {}):
+                criteria["notebook_scope"] = "run"  # It began before there was a choice.
             if team.fine_tune is not None:
                 margin = settings.explore_margin
                 margin = settings.min_gain if margin is None else margin
@@ -956,6 +994,8 @@ def _propose(team: Team, state: State) -> State:
         size=proposer.Size.from_settings(team.settings),
         price=team.price,
         tries=tries,
+        memory=team.memory,
+        slices=team.where_it_fails,
     )
     lines = []
     with Session(team.engine) as session:
@@ -1007,6 +1047,7 @@ def _lead(team: Team, state: State) -> State:
         campaign=campaign,
         limits=team.policy_limits,
         exploration=exploration,
+        memory=team.memory,
     )
     step = choice.step
     if choice.nominated is not None:
@@ -1080,12 +1121,26 @@ def _build_candidate(team: Team, state: State) -> State:
         options=team.build,
         approved=frozenset(action for name, action in campaign.approved if name == pick),
         task=team.task,
+        check_model=team.models.diff_check if team.remembers else None,
     )
     if made.package is not None:
+        with Session(team.engine) as session:
+            checked = session.scalar(
+                select(NotebookEntry.summary).where(
+                    NotebookEntry.experiment_id == made.experiment_id,
+                    NotebookEntry.step == diff_check.STEP,
+                )
+            )
+        if checked is not None:
+            team.say(f"  {checked}")
         team.say(f"  {pick} works on the sample")
         return {"next": "score"}
-    with Session(team.engine) as session:
+    with Session(team.engine) as session, session.begin():
         why = session.get_one(Experiment, made.experiment_id).status_reason
+        if team.remembers:
+            text = f"It is {notebook.MEANING[made.status]}"
+            run = session.get_one(Run, team.run_id)
+            reflection.record_untested(session, run, made.experiment_id, text)
     reason = f"{pick} is {notebook.MEANING[made.status]}. {why}"
     team.say(f"  {reason}")
     match made.status:
@@ -1240,6 +1295,9 @@ def _end_untested(
             status=outcome,
             private_note=private_note,
         )
+        if team.remembers:
+            run = session.get_one(Run, team.run_id)
+            reflection.record_untested(session, run, experiment_id, reason)
 
 
 def _losses(team: Team, session: Session, experiment_id: UUID, seeds: tuple[int, ...]) -> Any:
@@ -1408,16 +1466,56 @@ def _critique(team: Team, state: State) -> State:
             .order_by(NotebookEntry.id.desc())
             .limit(1)
         )
-        if steps.first() == "critique":
-            return {"next": "begin"}  # The command stopped right after the review.
-        case = _case(team, session, record, experiment_id)
+        reviewed = steps.first() == "critique"  # The command stopped right after the review.
+        case = None if reviewed else _case(team, session, record, experiment_id)
+    if case is None:
+        _reflect(team, state["pick"])
+        return {"next": "begin"}
     review = critic.run_node(
         team.engine, team.ask(), team.models.critique, experiment_id=experiment_id, case=case
     )
     team.say(f"  Critic: {review.summary}")
     for concern in review.concerns:
         team.say(f"    {concern.severity}, {concern.kind}: {concern.what}")
+    _reflect(team, state["pick"])
     return {"next": "begin"}
+
+
+def _reflect(team: Team, pick: str) -> None:
+    """Record what became of the try's prediction and, if it has ended, of its idea. That comes
+    after the review, as a concern of the critic can be evidence. The critic does not get any of it.
+    """
+    if not team.remembers:
+        return
+    with Session(team.engine, expire_on_commit=False) as session:
+        run = session.get_one(Run, team.run_id)
+        record = proposals.find(session, run.id, pick)
+        experiment = session.get_one(Experiment, record.experiment_id)
+    where = []
+    limits = slices.Limits.of(team.settings)
+    if (queries := team.queries(run)) is not None:
+        with Session(team.engine) as session, session.begin():
+            slices.record_outcome(session, run, record, queries, limits)
+            if experiment.status == Outcome.REJECTED:
+                found = slices.report(session, run, queries, limits)
+                where = [f"The change on each slice of the queries: {slices.describe(found)}"]
+    judged = reflection.run_node(
+        team.engine,
+        team.ask(),
+        team.models.diagnose,
+        run_id=team.run_id,
+        record=record,
+        limits=reflection.Limits(
+            noise=team.settings.reflect_noise,
+            diff_characters=team.settings.reflect_diff_characters,
+            min_gain=team.resolved.min_gain or 0.0,
+            primary_metric=team.judge.primary_metric,
+        ),
+        where=where,
+    )
+    if judged is not None:
+        cause = "" if judged.cause is None else f", cause {judged.cause}"
+        team.say(f"  The idea is {judged.status}{cause}: {judged.why}")
 
 
 def _case(team: Team, session: Session, record: ProposalRecord, experiment_id: UUID) -> critic.Case:

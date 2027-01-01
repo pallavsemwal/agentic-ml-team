@@ -850,6 +850,69 @@ def _say_query_groups(found: "QueryReport") -> None:
         typer.echo(note)
 
 
+@app.command("replay-proposer")
+def replay_proposer(
+    run: RunName,
+    data: DataPath,
+    yes: Annotated[
+        bool, typer.Option("--yes", help="Spend the money that it names without asking again.")
+    ] = False,
+) -> None:
+    """Ask the proposer for ideas on a past campaign's notebook, with more context each time, and
+    count repeats and citations. Costs money, trains nothing and only reads the database.
+
+    The result goes to a file in the folder replays of MLTEAM_RUNS_DIR. MLTEAM_REPLAY_CAP_USD is its
+    own spend limit.
+    """
+    with _explain_errors():
+        # Imported late because the numeric libraries are slow to load.
+        from agentic_ml_team import digest, replay, slices
+        from agentic_ml_team.records import now
+
+        settings = load_settings()
+        engine = _engine(settings, read_only=True)
+        with Session(engine, expire_on_commit=False) as session:
+            record = _find_run(session, run)
+        model, access = settings.propose_model, _llm_access(settings)
+        memory = digest.Memory.of(settings)
+        planned = replay.plan(
+            engine,
+            record.id,
+            data=data,
+            evaluation_dir=settings.evaluation_dir.resolve(),
+            memory=memory,
+            limits=slices.Limits.of(settings),
+            options=_training_options(settings),
+            ideas=settings.replay_ideas,
+            model=model,
+            access=access,
+        )
+        for one in planned:
+            typer.echo(f"{one.variant.name}: a prompt of {len(one.request.prompt)} characters")
+        usual = sum(one.usual_usd for one in planned)
+        most = sum(one.most_usd for one in planned)
+        typer.echo(
+            f"{len(planned)} calls to {model}: about ${usual:.2f}, and at most ${most:.2f}. "
+            f"It stops at ${settings.replay_cap_usd:.2f}"
+        )
+        if not yes and not typer.confirm("Spend that?", default=False):
+            typer.echo("No model was asked")
+            raise typer.Exit(1)
+        access.check(model)
+        batches = replay.replay(
+            engine,
+            record.id,
+            planned,
+            model=model,
+            access=access,
+            cap_usd=settings.replay_cap_usd,
+            close_at=memory.close_at,
+            say=typer.echo,
+        )
+        folder = settings.runs_dir / "replays"
+        typer.echo(f"Written to {replay.write(folder, record, model, batches, now())}")
+
+
 @app.command()
 def logs(run: RunName) -> None:
     """Print the logs of a run's latest attempt."""
