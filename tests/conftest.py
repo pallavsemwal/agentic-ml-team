@@ -40,7 +40,7 @@ DEFAULT_MARKS = "not gate and not gpu"  # addopts in pyproject.toml
 
 # Settings and keys that a developer may have in the shell.
 DEVELOPER_SETTINGS = (
-    "MLTEAM_", "MLFLOW_", "ANTHROPIC_", "OPENAI_", "KAGGLE_", "LANGSMITH_", "LANGCHAIN_",
+    "MLTEAM_", "MLFLOW_", "ANTHROPIC_", "OPENAI_", "KAGGLE_", "MODAL_", "LANGSMITH_", "LANGCHAIN_",
 )  # fmt: skip
 
 

@@ -156,12 +156,14 @@ class Executor:
         prepare: Callable[[str, Limits], str] = prepare_environment,
         gpu: bool = False,
         models: Path | None = None,
+        gpu_usd_per_hour: Decimal | None = None,
     ) -> None:
         """Without a ``tracker``, results stay in Postgres and the run's directory. ``build`` turns
         a folder into a model package for the worker's backend, and returns its ID. ``prepare``
         installs requirements, and returns the image of a job that runs with them. With ``gpu``,
         every training job gets the GPU, and counts towards the run's GPU hours (``Caps``).
-        ``models`` is the model cache that they all see.
+        ``models`` is the model cache that they all see. A job with the GPU costs
+        ``gpu_usd_per_hour``, if that is given, and any other job ``usd_per_hour``.
         """
         self._engine = engine
         self._worker = worker
@@ -169,6 +171,7 @@ class Executor:
         self._runs_dir = runs_dir
         self._caps = caps
         self._usd_per_hour = usd_per_hour
+        self._gpu_usd_per_hour = usd_per_hour if gpu_usd_per_hour is None else gpu_usd_per_hour
         self._build_limits = build_limits
         self._warn = warn
         self._build = build
@@ -472,8 +475,8 @@ class Executor:
         return len(attempts)
 
     def price(self, seconds: float) -> Decimal:
-        """What a job that runs this long costs."""
-        return self._cost(seconds)
+        """What a training job that runs this long costs."""
+        return self._cost(seconds, self._gpu)
 
     def _submit_fit(
         self,
@@ -596,7 +599,7 @@ class Executor:
         job = session.get_one(LogicalJob, attempt.logical_job_id)
         ref = _job_ref(attempt)
         status = self._worker.status(ref)
-        cost = self._cost(status.runtime_s)
+        cost = self._cost(status.runtime_s, attempt.gpu_s is not None)
         add_compute(session, run, cost - attempt.cost_usd)
         attempt.cost_usd = max(attempt.cost_usd, cost)
         _count_gpu(attempt, status)
@@ -736,7 +739,7 @@ class Executor:
         time. Once its job has ended, also record how long a training took.
         """
         _count_gpu(attempt, job)
-        cost = self._cost(job.runtime_s)
+        cost = self._cost(job.runtime_s, attempt.gpu_s is not None)
         charge_compute(session, run, cost)
         attempt.cost_usd = max(attempt.cost_usd, cost)
         if job.state is not JobState.RUNNING:
@@ -744,9 +747,12 @@ class Executor:
             if training is not None:
                 training.train_s = job.runtime_s or None  # None if the job disappeared
 
-    def _cost(self, seconds: float) -> Decimal:
+    def _rate(self, gpu: bool) -> Decimal:
+        return self._gpu_usd_per_hour if gpu else self._usd_per_hour
+
+    def _cost(self, seconds: float, gpu: bool) -> Decimal:
         hours = Decimal(seconds) / 3600
-        return (self._usd_per_hour * hours).quantize(Decimal("0.000001"))
+        return (self._rate(gpu) * hours).quantize(Decimal("0.000001"))
 
     def _cap_reached(
         self, session: Session, run: Run, attempt: Attempt
@@ -766,7 +772,7 @@ class Executor:
         ``CapError`` if nothing is left, or ``GpuCapError`` if it needs the GPU and no hours are
         left. The caller must hold the run's row lock, and submits the job in the same transaction.
         """
-        if self._usd_per_hour > 0:  # Free jobs reserve nothing, so they need not take turns.
+        if self._rate(gpu) > 0:  # Free jobs reserve nothing, so they need not take turns.
             lock_budget(session)
         check_caps(session, run, self._caps)
         # An LLM call of another run may have been charged since the check.
@@ -774,9 +780,9 @@ class Executor:
         if gpu:
             limits = self._gpu_limits(session, run, limits)
             attempt.gpu_s = 0
-        allowed = replace(limits, timeout_s=self._affordable_s(left, limits))
+        allowed = replace(limits, timeout_s=self._affordable_s(left, limits, gpu))
         # Never more than is left: a job that is watched is stopped at the cap, before the grace.
-        jobs.reserve(session, run, attempt, min(self._cost(allowed.timeout_s), left))
+        jobs.reserve(session, run, attempt, min(self._cost(allowed.timeout_s, gpu), left))
         return allowed
 
     def _gpu_limits(self, session: Session, run: Run, limits: Limits) -> Limits:
@@ -791,14 +797,14 @@ class Executor:
             timeout_s = min(timeout_s, math.ceil(left_s) + _UNWATCHED_GRACE_S)
         return replace(limits, timeout_s=timeout_s)
 
-    def _affordable_s(self, left: Decimal, limits: Limits) -> int:
+    def _affordable_s(self, left: Decimal, limits: Limits, gpu: bool) -> int:
         """Shorten the time limit to what is left under the caps.
 
         Normally ``refresh`` stops the job at a cap. This bounds the spend if mlteam dies.
         """
-        if self._usd_per_hour == 0:
+        if self._rate(gpu) == 0:
             return limits.timeout_s
-        affordable = left / self._usd_per_hour * 3600
+        affordable = left / self._rate(gpu) * 3600
         return min(limits.timeout_s, math.ceil(affordable) + _UNWATCHED_GRACE_S)
 
     def _update(self, run_id: UUID, change: Callable[[Session, Run], None]) -> Run:

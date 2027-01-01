@@ -116,6 +116,14 @@ class Settings(BaseSettings):
 
     # What runs jobs and model packages. `local` has no sandbox: for development only (ADR 0011).
     worker_backend: Literal["docker", "local"] = "docker"
+    # Where the training jobs of a retrieval run get their GPU: `local` is this machine. Another one
+    # makes a new run, as scores from two kinds of GPU are not compared (ADR 0014).
+    gpu_backend: Literal["local", "modal"] = "local"
+    modal_gpu: Literal["L4", "A10"] = "L4"
+    modal_token_id: SecretStr | None = Field(default=None, validation_alias="MODAL_TOKEN_ID")
+    modal_token_secret: SecretStr | None = Field(
+        default=None, validation_alias="MODAL_TOKEN_SECRET"
+    )
 
     # The baseline fine-tune of a retrieval run (`neural`), and what each of its jobs with the GPU
     # may use. The time limit is for the training script of one fit. Another one makes a new run.
@@ -147,8 +155,8 @@ class Settings(BaseSettings):
     # How long a run's one request for more budget waits. No answer by then counts as a no.
     budget_request_expiry_h: float = Field(default=24, gt=0, allow_inf_nan=False)
 
-    # GPU time on this machine is free, so its cap is in hours, for each run: the campaign pauses
-    # once they are used, and goes on if this is raised. One job may hold the GPU for at most
+    # GPU time has a cap in hours too, for each run, as this machine's costs no money: the campaign
+    # pauses once they are used, and goes on if this is raised. One job may hold the GPU for at most
     # `gpu_fit_limit_s`, or `worker_timeout_s` if that is shorter.
     gpu_cap_h: float = Field(default=6, gt=0, allow_inf_nan=False)
     gpu_fit_limit_s: int = Field(default=1800, ge=1)
