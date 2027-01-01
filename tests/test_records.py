@@ -139,7 +139,7 @@ def test_recording_changes_nothing_that_the_loop_decides(
     )
     ours = [call for call in calls if call["round"] == 1]
     assert sorted(call["name"] for call in ours) == [
-        "build", "build", "build", "critique", "diagnose", "lead", "propose",
+        "build", "build", "build", "critique", "diagnose", "lead", "propose", "propose",
     ]  # fmt: skip
     assert all(len(call["prompt"]) <= 400 and call["reasoning"] == "Hm." for call in ours)
     assert not [call for call in ours if KEY in call["prompt"] + call["reply"]]

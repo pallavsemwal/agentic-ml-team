@@ -364,6 +364,23 @@ def test_diagnose_shows_groups_of_queries(lab: Lab) -> None:
 
 
 def test_existing_training_behavior_needs_no_patch_or_job(lab: Lab) -> None:
+    behavior = "Excludes other relevant passages from the negative pool."
+    lab.claude.script(
+        "manifest",
+        Reply(
+            {
+                "behaviors": [
+                    {
+                        "file": "train.py",
+                        "start_line": 82,
+                        "end_line": 85,
+                        "behavior": behavior,
+                        "assumption": "The mapping contains training positives.",
+                    }
+                ]
+            }
+        ),
+    )
     response = Reply(
         {
             "summary": "The loss already excludes these passages",
@@ -385,6 +402,11 @@ def test_existing_training_behavior_needs_no_patch_or_job(lab: Lab) -> None:
     assert candidate["status"] == "implementation_failed", result.output
     assert "already_implemented" in candidate["status_reason"]
     assert "mask removes their logits" in candidate["status_reason"]
+    for node in ("propose", "lead"):
+        [prompt] = [
+            json.dumps(body["messages"]) for agent, body in lab.claude.requests if agent == node
+        ]
+        assert behavior in prompt and "train.py:82-85" in prompt
     assert lab.worker.jobs == [] and lab.builds() == []
 
     with Session(lab.db) as session, session.begin():

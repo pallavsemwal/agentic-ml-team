@@ -43,6 +43,7 @@ from agentic_ml_team.config import Settings
 from agentic_ml_team.diagnostician import Diagnosis
 from agentic_ml_team.digest import Learned, Memory
 from agentic_ml_team.exploring import Try, base_name
+from agentic_ml_team.implementation import GUIDANCE
 from agentic_ml_team.llm import Llm
 from agentic_ml_team.neural_changes import NeuralConfig
 from agentic_ml_team.proposals import (
@@ -307,6 +308,7 @@ def prepare(
     tries: Sequence[Try] = (),
     refuted: Sequence[PastTry] = (),
     again: Collection[UUID] = (),
+    implementation: str = "",
 ) -> Request:
     """Put together what the proposer gets. ``refuted`` and ``again`` are of the dataset's notebook:
     what other campaigns refuted, and the experiments of this one whose ideas are open once more.
@@ -327,15 +329,21 @@ def prepare(
         )
     )
     facts = _facts(session, run, parent, rules, diagnosis, columns)
+    if implementation:
+        facts["champion"]["implementation"] = implementation
     if tries:
         facts["live_tries"] = [
             {**one.facts(), "configuration": one.parent.config.model_dump(mode="json")}
             for one in tries
         ]
     check = check_reply(parent, rules, size, learned)
+    guidance = GUIDANCE if implementation else ""
     if neural:
         return Request(
-            neural_brief.propose_prompt(facts, history, ideas, size.least, size.most, learned.text),
+            guidance
+            + neural_brief.propose_prompt(
+                facts, history, ideas, size.least, size.most, learned.text
+            ),
             NeuralProposerReply,
             check,
             _complete_part(parent, rules, size, ReasonedNeuralDraft, NeuralProposerReply, learned),
@@ -343,7 +351,7 @@ def prepare(
             learned,
         )
     return Request(
-        prompt(facts, history, ideas, size, learned.text),
+        guidance + prompt(facts, history, ideas, size, learned.text),
         ProposerReply,
         check,
         _complete_part(parent, rules, size, ReasonedDraft, ProposerReply, learned),
@@ -368,6 +376,7 @@ def run_node(
     tries: Sequence[Try] = (),
     memory: Memory | None = None,
     slices: Callable[[], Report | None] = lambda: None,
+    implementation: Callable[[], str] = lambda: "",
 ) -> list[Proposal]:
     """Propose changes to the run's champion and record them; repeats come back as refused.
 
@@ -383,6 +392,8 @@ def run_node(
             return earlier
         if not diagnosis.report.findings:
             return []
+    context = implementation()
+    with Session(engine) as session:
         run = session.get_one(Run, run_id)
         learned = digest.for_proposer(None)
         refuted: list[PastTry] = []
@@ -407,6 +418,7 @@ def run_node(
             tries=tries,
             refuted=refuted,
             again=again,
+            implementation=context,
         )
     reply = llm.ask(
         run_id,

@@ -87,6 +87,7 @@ from agentic_ml_team import (
     engineer,
     exploring,
     graph,
+    implementation,
     lead,
     neural,
     neural_engineer,
@@ -272,6 +273,25 @@ class Team:
             self.spec,
             self.fine_tune.limits,
             self.build,
+        )
+
+    def implementation(self, *, summarize: bool) -> str:
+        def load(session: Session, run: Run, experiment_id: UUID) -> dict[str, str]:
+            # A saved build is authoritative even when today's baseline code has changed.
+            built = engineer.builds_of(session, experiment_id)
+            if built and built[-1].package is not None:
+                return dict(built[-1].files)
+            if self.fine_tune is not None:
+                return retrieval_cv.baseline_files_of(session, run.id)
+            return engineer.champion_files(session, run, experiment_id, self.limits)
+
+        return implementation.describe(
+            self.engine,
+            self.run_id,
+            load,
+            model=self.settings.manifest_model or self.models.engineer,
+            llm=self.ask() if summarize else None,
+            shared=self.remembers,
         )
 
     def ask(self) -> Llm:
@@ -1001,6 +1021,7 @@ def _propose(team: Team, state: State) -> State:
         tries=tries,
         memory=team.memory,
         slices=team.where_it_fails,
+        implementation=lambda: team.implementation(summarize=True),
     )
     lines = []
     with Session(team.engine) as session:
@@ -1053,6 +1074,7 @@ def _lead(team: Team, state: State) -> State:
         limits=team.policy_limits,
         exploration=exploration,
         memory=team.memory,
+        implementation=lambda: team.implementation(summarize=False),
     )
     step = choice.step
     if choice.nominated is not None:
@@ -1421,6 +1443,9 @@ def _decide(team: Team, state: State) -> State:
                 **explored,
             },
         )
+    if verdict.outcome == Outcome.ACCEPTED:
+        # Keep source evidence even for the final champion. Spend only when proposing.
+        team.implementation(summarize=False)
     team.say(f"  {state['pick']}: {text}")
     return {"next": "critique"}
 
