@@ -224,6 +224,7 @@ class Embeddings:
                 "hypothesis": work.draft.hypothesis,
                 "change": work.draft.change.model_dump(),
             },
+            "settings_json": json.loads(code[SETTINGS]),
             "earlier_builds_of_this_type": earlier,
         }
         return neural_brief.build_prompt(

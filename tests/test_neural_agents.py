@@ -244,6 +244,19 @@ def test_a_try_with_its_own_scoring_or_without_its_idea_never_trains(
     assert len(query(lab.db, "SELECT 1 FROM champions")) == 1
 
 
+def test_the_engineer_sees_the_settings_that_its_code_gets(lab: Lab) -> None:
+    """The champion's file has none of the names that the code must read."""
+    lab.improve(MINED, LONGER, code=(reply(("train.py", f"WEIGHT = {BETTER}\n")),))
+
+    [body] = [body for node, body in lab.claude.requests if node == "engineer"]
+    text = body["messages"][0]["content"]
+    text = text if isinstance(text, str) else text[0]["text"]
+    facts, _ = json.JSONDecoder().raw_decode(text[text.index("The facts:\n") + 11 :])
+    [build] = lab.builds()
+    assert facts["settings_json"] == json.loads(build["files"]["settings.json"])
+    assert facts["settings_json"]["negatives"] == "bm25"
+
+
 def test_every_try_is_encoded_by_mlteams_own_script(lab: Lab) -> None:
     lab.improve(MINED, LONGER, code=(reply(("train.py", f"WEIGHT = {BETTER}\n")),))
 
