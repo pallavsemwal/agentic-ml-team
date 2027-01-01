@@ -23,6 +23,7 @@ from pathlib import Path
 
 from agentic_ml_team import local_job
 from agentic_ml_team.packages import BUILD_LIMITS, PackageError
+from agentic_ml_team.renaming import rename
 from agentic_ml_team.untrusted import is_plain_file, is_plain_folder
 from agentic_ml_team.worker import Job, JobState, JobStatus, Limits, WorkerError, refuse_links
 
@@ -70,7 +71,7 @@ class LocalPackages:
                 path = partial / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
-            partial.rename(kept)
+            rename(partial, kept)
         return _ID + digest
 
     def prepare(self, requirements: str, limits: Limits) -> str:

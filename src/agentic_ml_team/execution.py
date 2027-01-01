@@ -21,6 +21,7 @@ from agentic_ml_team import baseline, jobs, neural, notebook
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.neural import NeuralTraining
 from agentic_ml_team.packages import PackageError, build_package, prepare_environment
+from agentic_ml_team.renaming import rename
 from agentic_ml_team.spec import TrainingSettings
 from agentic_ml_team.spend import (
     CapError,
@@ -857,7 +858,7 @@ class Executor:
         partial.mkdir(parents=True)
         for name, content in wanted.items():
             (partial / name).write_bytes(content)
-        partial.rename(folder)
+        rename(partial, folder)
         return folder
 
     def _inputs(self, run: Run, name: str) -> Path:
