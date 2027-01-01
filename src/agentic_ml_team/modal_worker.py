@@ -18,11 +18,14 @@ import os
 import shutil
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from threading import Thread
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
@@ -61,6 +64,7 @@ _MAX_LOG_BYTES = 10_000_000
 _MAX_OUTPUT_BYTES = 5_000_000_000
 # What a Sandbox may live beyond the job's own limit: to start, and to save what the job left.
 _SANDBOX_GRACE_S = 300
+_QUEUED_CHECK_S = 1.0
 _STATUS_KEPT_S = 2.0  # A job is asked about several times a second, and each answer is a request.
 
 # ``timeout`` holds the job to its limit even if mlteam has exited. ``sync`` saves the Volume, so
@@ -143,6 +147,7 @@ class ModalWorker:
                 "memory_mb": job.limits.memory_mb,
                 "submitted": datetime.now(UTC).timestamp(),
                 "started": None,
+                "cancelled": False,
                 "ended": None,
             }
             (self._root / job.name).mkdir(parents=True, exist_ok=True)
@@ -184,7 +189,7 @@ class ModalWorker:
             status = JobStatus(JobState.RUNNING, runtime_s=runtime_s)
             self._seen[name] = time.monotonic(), status
             return status
-        status = self._collected(name, record, _ending(now, record))
+        status = self._collected(name, record, _ending(now, record, self._ran(record)))
         record["ended"] = {
             "state": status.state.value, "reason": status.reason,
             "runtime_s": status.runtime_s, "lost": status.lost,
@@ -209,6 +214,7 @@ class ModalWorker:
         self._seen.pop(_name(job_id), None)
         sandbox = self._find(record)
         if sandbox is not None:
+            self._write(_name(job_id), record | {"cancelled": True})
             with suppress(_Missing):
                 self._ask(lambda: sandbox.terminate(wait=True))
 
@@ -240,7 +246,8 @@ class ModalWorker:
         if job.models is not None:
             mounts["/models"] = self._models(job.models)
         cores = job.limits.cpus / 2
-        return modal.Sandbox.create(
+        create = partial(
+            modal.Sandbox.create,
             "sh", "-c", _SCRIPT, "mlteam", str(job.limits.timeout_s), *job.command,
             app=modal.App.lookup(APP, create_if_missing=True, client=client),
             name=record["sandbox"],
@@ -255,6 +262,33 @@ class ModalWorker:
             volumes=mounts,
             client=client,
         )  # fmt: skip
+        return self._started(create, record)
+
+    def _started(
+        self, create: Callable[[], "modal.Sandbox"], record: dict[str, Any]
+    ) -> "modal.Sandbox":
+        """Return the job's Sandbox once Modal has it. ``create`` itself returns only once it has a
+        GPU, up to 21 minutes later, and whoever submits a job holds a lock on the database.
+        """
+        made: Future[modal.Sandbox] = Future()
+
+        def run() -> None:
+            try:
+                made.set_result(create())
+            except BaseException as error:  # Raised below, unless the job was found by then.
+                made.set_exception(error)
+
+        # Ends with this program. The Sandbox then stays in the queue, or is lost if it is stopped.
+        Thread(target=run, name=record["sandbox"], daemon=True).start()
+        while True:
+            try:
+                return made.result(timeout=_QUEUED_CHECK_S)
+            except FutureTimeout:
+                if made.done():  # Its own error, which can be a timeout too.
+                    raise
+            sandbox = self._find(record)
+            if sandbox is not None:
+                return sandbox
 
     def _find(self, record: dict[str, Any]) -> "modal.Sandbox | None":
         """The job's Sandbox, also after it ended, or None if Modal does not have it."""
@@ -388,6 +422,12 @@ class ModalWorker:
             shutil.move(path, output / path.name)
         return status
 
+    def _ran(self, record: dict[str, Any]) -> bool:
+        """Whether the job's command began, as its log is the first that it leaves."""
+        volume = self._volume(f"{record['sandbox']}-output")
+        entries = self._ask(lambda: volume.listdir("/"))
+        return any(entry.path.strip("/") == _LOG for entry in entries)
+
     def _log(self, record: dict[str, Any]) -> bytes:
         """The end of what the job has written so far. While it runs, that is some seconds old."""
         volume = self._volume(f"{record['sandbox']}-output")
@@ -483,15 +523,17 @@ def _name(job_id: str) -> str:
     return job_id.removeprefix(_ID)
 
 
-def _ending(now: "SandboxStatus", record: dict[str, Any]) -> JobStatus:
-    """How a Sandbox that has ended counts for its job."""
+def _ending(now: "SandboxStatus", record: dict[str, Any], ran: bool) -> JobStatus:
+    """How a Sandbox that has ended counts for its job. ``ran`` is whether its command began."""
     ended, started = now.since.timestamp(), record["started"]
     why = now.termination_reason.value if now.termination_reason is not None else "unknown"
     if started is None:
-        # Never seen running, as mlteam was away. So count the wait for a GPU too, rather than too
-        # little, but no more than the job could run.
-        never_ran = why in ("start_failed", "scheduling_timeout")
-        most_s = 0 if never_ran else record["timeout_s"]
+        # Never seen running. If it ran while mlteam was away, count the wait for a GPU too, rather
+        # than too little, but no more than the job could run.
+        most_s = record["timeout_s"] if ran else 0
+        # Modal's SDK stops a job itself once it has waited too long for a GPU.
+        if why == "user_terminated" and not ran and not record["cancelled"]:
+            why = "scheduling_timeout"
         started = max(record["submitted"], ended - most_s)
     runtime_s = max(ended - started, 0.0)
     memory = f"exceeded the memory limit of {record['memory_mb']} MB"

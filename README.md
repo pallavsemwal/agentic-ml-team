@@ -666,10 +666,13 @@ this machine. See [ADR 0014](docs/adr/0014-gpu-jobs-at-a-cloud-provider.md).
    uv run mlteam gpu-check --on modal
    ```
 
+   If it fails with "no free GPU", try the other kind: `MLTEAM_MODAL_GPU=A10`, or `L4`. Modal does not
+   charge for the wait.
+
 5. Set `MLTEAM_GPU_BACKEND=modal`, and start a new run with `mlteam run`. A run keeps to the GPU that it
    began on, so a run from this machine cannot go on at Modal.
 
-With the default limits, an hour on an L4 costs about $1.10. Your training data, the code that
+With the default limits, an hour costs about $1.10 on an L4 and $1.35 on an A10. Your training data, the code that
 agents wrote and the model cache are uploaded to your own Modal workspace; no keys are. What a job used is
 deleted there when the job is removed, except the model cache.
 

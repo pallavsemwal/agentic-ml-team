@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from typing import Any
 
@@ -116,6 +117,8 @@ class FakeModal:
         self.built: list[dict[str, bytes]] = []
         self.broken = 0  # How many questions about a Sandbox get no answer.
         self.lose_reply = False  # The next Sandbox is made, and its reply is lost.
+        self.gpu_free = Event()  # Until then, a Sandbox is made but the SDK does not return it.
+        self.gpu_free.set()
 
         def replace_call(owner: Any, name: str, fake: Callable[..., Any]) -> None:
             real = inspect.signature(getattr(owner, name))
@@ -157,7 +160,9 @@ class FakeModal:
         if self.lose_reply:
             self.lose_reply = False
             raise modal.exception.ConnectionError("no reply")
-        return self.sandboxes[-1]
+        made = self.sandboxes[-1]
+        assert self.gpu_free.wait(30)
+        return made
 
     def _answer(self) -> None:
         if self.broken:
@@ -171,7 +176,7 @@ class FakeModal:
             self._answer()
             return found.status()
 
-        return SimpleNamespace(status=status, terminate=found.terminate)
+        return SimpleNamespace(object_id=sandbox_id, status=status, terminate=found.terminate)
 
     def _from_name(self, app: str, name: str, **options: Any) -> Any:
         for one in self.sandboxes:
@@ -416,6 +421,43 @@ def test_a_job_that_never_got_a_gpu_costs_nothing(
     cloud.sandboxes[0].end(Reason.SCHEDULING_TIMEOUT)
     status = worker.status(job_id)
     assert (status.lost, status.runtime_s) == (True, 0)
+
+
+def test_a_start_does_not_wait_for_a_free_gpu(
+    cloud: FakeModal, worker: ModalWorker, job: Job, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(modal_worker, "_QUEUED_CHECK_S", 0.01)
+    cloud.gpu_free.clear()
+    try:
+        job_id = worker.submit(job)
+        assert len(cloud.sandboxes) == 1
+        assert worker.status(job_id) == JobStatus(JobState.RUNNING)
+        cloud.sandboxes[0].end(Reason.USER_TERMINATED)  # By the SDK, after 21 minutes.
+        status = worker.status(job_id)
+    finally:
+        cloud.gpu_free.set()
+    assert (status.lost, status.runtime_s) == (True, 0)
+    assert status.reason == "was lost: Modal had no free GPU for it in time"
+
+
+def test_a_queued_job_that_is_cancelled_is_not_lost(
+    cloud: FakeModal, worker: ModalWorker, job: Job
+) -> None:
+    job_id = worker.submit(job)
+    worker.cancel(job_id)
+    assert worker.status(job_id) == JobStatus(JobState.FAILED, "was stopped")
+
+
+@pytest.mark.parametrize("error", [modal.exception.AuthError, TimeoutError, ValueError])
+def test_an_error_before_modal_has_the_job_is_raised(
+    worker: ModalWorker, job: Job, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    def refuse(*_: Any, **__: Any) -> None:
+        raise error("refused")
+
+    monkeypatch.setattr(modal.Sandbox, "create", refuse)
+    with pytest.raises(ValueError if error is ValueError else WorkerError):
+        worker.submit(job)
 
 
 def test_a_job_that_nobody_watched_costs_no_more_than_its_limit(
