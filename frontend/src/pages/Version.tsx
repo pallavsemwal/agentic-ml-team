@@ -5,7 +5,7 @@ import { Head } from "../components/Head";
 import {
   Badge, Card, type Column, Facts, Loading, NotRecorded, Stat, Stats, Table, paths,
 } from "../components/ui";
-import { count, day, number, usd } from "../format";
+import { gpu, count, day, number, usd } from "../format";
 import type { Version } from "../types";
 
 type Row = Version["runs"][number];
@@ -130,6 +130,6 @@ const COLUMNS: Column<Row>[] = [
     name: "Best model",
     cell: (run) => (run.champion === null ? "–" : run.champion === 1 ? "The baseline" : `Champion ${run.champion}`),
   },
-  { name: "Trains on", cell: (run) => run.trains_on ?? <NotRecorded /> },
+  { name: "Trains on", cell: (run) => (run.trains_on ? gpu(run.trains_on) : <NotRecorded />) },
   { name: "Spent", cell: (run) => `${usd(run.cost_usd)} of ${usd(run.budget_usd)}`, right: true },
 ];

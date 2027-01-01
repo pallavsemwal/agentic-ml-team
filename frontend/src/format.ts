@@ -43,6 +43,11 @@ export function capital(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** A GPU backend, by where it is. */
+export function gpu(backend: string): string {
+  return backend === "local" ? "this machine" : backend;
+}
+
 /** Whether a word such as "P12" names a try, which has a page. */
 export function tryName(text: string): string | null {
   if (/^baseline$/i.test(text)) return "baseline";

@@ -396,10 +396,6 @@
    "detail": "NameError: slow"
   },
   {
-   "what": "Code on a sample, try 1: failed",
-   "detail": "NameError: slow"
-  },
-  {
    "what": "Fold 2, seed 0, try 1: failed",
    "detail": "The container was lost"
   }

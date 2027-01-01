@@ -56,6 +56,15 @@ test("an empty database says how to begin", async () => {
   expect(await screen.findByText(/No run yet/)).toBeVisible();
 });
 
+test("an answer that a page cannot draw is said there, and the app goes on", async () => {
+  const hidden = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { user } = open("/datasets/recipes/c0c0c0c0", { "/datasets/recipes/versions/c0c0c0c0": {} });
+  expect(await screen.findByRole("alert")).toHaveTextContent("This page cannot be drawn");
+  hidden.mockRestore();
+  await user.click(screen.getByRole("link", { name: "mlteam, all datasets" }));
+  expect(await screen.findByRole("link", { name: "recipes" })).toBeVisible();
+});
+
 test("an address that is no page says so", async () => {
   open("/nowhere");
   expect(await screen.findByText(/There is no such page/)).toBeVisible();

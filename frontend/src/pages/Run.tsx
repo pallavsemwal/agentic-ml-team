@@ -12,7 +12,7 @@ import { Activity, LiveLog, RunTabs } from "../components/RunTabs";
 import {
   Badge, Card, type Column, Empty, Loading, More, Notice, Said, Stat, Stats, Table, TryLink, paths,
 } from "../components/ui";
-import { capital, count, day, gain, number, time, tryName, usd } from "../format";
+import { capital, count, day, gain, gpu, number, time, tryName, usd } from "../format";
 import type { Idea, Item, RunPage } from "../types";
 
 export function RunView() {
@@ -56,7 +56,7 @@ function Shown({ page }: { page: RunPage }) {
           />
           <Stat name="Rounds" value={page.rounds.length} note={`${page.accepted} of ${page.ruled} accepted`} />
           <Stat name="Spent" value={usd(run.cost_usd)} note={`of ${usd(run.budget_usd)}`} />
-          <Stat name="Trains on" value={run.trains_on ?? "–"} note={run.trains_on ? undefined : "not recorded"} />
+          <Stat name="Trains on" value={run.trains_on ? capital(gpu(run.trains_on)) : "–"} note={run.trains_on ? undefined : "not recorded"} />
         </Stats>
         <More title="The brief">
           <Said>{run.brief}</Said>

@@ -218,7 +218,7 @@ export function Jobs({ run, jobs, metrics }: { run: string; jobs: Job[]; metrics
     ...metrics.map((metric): Column<Job> => ({
       name: metric.label, cell: (job) => number(job.scores[metric.name]), right: true,
     })),
-    { name: "Where", cell: (job) => job.where },
+    { name: "Where", cell: (job) => <span className="nowrap">{job.where}</span> },
     { name: "Took", cell: (job) => time(job.seconds), right: true },
     { name: "GPU", cell: (job) => time(job.gpu_s), right: true },
     { name: "Cost", cell: (job) => usd(job.cost_usd), right: true },

@@ -22,6 +22,11 @@ export function short(status: string): string {
   return status === "confounded" ? "open to retest" : status;
 }
 
+/** Without a cause, only an idea that held up did not lose. */
+export function cause(of: Assessment): string {
+  return of.cause_said ?? (of.status === "supported" ? "none, it did not lose" : "none was named");
+}
+
 export function AssessmentCard({ of, lost }: { of: Assessment | null; lost: boolean }) {
   return (
     <Card
@@ -50,7 +55,7 @@ export function AssessmentCard({ of, lost }: { of: Assessment | null; lost: bool
             </div>
             <div>
               <dt>{of.guess ? "Likely cause" : "Cause"}</dt>
-              <dd>{of.cause_said ? capital(of.cause_said) : "None: it did not lose"}</dd>
+              <dd>{capital(cause(of))}</dd>
             </div>
           </dl>
           <Said>{of.summary}</Said>

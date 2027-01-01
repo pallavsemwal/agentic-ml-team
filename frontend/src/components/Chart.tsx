@@ -102,33 +102,59 @@ export function scale(values: number[], length: number, zero = false) {
   return { ticks, at, text: (value: number) => (Math.abs(value) < step / 1e6 ? 0 : value).toFixed(digits) };
 }
 
+/** A height for each name over the chart, so that those close together do not overlap. */
+export function apart(places: number[], least = 140): number[] {
+  const last: number[] = [];
+  const found = places.map(() => 0);
+  for (const at of places.map((_, index) => index).sort((a, b) => (places[a] ?? 0) - (places[b] ?? 0))) {
+    const place = places[at] ?? 0;
+    const free = last.findIndex((taken) => place - taken >= least);
+    const level = free === -1 ? last.length : free;
+    last[level] = place;
+    found[at] = level;
+  }
+  return found;
+}
+
 /** One line for each label, and the values along it. */
 function Rows({ data, width, show, hide }: Drawing) {
   const labels = useMemo(() => [...new Set(data.rows.map((row) => row.label))], [data]);
   const bars = data.kind === "bars";
   const left = Math.min(width * 0.42, 12 + 6.6 * Math.max(...labels.map((label) => label.length)));
   const plot = width - left - 20;
-  const height = TOP + labels.length * ROW + BOTTOM;
   const values = [
     ...data.rows.flatMap((row) => [row.value ?? row.rate ?? 0, row.low, row.high]),
     ...data.lines.map((line) => line.at),
   ].filter((value) => value !== undefined);
   const x = scale(values, plot, bars);
-  const middle = (label: string) => TOP + labels.indexOf(label) * ROW + ROW / 2;
+  const levels = apart(data.lines.filter((line) => line.name).map((line) => x.at(line.at)));
+  const title = 6.3 * data.title.length > width ? data.title.split(/ (?=\()/) : [data.title];
+  const top = TOP + 14 * Math.max(0, ...levels);
+  const bottom = top + labels.length * ROW;
+  const height = bottom + BOTTOM + 14 * (title.length - 1);
+  const middle = (label: string) => top + labels.indexOf(label) * ROW + ROW / 2;
   const most = Math.floor((left - 12) / 6.4);
   return (
     <svg width={width} height={height} role="img" aria-label={`${data.title}. ${data.rows.length} values, also in the table.`}>
       {x.ticks.map((tick) => (
         <g key={tick}>
-          <line className="grid" x1={left + x.at(tick)} x2={left + x.at(tick)} y1={TOP} y2={height - BOTTOM} />
-          <text x={left + x.at(tick)} y={height - BOTTOM + 15} textAnchor="middle">
+          <line className="grid" x1={left + x.at(tick)} x2={left + x.at(tick)} y1={top} y2={bottom} />
+          <text x={left + x.at(tick)} y={bottom + 15} textAnchor="middle">
             {bars ? percent(tick) : x.text(tick)}
           </text>
         </g>
       ))}
-      <text className="axis-name" x={left + plot / 2} y={height - 6} textAnchor="middle">
-        {data.title}
-      </text>
+      {title.map((part, at) => (
+        <text
+          key={part}
+          className="axis-name"
+          x={Math.min(left + plot / 2, width - 3.2 * part.length)}
+          y={bottom + 34 + 14 * at}
+          textAnchor="middle"
+        >
+          {part}
+        </text>
+      ))}
       {labels.map((label) => (
         <text key={label} className="row-name" x={left - 10} y={middle(label) + 4} textAnchor="end">
           <title>{label}</title>
@@ -148,11 +174,12 @@ function Rows({ data, width, show, hide }: Drawing) {
       {data.lines.map((line) => {
         const at = left + x.at(line.at);
         const near = at > width - 110;
+        const named = data.lines.filter((one) => one.name).indexOf(line);
         return (
           <g key={`${line.at}${line.name ?? ""}`}>
-            <line className={line.name ? "mark-line" : "zero-line"} x1={at} x2={at} y1={TOP - 6} y2={height - BOTTOM} />
+            <line className={line.name ? "mark-line" : "zero-line"} x1={at} x2={at} y1={top - 6} y2={bottom} />
             {line.name && (
-              <text x={near ? at + 4 : at} y={TOP - 11} textAnchor={near ? "end" : "middle"}>
+              <text x={near ? at + 4 : at} y={top - 11 - 14 * (levels[named] ?? 0)} textAnchor={near ? "end" : "middle"}>
                 {line.name}
               </text>
             )}

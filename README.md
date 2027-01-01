@@ -350,7 +350,7 @@ It goes from the datasets down to one line of code, and every page has its own a
    retries, its scores and its cost. Changes that the diff check found outside the idea are coloured, each with
    its reason.
 
-![One try, with its code next to the baseline's](docs/guide/images/dashboard-try.png)
+![One try, with its code next to the baseline's](docs/guide/images/dashboard-code.png)
 
 What an agent guessed is marked as a guess. What a run did not record, as older runs did not, is shown as
 "not recorded".

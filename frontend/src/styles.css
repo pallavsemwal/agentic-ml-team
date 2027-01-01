@@ -553,6 +553,12 @@ button:disabled {
   background: #b42a20;
   color: #fff;
 }
+.danger:disabled {
+  border-color: var(--line-2);
+  background: none;
+  color: var(--ink-2);
+  opacity: 1;
+}
 .danger:hover:not(:disabled) {
   background: #95221a;
 }

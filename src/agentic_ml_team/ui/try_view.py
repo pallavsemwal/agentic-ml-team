@@ -353,7 +353,8 @@ def errors_of(
                 {"what": f"Code on a sample, try {tried.number}", "detail": tried.build.problem}
             )
     for job in jobs:
-        if job["state"] in ("failed", "lost"):
+        said = job["reason"] in [one["detail"] for one in found if one["what"].startswith("Code")]
+        if job["state"] in ("failed", "lost") and not said:
             place = "" if job["fold"] is None else f" {job['fold']}, seed {job['seed']}"
             what = f"{job['what'].capitalize()}{place}, try {job['number']}: {job['state']}"
             found.append({"what": what, "detail": job["reason"] or "no reason was recorded"})

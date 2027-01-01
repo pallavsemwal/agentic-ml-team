@@ -22,6 +22,7 @@ test("what a rule set is not called a guess", async () => {
   const why = await card("Why it lost");
   expect(why.getByText("Set by a rule, not by an agent")).toBeVisible();
   expect(why.queryByText("Guess, may be wrong")).toBeNull();
+  expect(why.getByText("None was named")).toBeVisible();
 });
 
 test("a prediction says its slice and direction, and whether it held", async () => {

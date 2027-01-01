@@ -3,7 +3,7 @@ import { Link, useParams, useSearchParams } from "react-router";
 import { useApi } from "../api";
 import { Entries } from "../components/Details";
 import { Head } from "../components/Head";
-import { StatusBadge, heldState } from "../components/Judged";
+import { StatusBadge, cause, heldState } from "../components/Judged";
 import {
   Badge, Card, type Column, Empty, Loading, More, NotRecorded, Stat, Stats, StateIcon, Table, Tabs, TryLink,
   paths,
@@ -164,7 +164,7 @@ function IdeaLine({ one }: { one: HistoryTry }) {
       {one.assessment && (
         <p className="small quiet">
           {one.assessment.guess ? "Likely cause, a guess" : "Cause"}:{" "}
-          {one.assessment.cause_said ?? "none, it did not lose"}
+          {cause(one.assessment)}
         </p>
       )}
     </li>

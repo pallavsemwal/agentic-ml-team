@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { useApi, useOrder } from "../api";
-import { usd } from "../format";
+import { gpu, usd } from "../format";
 import type { Command, Run, Session } from "../types";
 import { Dialog } from "./Dialog";
 import { Notice, paths } from "./ui";
@@ -122,7 +122,7 @@ const useSession = () => useApi<Session>("/session", false).data;
 
 function caps(session: Session | undefined): string {
   if (!session) return "";
-  return ` It runs on ${session.gpu}. Your caps are ${usd(session.run_cap_usd)} for a run and ${usd(session.month_cap_usd)} for a month.`;
+  return ` It trains on ${gpu(session.gpu)}. Your caps are ${usd(session.run_cap_usd)} for a run and ${usd(session.month_cap_usd)} for a month.`;
 }
 
 export function StartRun() {

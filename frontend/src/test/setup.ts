@@ -14,7 +14,8 @@ globalThis.ResizeObserver ??= class {
   unobserve() {}
   disconnect() {}
 };
-window.scrollTo = () => {};
+// As in Chrome, which returns a promise. An effect must not take it for its clean-up.
+window.scrollTo = (() => Promise.resolve()) as typeof window.scrollTo;
 
 // Monaco draws on a canvas and needs the sizes of a real browser. Its place is taken by a list of
 // what the page hands to it, so the tests can check that.
