@@ -8,14 +8,13 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, text
-from streamlit.testing.v1 import AppTest
 from typer import Typer
 from typer.testing import CliRunner
 
 from agentic_ml_team.cli import app
 from agentic_ml_team.errors import NEWER_SCHEMA, OLD_SCHEMA
 from agentic_ml_team.schema import SchemaError, check_schema, open_database
-from agentic_ml_team.ui import page
+from ui_client import client
 
 ROOT = Path(__file__).parent.parent
 VERSION = "UPDATE alembic_version SET version_num = "
@@ -136,9 +135,9 @@ def test_command_stops_at_an_old_database(
 @pytest.mark.slow
 def test_page_says_that_the_database_is_old_or_newer(db: Engine, newest: str) -> None:
     def errors() -> list[str]:
-        test = AppTest.from_file(str(Path(page.__file__)), default_timeout=30).run()
-        assert not test.exception
-        return [error.value for error in test.error]
+        reply = client().get("/api/home")
+        assert reply.status_code in (200, 503)
+        return [reply.json()["error"]] if reply.status_code == 503 else []
 
     assert errors() == []
     for revision, message in (("0001", OLD_SCHEMA), ("9999", NEWER_SCHEMA)):

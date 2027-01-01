@@ -1,17 +1,15 @@
 """The views of a campaign on the dashboard: its actions, experiments, logs and notebook."""
 
-from pathlib import Path
+from itertools import pairwise
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 import pytest
-from streamlit.testing.v1 import AppTest
 
-from agentic_ml_team.cli import UI_KEY
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.store import Champion, Experiment, Outcome, ProposalRecord, Step
-from agentic_ml_team.ui import charts, dashboard, explain, live, page, rounds
+from agentic_ml_team.ui import charts, explain, live, reads, rounds, views
 from agentic_ml_team.ui.rounds import FoldScore
 from agentic_ml_team.ui.sequence import Criteria, Item, criteria, headline, sequence
 from test_exploring import GOOD, explorer, says  # noqa: F401
@@ -30,6 +28,7 @@ from test_ui_rounds import (
     step,
     values,
 )
+from ui_client import get, tab, texts
 
 METRIC = "ndcg_at_10"
 FIXED = Criteria(
@@ -195,24 +194,27 @@ def test_the_graph_has_the_steps_in_order_and_marks_the_running_one() -> None:
     idea.hypothesis = '"]; evil [label="<b>x'
     found = records(ran, proposals=[idea])
     [one] = rounds.rounds(found, driven=True, now=at(99))
-    drawn = charts.flow(one.nodes, charts.LIGHT)
-    assert '"diagnose" -> "propose" -> "lead" -> ' in drawn
-    looks = {node.name: line for node in one.nodes for line in drawn.splitlines()
-             if line.startswith(f'"{node.name}" [')}  # fmt: skip
-    assert len(looks) == len(rounds.NODES)
-    assert "5 s" in looks["diagnose"] and "Find weak spots" in looks["diagnose"]
-    assert "evil" not in drawn
+    drawn = charts.flow(one.nodes)
+    looks = {node["id"]: node for node in drawn["nodes"]}
+    assert list(looks) == list(rounds.NODES)
+    ways = [(edge["source"], edge["target"]) for edge in drawn["edges"]]
+    assert ways == list(pairwise(rounds.NODES))
+    assert (looks["diagnose"]["seconds"], looks["diagnose"]["title"]) == (5, "Find weak spots")
+    assert [looks[name]["status"] for name in ("propose", "lead")] == ["done", "running"]
+    assert "evil" not in str(drawn)
 
 
-def test_a_running_step_is_filled_and_quotes_are_escaped() -> None:
+def test_a_running_step_is_told_apart_and_a_note_stays_as_it_is() -> None:
     nodes = [
         rounds.NodeView("propose", "done", 'say "hi" \\', seconds=5),
         rounds.NodeView("lead", "running"),
         rounds.NodeView("build", "not run"),
     ]
-    done, running, waiting = charts.flow(nodes, charts.DARK).splitlines()[4:7]
-    assert "filled" in running and "filled" not in done and "dashed" in waiting
-    assert 'say \\"hi\\" \\\\' in done
+    done, running, waiting = charts.flow(nodes)["nodes"]
+    states = [node["status"] for node in (done, running, waiting)]
+    assert states == ["done", "running", "not run"]
+    # The app gives the three another look, which ``AgentGraph.test.tsx`` checks.
+    assert done["note"] == 'say "hi" \\'
 
 
 def test_the_chart_of_tries_has_both_lines_and_shows_live_tries() -> None:
@@ -220,11 +222,11 @@ def test_the_chart_of_tries_has_both_lines_and_shows_live_tries() -> None:
         explain.Ruled("Round 1, P1", Outcome.EVALUATED, 0.005, 0.001),
         explain.Ruled("Round 2, P2", Outcome.REJECTED, -0.02, 0.001),
     ]
-    rows = values(charts.tries(made, 0.01, METRIC, charts.LIGHT))
+    rows = values(charts.tries(made, 0.01, METRIC))
     assert {"at": 0.01, "name": "bar 0.01"} in rows
     assert {"at": -0.01, "name": "dropped below -0.01"} in rows
     assert "Round 1, P1: evaluated" in [row.get("label") for row in rows]
-    assert "Gain in nDCG@10 loss" in str(charts.tries(made, 0.01, METRIC, charts.LIGHT))
+    assert "Gain in nDCG@10 loss" in str(charts.tries(made, 0.01, METRIC))
 
 
 def test_the_last_ruling_is_not_the_round_that_still_runs() -> None:
@@ -236,7 +238,7 @@ def test_the_last_ruling_is_not_the_round_that_still_runs() -> None:
         loop=SimpleNamespace(champions=[]), current=None, jobs=[], fits=[],
         row=SimpleNamespace(score=None),
     )  # fmt: skip
-    assert ("Last ruling", "round 1: rejected") in dashboard.facts(view)
+    assert ("Last ruling", "round 1: rejected") in views.facts(view)
 
 
 def test_scoring_is_said_when_no_job_runs() -> None:
@@ -252,75 +254,52 @@ def test_scoring_is_said_when_no_job_runs() -> None:
 # On the page, over a campaign that the loop itself recorded.
 
 
-def text_of(test: AppTest) -> str:
-    kinds = (test.text, test.code, test.caption)
-    return "\n".join(str(found.value) for kind in kinds for found in kind)
-
-
 @pytest.mark.slow
-def test_the_views_of_a_campaign(explorer: Lab, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+def test_the_views_of_a_campaign(explorer: Lab) -> None:  # noqa: F811
     explorer.claude.script("lead", says("run", "P1"), says("nominate", "P1"))
     assert explorer.improve(MINED, LONGER, code=(GOOD,)).exit_code == 0
-    monkeypatch.setenv(UI_KEY, "key")
-    test = AppTest.from_file(str(Path(dashboard.__file__)), default_timeout=90)
-    test.query_params["key"] = "key"
+    run_id = get("/home")["latest"]["id"]
 
-    def view(name: str | None = None) -> str:
-        if name is not None:
-            [switch] = [one for one in test.segmented_control if str(one.key).startswith("show-")]
-            switch.set_value(name)
-        test.run()
-        assert not test.exception and not test.error
-        return text_of(test)
-
-    said = view()
-    assert not test.button  # Only the approvals have buttons.
-    assert "The best model so far is P1." in "\n".join(str(one.value) for one in test.subheader)
-    [graph] = test.get("graphviz_chart")
-    assert "Review the work" in graph.proto.spec
-    assert "The idea, P1: " in said
-    [table] = [found.value for found in test.dataframe]
-    assert table["What"].tolist() == ["baseline", "try", "nomination"]
-    assert table["Status"].tolist() == [
+    page = get(f"/runs/{run_id}")
+    assert not page["waiting"]  # Only the approvals have buttons of their own.
+    assert "The best model so far is P1." in page["headline"]
+    newest = page["rounds"][0]
+    assert "Review the work" in [node["title"] for node in newest["graph"]["nodes"]]
+    assert (newest["proposal"], newest["nomination"]) == ("P1", True) and newest["hypothesis"]
+    table = page["experiments"]
+    assert [row["what"] for row in table] == ["baseline", "try", "nomination"]
+    assert [row["state"] for row in table] == [
         "earlier champion", "nominated in round 2", "passed the gate: champion",
     ]  # fmt: skip
     every = FOLDS * SEEDS
-    assert table["Fits done"].tolist()[1:] == [f"{FOLDS} of {FOLDS}", f"{every} of {every}"]
-    assert all(0 < float(score) <= 1 for score in table[f"Score ({METRIC})"])
-    assert "worse by more than 0.01" in said and len(test.get("vega_lite_chart")) == 1
-    assert "Activity" not in said and "A reason of the lead" not in said  # Closed at first.
+    assert [(row["fits"], row["planned"]) for row in table[1:]] == [(FOLDS, FOLDS), (every, every)]
+    assert all(0 < row["score"] <= 1 for row in table) and page["metric"]["name"] == METRIC
+    assert (
+        page["bar"] == 0.01
+        and {"at": -0.01, "name": "dropped below -0.01"} in (page["chart"]["lines"])
+    )
+    # What an agent said is not in it: only what a step did has that.
+    assert "A reason of the lead" not in texts(page)
+    lead = get(f"/runs/{run_id}/rounds/{newest['number']}/nodes/lead")
+    assert "A reason of the lead" in texts(lead)
 
-    view("What a step did")
-    [step_of] = [one for one in test.segmented_control if str(one.key).startswith("step-")]
-    step_of.set_value("lead").run()
-    assert not test.exception and "A reason of the lead" in text_of(test)
-
-    said = view("Logs")
-    assert "Activity" in said and "No job of the run has a log now." in said
-    view("Notebook")
-    assert any("Summary" in found.value.columns for found in test.dataframe)
+    assert page["activity"] == []  # Nothing runs.
+    log = get(f"/runs/{run_id}/log")
+    assert log["job"] is None and "No job of the run has a log now." in log["text"]
+    assert all(entry["summary"] for entry in tab(run_id, "notebook")["entries"])
 
 
 def test_a_log_that_cannot_be_read_is_said_in_its_place(monkeypatch: pytest.MonkeyPatch) -> None:
     def unreadable(*_: Any) -> str:
         raise MlteamError("Docker is off")
 
-    monkeypatch.setattr(page, "live_log", unreadable)
-    monkeypatch.setattr(dashboard, "load_settings", lambda: None)
-
-    def script() -> None:
-        from types import SimpleNamespace
-        from typing import Any
-
-        from agentic_ml_team.ui import dashboard
-
-        view: Any = SimpleNamespace(
-            activity=[], jobs=[SimpleNamespace(label="experiment 2, fold 1")], current=None
-        )
-        dashboard.logs(view)
-
-    test = AppTest.from_function(script, default_timeout=60).run()
-    assert not test.exception and not test.error
-    said = text_of(test)
-    assert "Job log: experiment 2, fold 1" in said
-    assert "The log cannot be read: Docker is off" in said
+    monkeypatch.setattr(reads, "live_text", unreadable)
+    settings: Any = SimpleNamespace(ui_live_log_chars=100)
+    view: Any = SimpleNamespace(
+        activity=[], jobs=[SimpleNamespace(label="experiment 2, fold 1")], current=None
+    )
+    assert reads.job_log(settings, view) == {
+        "job": "experiment 2, fold 1",
+        "text": "The log cannot be read: Docker is off",
+        "cut": False,
+    }

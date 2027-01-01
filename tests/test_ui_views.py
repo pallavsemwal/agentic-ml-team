@@ -1,7 +1,8 @@
-"""The debug page's live panel and its explanations: why a change was accepted, what the critic
+"""The dashboard's live panel and its explanations: why a change was accepted, what the critic
 checked, and each fix to the code. ``test_ui_rounds`` has the timeline and the charts.
 """
 
+import json
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -9,7 +10,6 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from streamlit.testing.v1 import AppTest
 
 from agentic_ml_team.critic import QUESTIONS
 from agentic_ml_team.records import now
@@ -22,7 +22,7 @@ from agentic_ml_team.store import (
     Outcome,
     Step,
 )
-from agentic_ml_team.ui import charts, explain, live, page
+from agentic_ml_team.ui import charts, explain, live
 from fake_claude import DEFAULT_REPLIES
 from test_loop import BETTER, WORSE, Bench, bench, code, other, picks, proposed  # noqa: F401
 from test_ui_rounds import (
@@ -39,6 +39,9 @@ from test_ui_rounds import (
     step,
     values,
 )
+from ui_client import get, tab, texts
+
+LOOKS = Path(__file__).parents[1] / "frontend" / "src" / "looks.json"
 
 FIXED = (
     "The criteria are fixed: accept_policy statistical, primary_metric log_loss, screen_seeds 1, "
@@ -163,7 +166,7 @@ def test_campaign_shows_each_ruling_with_its_outcome_in_words() -> None:
     assert explain.campaign([only_round(found)], "brier") == []
 
     ruled.append(explain.Ruled("Round 2, P2", Outcome.REJECTED, -0.01, 0.01))
-    rows = values(charts.campaign(ruled, 0.01, "log_loss", charts.LIGHT))
+    rows = values(charts.campaign(ruled, 0.01, "log_loss"))
     labels = [row["label"] for row in rows if "label" in row]
     assert labels[:2] == ["Round 1, P1: accepted", "Round 2, P2: rejected"]
     assert {"at": 0.01, "name": "min_gain 0.01"} in rows
@@ -260,40 +263,38 @@ def test_page_explains_two_rounds_and_follows_a_third(
     with bench.db.connect() as command:
         key = {"id": bench.run_id}
         command.execute(text("SELECT pg_advisory_lock(hashtextextended(:id, 0))"), key)
-        test = AppTest.from_file(str(Path(page.__file__)), default_timeout=90)
-        test.query_params["run"] = bench.run_id
-        test.run()
+        live_page = get(f"/runs/{bench.run_id}")
         command.execute(text("SELECT pg_advisory_unlock(hashtextextended(:id, 0))"), key)
-    assert not test.exception
-    assert "Round 3: diagnose" in [found.value for found in test.subheader]
-    assert any("critique: finished after" in block.value for block in test.code)
+    assert (live_page["now"]["round"], live_page["now"]["step"]) == (3, "diagnose")
+    assert any("critique: finished after" in event["text"] for event in live_page["activity"])
 
-    assert len(test.get("vega_lite_chart")) == 5  # With one for the campaign.
-    said = "\n".join(found.value for found in test.text)
+    assert live_page["chart"]["kind"] == "outcomes"  # That of the campaign.
+    candidates = tab(bench.run_id, "scores")["candidates"]
+    assert [(one["spread"]["kind"], one["gains"]["kind"]) for one in candidates] == [
+        ("dots", "dots")
+    ] * 2
+    said = texts(live_page)
     assert "Accepted: log loss fell by" in said and "Dropped early: log loss" in said
 
-    def opened(name: str) -> str:
-        test.button(key=f"node-1-{name}").click().run()
-        assert not test.exception
-        return "\n".join(str(found.value) for kind in (test.text, test.code) for found in kind)
+    def opened(name: str) -> Any:
+        return get(f"/runs/{bench.run_id}/rounds/1/nodes/{name}")
 
     build = opened("build")
-    assert '-    raise ValueError("no z")\n+    return ["x", "z"]' in build  # The fix.
-    assert "no z" in build
-    opened("decide")
-    [checks] = [table.value for table in test.dataframe if "Check" in table.value.columns]
-    assert checks["Result"].tolist() == ["✓ passed"] * 4
-    critique = opened("critique")
+    first, second = build["builds"]
+    assert '-    raise ValueError("no z")\n+    return ["x", "z"]' in second["fix"]
+    assert second["after_a_failure"] and "no z" in first["problem"]
+    checks = opened("decide")["decision"]["checks"]
+    assert [check["passed"] for check in checks] == [True] * 4
+    critique = texts(opened("critique"))
     assert "Target leakage" in critique and "The code shows no sign of it." in critique
 
-    # Text of an agent is never drawn as Markdown.
-    assert unsafe in opened("propose")
-    markdown = (test.markdown, test.caption, test.subheader, test.title)
-    assert not [found for kind in markdown for found in kind if unsafe in str(found.value)]
+    # Text of an agent comes as it is, and is never drawn as Markdown: ``Text.test.tsx``.
+    assert unsafe in texts(opened("propose")["proposals"])
 
 
 def test_every_state_has_a_look() -> None:
+    looks = json.loads(LOOKS.read_text(encoding="utf-8"))
     states = {str(outcome).replace("_", " ") for outcome in Outcome}
     plain = {"pending", "evaluated", "finished", "stopped", "cancelled"}
-    assert states - set(page.LOOKS) <= plain
-    assert page.LOOKS["accepted"][1] != page.LOOKS["rejected"][1] != page.LOOKS["failed"][1]
+    assert states - set(looks) <= plain
+    assert looks["accepted"][1] != looks["rejected"][1] != looks["failed"][1]

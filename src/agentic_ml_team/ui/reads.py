@@ -24,9 +24,6 @@ from agentic_ml_team.ui import history, live, queries, try_view, views
 from agentic_ml_team.ui.launcher import Commands
 from agentic_ml_team.ui.views import Json
 
-MAX_LOG_CHARS = 100_000
-LIVE_LOG_CHARS = 8_000
-OUTPUT_CHARS = 20_000
 _TABLES = (".csv", ".parquet")
 
 
@@ -79,6 +76,8 @@ def router(commands: Commands) -> APIRouter:
             "month_cap_usd": float(settings.month_cap_usd),
             "gpu_cap_h": settings.gpu_cap_h,
             "mlflow": settings.mlflow_url is not None,
+            "refresh_s": settings.ui_refresh_s,
+            "idle_refresh_s": settings.ui_idle_refresh_s,
             "data": data_paths(load_kaggle_settings().data_dir),
         }
 
@@ -175,7 +174,7 @@ def router(commands: Commands) -> APIRouter:
         settings = load_settings()
         worker = _backend(settings).worker
         text = read_logs(worker, settings.runs_dir.resolve(), run_id, attempt)
-        return _end_of(text, MAX_LOG_CHARS, "The job has left no logs.")
+        return _end_of(text, settings.ui_log_chars, "The job has left no logs.")
 
     @api.get("/runs/{run_id}/jobs/{attempt_id}/log")
     def fit_log(run_id: UUID, attempt_id: UUID) -> Json:
@@ -193,7 +192,7 @@ def router(commands: Commands) -> APIRouter:
         job, attempt, experiment = found
         worker, runs_dir = _backend(settings).worker, settings.runs_dir.resolve()
         text = read_job_logs(worker, runs_dir, run_id, job, attempt, experiment)
-        return _end_of(text, MAX_LOG_CHARS, "The job has left no logs.")
+        return _end_of(text, settings.ui_log_chars, "The job has left no logs.")
 
     # One try.
 
@@ -225,7 +224,7 @@ def router(commands: Commands) -> APIRouter:
         if found is None:
             raise missing("command")
         text = commands.output(command_id)
-        return found.row() | _end_of(text, OUTPUT_CHARS, "It has said nothing yet.")
+        return found.row() | _end_of(text, load_settings().ui_log_chars, "It has said nothing yet.")
 
     return api
 
@@ -253,7 +252,8 @@ def job_log(settings: Settings, view: queries.RunView) -> Json:
         text = live_text(settings, view, job)
     except MlteamError as error:
         text = f"The log cannot be read: {error}"
-    return {"job": job.label} | _end_of(text, LIVE_LOG_CHARS, "The job has written nothing yet.")
+    empty = "The job has written nothing yet."
+    return {"job": job.label} | _end_of(text, settings.ui_live_log_chars, empty)
 
 
 def live_text(settings: Settings, view: queries.RunView, running: live.RunningJob) -> str:

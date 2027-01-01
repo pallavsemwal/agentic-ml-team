@@ -79,7 +79,7 @@ def _name(line: str, sign: str, side: str) -> str | None:
     return None if name == _NONE else name.removeprefix(side)
 
 
-# What #203 records on a try: see the format in #204.
+# What the loop's diff check records on a try (the format is in #204).
 
 
 @dataclass(frozen=True)

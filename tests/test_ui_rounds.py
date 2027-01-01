@@ -413,22 +413,12 @@ def test_latest_diagnosis_of_each_champion_newest_first() -> None:
     assert found[0].causes == {"F2": "Few rows"}
 
 
-# The charts, by the rows that they hand to Vega-Lite.
+# The charts, by what they hand to the app to draw.
 
 
-def values(spec: charts.Spec) -> list[dict[str, Any]]:
-    """The rows of every layer."""
-    found = []
-
-    def walk(part: dict[str, Any]) -> None:
-        found.extend(part.get("data", {}).get("values", []))
-        for layer in part.get("layer", []):
-            walk(layer)
-
-    walk(spec)
-    for rows in spec.get("datasets", {}).values():  # Where Altair may gather them.
-        found.extend(rows)
-    return found
+def values(chart: charts.Chart) -> list[dict[str, Any]]:
+    """The rows of everything that it draws."""
+    return [*chart["rows"], *chart["spans"], *chart["lines"]]
 
 
 PAIRS = [Pair(0, 0, 0.5, 0.45), Pair(1, 0, 0.6, 0.62)]
@@ -436,33 +426,31 @@ PAIRS = [Pair(0, 0, 0.5, 0.45), Pair(1, 0, 0.6, 0.62)]
 
 def test_spread_chart_has_both_means_with_their_error_bars() -> None:
     bars = charts.Bar(0.55, 0.01), charts.Bar(0.535, 0.02)
-    rows = values(charts.spread(PAIRS, *bars, "log_loss", charts.LIGHT))
+    rows = values(charts.spread(PAIRS, *bars, "log_loss"))
     means = {row["who"]: (row["low"], row["high"]) for row in rows if "se" in row}
     assert means["Champion"] == pytest.approx((0.54, 0.56))
     assert means["Candidate"] == pytest.approx((0.515, 0.555))
     assert len([row for row in rows if "who" in row and "se" not in row]) == 4
-    assert not [
-        r for r in values(charts.spread(PAIRS, None, None, "brier", charts.DARK)) if "se" in r
-    ]
+    assert not [r for r in values(charts.spread(PAIRS, None, None, "brier")) if "se" in r]
 
 
 def test_gain_chart_has_the_min_gain_line() -> None:
-    rows = values(charts.gains(PAIRS, charts.Bar(0.015, 0.01), 0.017, "log_loss", charts.LIGHT))
+    rows = values(charts.gains(PAIRS, charts.Bar(0.015, 0.01), 0.017, "log_loss"))
     assert {"at": 0.017, "name": "min_gain 0.017"} in rows
     assert {"at": 0} in rows
     assert [row["value"] for row in rows if "Fold" in row.get("label", "")] == pytest.approx(
         [0.05, -0.02]
     )
-    without = values(charts.gains(PAIRS, None, None, "log_loss", charts.LIGHT))
+    without = values(charts.gains(PAIRS, None, None, "log_loss"))
     assert not [row for row in without if "name" in row]
 
 
 def test_group_and_champion_charts() -> None:
-    rows = values(charts.error_groups([finding(1)], 0.22, charts.LIGHT))
+    rows = values(charts.error_groups([finding(1)], 0.22))
     assert {"at": 0.22, "name": "All rows: 22.0%"} in rows
     assert [row["rate"] for row in rows if "rate" in row] == [0.4]
     crowned = [(1, at(0), charts.Bar(0.5, 0.01)), (2, at(60), charts.Bar(0.45, 0.01))]
-    rows = values(charts.champions(crowned, "log_loss", charts.LIGHT))
+    rows = values(charts.champions(crowned, "log_loss"))
     assert [row["label"] for row in rows[:2]] == ["Champion 1", "Champion 2"]
 
 

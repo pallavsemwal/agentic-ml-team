@@ -16,7 +16,6 @@ from typing import Any
 from uuid import UUID
 
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -24,7 +23,6 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
-from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
 from agentic_ml_team import baseline, cli, jobs, loop, notebook, policy, proposals, worker
@@ -45,9 +43,10 @@ from agentic_ml_team.store import (
     Run,
 )
 from agentic_ml_team.thresholds import NoiseRule, keep
-from agentic_ml_team.ui import page, queries, rounds
+from agentic_ml_team.ui import queries, rounds
 from agentic_ml_team.worker import Job, JobState, JobStatus, Limits
 from fake_claude import FakeClaude, Reply
+from ui_client import get, tab
 
 FOLDS, SEEDS = 2, 2
 FROZEN = SEEDS  # How many seeds the data is frozen with.
@@ -459,11 +458,8 @@ def the_notebook_says_why(bench: Bench) -> None:
             )
         )
     assert shown().splitlines()[-2:] == ["Round 1", f"  Lead, P1: {lead}"]
-    test = AppTest.from_file(str(Path(page.__file__)), default_timeout=30)
-    test.query_params["run"] = bench.run_id
-    test.run()
-    test.button(key="node-1-propose").click().run()
-    assert not test.exception
+    [first, _] = get(f"/runs/{bench.run_id}/rounds/1/nodes/propose")["proposals"]
+    assert first["reason"] is None
     with bench.db.begin() as connection:
         for row in kept:
             connection.execute(
@@ -475,22 +471,17 @@ def the_notebook_says_why(bench: Bench) -> None:
 
 
 def the_page_shows_the_loop(bench: Bench) -> None:
-    test = AppTest.from_file(str(Path(page.__file__)), default_timeout=30)
-    test.query_params["run"] = bench.run_id
-    test.run()
-    assert not test.exception
-    tables = [table.value for table in test.dataframe]
-    [steps] = [t for t in tables if "Took" in t.columns and "lead" in t["Step"].tolist()]
-    assert steps["Step"].tolist() == ["audit", *LOOP_STEPS]
-    assert set(steps["Status"]) == {"done"}
-    [fits] = [table for table in tables if "Fold" in table.columns]
-    assert fits["Experiment"].tolist() == [1] * 4 + [2] * 4
-    the_page_shows_the_views_of_the_loop(bench, test, tables)
+    [attempt] = [one for one in tab(bench.run_id, "steps")["attempts"] if one["loop"]]
+    steps = attempt["loop"]
+    assert [step["name"] for step in steps] == ["audit", *LOOP_STEPS]
+    assert {step["status"] for step in steps} == {"done"}
+    assert all(step["seconds"] is not None for step in steps)
+    fits = tab(bench.run_id, "folds")["fits"]
+    assert [fit["experiment"] for fit in fits] == [1] * 4 + [2] * 4
+    the_page_shows_the_views_of_the_loop(bench)
 
 
-def the_page_shows_the_views_of_the_loop(
-    bench: Bench, test: AppTest, tables: list[pd.DataFrame]
-) -> None:
+def the_page_shows_the_views_of_the_loop(bench: Bench) -> None:
     view = queries.load_run(bench.db, UUID(bench.run_id))
     assert view is not None
     [one] = view.rounds
@@ -518,27 +509,23 @@ def the_page_shows_the_views_of_the_loop(
     [diagnosed] = rounds.diagnoses(view.loop)
     assert diagnosed.causes == {"F1": "Too few examples."}
 
-    # Each view is drawn, and a step opens and closes.
-    [gains] = [table for table in tables if "Gain" in table.columns]
-    assert len(gains) == FOLDS * SEEDS
-    [groups] = [table for table in tables if "Finding" in table.columns]
-    assert "F1" in groups["Finding"].tolist()
-    [champions] = [table for table in tables if "Champion" in table and "Since" in table]
-    assert champions["Proposal"].tolist() == ["P1", "baseline"]
-    assert len(test.get("vega_lite_chart")) == 4
+    # Each view has its numbers and its chart, and each step opens. ``Run.test.tsx`` closes one.
+    [candidate] = tab(bench.run_id, "scores")["candidates"]
+    assert len(candidate["pairs"]) == FOLDS * SEEDS
+    [diagnosis] = tab(bench.run_id, "groups")["diagnoses"]
+    assert "F1" in [finding["id"] for finding in diagnosis["findings"]]
+    champions = tab(bench.run_id, "champions")
+    assert [one["proposal"] for one in champions["champions"]] == ["P1", "baseline"]
+    drawn = [candidate["spread"], candidate["gains"], diagnosis["chart"], champions["chart"]]
+    assert all(chart["rows"] for chart in drawn)
     for name in rounds.NODES:
-        test.button(key=f"node-1-{name}").click().run()
-        assert not test.exception
-        assert f"Round 1, {name}: done" in [text.value for text in test.text]
+        node = get(f"/runs/{bench.run_id}/rounds/1/nodes/{name}")
+        assert (node["name"], node["status"]) == (name, "done")
         if name == "propose":
-            why = "Why the proposer chose it"
-            [made] = [t.value for t in test.dataframe if why in t.value.columns]
-            assert made[why][0] == REASONS[0]
+            assert node["proposals"][0]["reason"] == REASONS[0]
         if name == "build":
             given = "Why the ML engineer built it this way: "
-            assert any(block.value.startswith(given) for block in test.code)
-    test.button(key="node-1-critique").click().run()
-    assert "Round 1, critique: done" not in [text.value for text in test.text]
+            assert any(entry["summary"].startswith(given) for entry in node["entries"])
 
 
 def test_useless_change_is_dropped_and_the_other_idea_comes_next(
@@ -1020,13 +1007,8 @@ def test_flagged_column_is_dropped_only_with_approval_and_the_rounds_start_witho
     assert [note["experiment_id"] for note in bench.notes("decide")] == [third["id"]]
     assert [note["experiment_id"] for note in bench.notes("diagnose")] == [second["id"]]
 
-    test = AppTest.from_file(str(Path(page.__file__)), default_timeout=30)
-    test.query_params["run"] = bench.run_id
-    test.run()
-    assert not test.exception
-    tables = [table.value for table in test.dataframe]
-    [steps] = [t for t in tables if "Took" in t.columns and "lead" in t["Step"].tolist()]
-    assert steps["Step"].tolist() == [*AUDIT_STEPS, *LOOP_STEPS]
+    [attempt] = [one for one in tab(bench.run_id, "steps")["attempts"] if one["loop"]]
+    assert [step["name"] for step in attempt["loop"]] == [*AUDIT_STEPS, *LOOP_STEPS]
     view = queries.load_run(bench.db, UUID(bench.run_id))
     assert view is not None and [one.number for one in view.rounds] == [1]
 

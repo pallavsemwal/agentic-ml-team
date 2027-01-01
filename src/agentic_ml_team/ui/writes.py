@@ -12,6 +12,7 @@ import getpass
 from collections.abc import Sequence
 from decimal import Decimal
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -24,6 +25,7 @@ from agentic_ml_team import approvals
 from agentic_ml_team.approvals import ApprovalError, Gate, Verdict
 from agentic_ml_team.config import load_settings
 from agentic_ml_team.errors import MlteamError
+from agentic_ml_team.run_key import dataset_name, hash_data
 from agentic_ml_team.schema import check_schema
 from agentic_ml_team.store import Decision, Run, connect
 from agentic_ml_team.ui import queries
@@ -145,7 +147,7 @@ def router(commands: Commands) -> APIRouter:
     def run(asked: NewRun) -> Json:
         asked.check("a run asks paid models and may use the GPU")
         if asked.run_id is not None:
-            found_run(asked.run_id)
+            check_same(found_run(asked.run_id), asked)
             not_driven(asked.run_id)
         args = [f"--data={asked.data}", f"--brief={asked.brief}"]
         args += [f"--refs={ref}" for ref in asked.refs]
@@ -212,6 +214,18 @@ def router(commands: Commands) -> APIRouter:
         return {"said": "Asked it to stop. It stops at the next point where it can."}
 
     return api
+
+
+def check_same(run: Run, asked: NewRun) -> None:
+    """The command finds a run by its data and seed. With others it would make a new one."""
+    data = Path(asked.data)
+    if not data.exists():
+        raise MlteamError(f"there is no {data}")
+    dataset, _, seed, _ = run.run_key.split("/")
+    if (dataset, seed) != (f"{dataset_name(data)}@{hash_data(data)[:8]}", f"s{asked.seed}"):
+        raise MlteamError(
+            "these are not the data and the seed of this run, so it would be a new one"
+        )
 
 
 def check_name(run: Run, typed: str) -> None:

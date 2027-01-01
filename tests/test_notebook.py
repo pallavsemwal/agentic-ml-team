@@ -15,7 +15,6 @@ import pytest
 from sqlalchemy import Engine, event, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
-from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
 from agentic_ml_team import execution, jobs, notebook
@@ -24,8 +23,8 @@ from agentic_ml_team.evaluator import EvaluationError, Evaluator
 from agentic_ml_team.local import LocalPackages
 from agentic_ml_team.notebook import CompactEntry, EntryKind
 from agentic_ml_team.store import Outcome, Run
-from agentic_ml_team.ui import page
 from fake_claude import FakeClaude, Reply
+from ui_client import tab
 
 FINDINGS = [{"what": "fare has missing values", "evidence": "3 of 12 training rows"}]
 SECRET = "row 17 has label 1"  # What an evaluator's error could give away.
@@ -332,13 +331,10 @@ def test_failure_cannot_be_recorded_as_a_rejection(
 
 @pytest.mark.slow
 def test_page_shows_the_notebook(db: Engine, experiment: tuple[UUID, UUID]) -> None:
-    test = AppTest.from_file(str(Path(page.__file__)), default_timeout=30)
-    test.query_params["run"] = str(experiment[0])
-    test.run()
-    assert not test.exception
-    [table] = [t.value for t in test.dataframe if "Summary" in t.value.columns]
-    assert table["Step"].tolist() == ["evaluate", "run", "baseline", "detect", "start"]
-    assert "fare has missing values" in table["Summary"][3]
+    table = tab(experiment[0], "notebook")["entries"]
+    steps = [entry["step"] for entry in table]
+    assert steps == ["evaluate", "run", "baseline", "detect", "start"]
+    assert "fare has missing values" in table[3]["summary"]
 
 
 @pytest.mark.slow

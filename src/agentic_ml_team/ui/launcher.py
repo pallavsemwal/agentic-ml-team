@@ -30,7 +30,6 @@ from agentic_ml_team.records import now
 FOLDER = ".ui"
 ASKED, OUTPUT, ALIVE, STOP, ENDED = "asked.json", "output.log", "alive", "stop", "ended.json"
 BEAT_S = 1.0
-LOST_AFTER_S = 60.0  # Longer than it takes Python to start on a busy machine.
 STOPPED = 130  # What a shell gives a command that Ctrl+C ended.
 
 
@@ -83,8 +82,9 @@ class Commands(Protocol):
 class Processes:
     """The real ones."""
 
-    def __init__(self, runs_dir: Path) -> None:
+    def __init__(self, runs_dir: Path, *, lost_after_s: float) -> None:
         self._root = runs_dir.resolve() / FOLDER
+        self._lost_after_s = lost_after_s
         self._lock = threading.Lock()
 
     def start(self, name: str, args: Sequence[str], run_id: UUID | None) -> Command:
@@ -146,7 +146,7 @@ class Processes:
         try:
             ended = json.loads((folder / ENDED).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            state = "running" if quiet < LOST_AFTER_S else "lost"
+            state = "running" if quiet < self._lost_after_s else "lost"
         else:
             state = {0: "done", STOPPED: "stopped"}.get(ended["exit_code"], "failed")
         at = ended.get("at")

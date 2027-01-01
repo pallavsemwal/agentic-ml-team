@@ -9,20 +9,18 @@ from typing import Any, cast
 import pytest
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import IntegrityError
-from streamlit.testing.v1 import AppTest
 from typer.testing import Result
 
 from agentic_ml_team import cli, modal_worker, neural, reuse
-from agentic_ml_team.cli import UI_KEY
 from agentic_ml_team.modal_worker import ModalWorker, RoutedWorker
 from agentic_ml_team.packages import PackageError, neural_image_tag
 from agentic_ml_team.store import Run
-from agentic_ml_team.ui import dashboard, page
 from agentic_ml_team.worker import Job
 from fake_claude import FakeClaude
 from test_exploring import GOOD, explorer, says  # noqa: F401
 from test_neural_agents import LONGER, MINED, SEEDS, Lab, Trainer, lab, proposed  # noqa: F401
 from test_retrieval_cv import FOLDS, data, mlteam, query, worker  # noqa: F401
+from ui_client import get
 
 
 def start(lab: Lab, *extra: str, source: str | None = None) -> Result:  # noqa: F811
@@ -339,14 +337,7 @@ def test_the_dashboard_shows_which_baseline_it_is_and_that_the_gpus_differ(
     on_modal(monkeypatch)
     assert start(lab).exit_code == 0
     [copy] = copies(lab)
-    monkeypatch.setenv(UI_KEY, "key")
-    for script in (dashboard, page):
-        test = AppTest.from_file(str(Path(str(script.__file__))), default_timeout=90)
-        test.query_params["key"] = "key"
-        test.query_params["run"] = str(copy["id"])
-        test.run()
-        assert not test.exception and not test.error
-        said = "\n".join(str(found.value) for found in test.code)
-        assert f"Baseline reused from run {lab.key}" in said, script.__name__
-        assert "the baseline trained on this machine's GPU" in said
-        assert "tries train on Modal's A10" in said
+    said = get(f"/runs/{copy['id']}")["reused"]
+    assert f"Baseline reused from run {lab.key}" in said
+    assert "the baseline trained on this machine's GPU" in said
+    assert "tries train on Modal's A10" in said

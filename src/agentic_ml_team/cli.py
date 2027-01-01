@@ -1042,9 +1042,8 @@ def ui(
         sock = server.listen(port)
         app_dir = build.ready(build.FRONTEND, typer.echo)
         key = secrets.token_urlsafe(32)
-        dashboard = server.create_app(
-            key=key, port=port, commands=Processes(settings.runs_dir), app_dir=app_dir
-        )
+        commands = Processes(settings.runs_dir, lost_after_s=settings.ui_lost_after_s)
+        dashboard = server.create_app(key=key, port=port, commands=commands, app_dir=app_dir)
     url = f"http://127.0.0.1:{port}"
     typer.echo(f"Dashboard: {url} (Ctrl+C stops it)")
     ended = threading.Event()

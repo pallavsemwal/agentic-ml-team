@@ -81,6 +81,15 @@ class Settings(BaseSettings):
 
     # The most entries `mlteam notebook search` shows.
     notebook_limit: int = Field(default=50, ge=1)
+    # The dashboard (`ui`): how often a page asks again while something runs and while nothing does,
+    # how much of a log it shows, how much of one that is still being written, and after how long
+    # without a sign of life a command that it started counts as lost.
+    ui_refresh_s: float = Field(default=3, ge=1, allow_inf_nan=False)
+    ui_idle_refresh_s: float = Field(default=20, ge=1, allow_inf_nan=False)
+    ui_log_chars: int = Field(default=100_000, ge=1)
+    ui_live_log_chars: int = Field(default=8_000, ge=1)
+    ui_lost_after_s: float = Field(default=60, ge=5, allow_inf_nan=False)
+
     # Where the champion fails (`diagnostics`), measured on `primary_metric`. Groups of fewer rows
     # than `diagnose_min_rows` are never reported; 10 is the floor. `diagnose_alpha` is the chance
     # of any finding when there is only noise. A number with more values than `diagnose_max_values`
