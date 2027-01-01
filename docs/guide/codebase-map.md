@@ -38,6 +38,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `packages.py` | Builds a model package into a Docker image |
 | `network.py`, `gateway.py` | The hosts a sandbox may reach, and the proxy that enforces it |
 | `untrusted.py` | Safe checks on files written by a job |
+| `renaming.py` | Renaming a folder that Windows may have locked for a moment |
 
 **Data and scoring**
 
