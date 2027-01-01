@@ -16,6 +16,7 @@ from sqlalchemy import Engine
 from typer.testing import Result
 
 import test_retrieval_cv
+from agentic_ml_team import encoding_setup, neural
 from agentic_ml_team import worker as workers
 from agentic_ml_team.worker import Job, JobState, JobStatus
 from fake_claude import FakeClaude, Reply
@@ -49,7 +50,7 @@ class Trainer(Jobs):
             asked = pq.read_table(job.data / "queries.parquet").to_pylist()[0]
             self.logs_of[job.name] = (
                 f"seen {asked['text']}\nTraceback (most recent call last):\n"
-                f'  File "/package/train.py", line 1, in <module>\n    {code.strip()}\n'
+                f'  File "/package/train.py", line 1, in <module>\n    {code.splitlines()[0]}\n'
                 f"ValueError: too long: {asked['text']}\n"
             )
             return
@@ -72,9 +73,14 @@ class Trainer(Jobs):
         return self.logs_of.get(job_id, "")
 
 
-def reply(*files: tuple[str, str]) -> Reply:
-    written = [{"name": name, "content": content} for name, content in files]
-    return Reply({"summary": "Mines negatives", "reason": "It is short", "files": written})
+# What code must read if it mines negatives.
+READS = 'USED = [settings["negatives"], settings["negatives_per_query"]]\n'
+
+
+def reply(*files: tuple[str, str], reads: str = READS) -> Reply:
+    written = [{"name": name, "content": content + reads} for name, content in files]
+    said = {"summary": "Mines negatives", "reason": "It is short", "missing": None}
+    return Reply(said | {"files": written})
 
 
 def proposed(*changes: dict[str, Any]) -> Reply:
@@ -212,6 +218,65 @@ def test_no_agent_is_told_a_text_or_an_id_of_the_data(lab: Lab) -> None:
     [candidate] = lab.candidates()
     assert candidate["status"] == "accepted"
     assert [bool(build["problem"]) for build in lab.builds()] == [True, False]
+
+
+def refusals(lab: Lab) -> str:
+    """What the engineer was told of its replies that were not accepted."""
+    return json.dumps([b["messages"] for node, b in lab.claude.requests if node == "engineer"])
+
+
+@pytest.mark.parametrize(
+    ("bad", "why"),
+    [
+        (reply(("encode.py", "MAX_TOKENS = 256\n")), "files may not have encode.py"),
+        (reply(("train.py", f"WEIGHT = {BETTER}\n"), reads=""), "never reads negatives and"),
+    ],
+)
+def test_a_try_with_its_own_scoring_or_without_its_idea_never_trains(
+    lab: Lab, bad: Reply, why: str
+) -> None:
+    result = lab.improve(MINED, LONGER, code=(bad,) * 3)
+
+    [candidate] = lab.candidates()
+    assert candidate["status"] == "implementation_failed", result.output
+    assert why in candidate["status_reason"] and why in refusals(lab)
+    assert lab.worker.jobs == [] and lab.builds() == []
+    assert len(query(lab.db, "SELECT 1 FROM champions")) == 1
+
+
+def test_every_try_is_encoded_by_mlteams_own_script(lab: Lab) -> None:
+    lab.improve(MINED, LONGER, code=(reply(("train.py", f"WEIGHT = {BETTER}\n")),))
+
+    [build] = lab.builds()
+    assert build["files"]["encode.py"] == (neural.BASELINE / "encode.py").read_text("utf-8")
+
+
+@pytest.mark.parametrize("on_sample", [True, False])
+def test_a_model_with_its_own_pooling_is_never_scored(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, on_sample: bool
+) -> None:
+    """Found on the sample, or only on the folds, where the code could do something else."""
+    name = "1_Pooling/config.json"
+    cls, mean = (json.dumps({"pooling_mode": mode}).encode() for mode in ("cls", "mean"))
+    monkeypatch.setattr(encoding_setup, "EXPECTED", {name: encoding_setup.digest(name, cls)})
+
+    def pool(output: Path) -> None:
+        (output / "package" / "1_Pooling").mkdir()
+        other = on_sample or "build-" not in output.name
+        (output / "package" / name).write_bytes(mean if other else cls)
+
+    lab.worker.leave = pool
+    code = tuple(reply(("train.py", f"WEIGHT = {BETTER + n}\n")) for n in range(2))
+    result = lab.improve(MINED, LONGER, code=code)
+
+    [candidate] = lab.candidates()
+    assert candidate["status"] not in ("accepted", "rejected", "evaluated"), result.output
+    assert "encoded differently from the baseline's" in candidate["status_reason"]
+    # On the sample it goes back to the engineer once. On a fold, the first fit ends it.
+    assert len(lab.worker.fits) == 2
+    assert len(lab.worker.encodings) == (0 if on_sample else 1)
+    assert lab.claude.nodes().count("engineer") == (2 if on_sample else 1)
+    assert len(query(lab.db, "SELECT 1 FROM champions")) == 1
 
 
 def test_new_numbers_need_no_engineer(lab: Lab) -> None:

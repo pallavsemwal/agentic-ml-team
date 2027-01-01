@@ -51,6 +51,7 @@ DEFAULT_REPLIES: dict[str, dict[str, Any]] = {
     "engineer": {
         "summary": "Adds a note.",
         "reason": "A file of its own is the smallest change.",
+        "missing": None,
         "files": [{"name": "note.py", "content": "NOTE = 1\n"}],
     },
 }

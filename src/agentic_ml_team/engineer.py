@@ -2,8 +2,15 @@
 
 **Where it starts.** From the code that the champion ran, checked against its configuration hash.
 Changes of settings are applied here, without a model. For any other change an agent writes code: it
-hands back whole Python files, and cannot touch the settings or the environment. Whether the code
-does what was proposed, and no more, is for the critic to question.
+hands back whole Python files, and cannot touch the settings or the environment.
+
+**Scoring is not the agent's** (#187). Each ``Task`` names the files that are ``fixed``: mlteam's,
+and the same after the agent as before. Code that would be tried with others is refused. For a
+table, what decides the scores (the metric, the rows, the folds) is in the evaluator and settings.
+
+**The idea must be in the code.** A reply is refused if it changes nothing but comments, or if the
+agent says that part of the change is ``missing``. Whether the code does what was proposed, and no
+more, is beyond that for the critic to question.
 
 **Sample first** (planning doc 8.2). The code trains on a small sample of the training rows, and its
 package then predicts other rows of the sample through the evaluator's own checks. Nothing is
@@ -29,7 +36,7 @@ import tempfile
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, Any, Protocol, Self
+from typing import Annotated, Any, ClassVar, Protocol, Self
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -145,14 +152,60 @@ class EngineerReply(Strict):
     summary: Annotated[str, AfterValidator(_said)]
     # Why the code does it this way.
     reason: Reason
+    # What of the proposed change the code does not do. None: it does all of it.
+    missing: str | None
     files: list[SourceFile]
 
 
+def _code_of(content: str) -> ast.Module:
+    """Python code without comments, layout, docstrings and other values that stand alone."""
+    tree = ast.parse(content)
+    for node in ast.walk(tree):
+        for block in ("body", "orelse", "finalbody"):
+            lines = getattr(node, block, None)
+            if isinstance(lines, list):
+                kept = [
+                    line
+                    for line in lines
+                    if not (isinstance(line, ast.Expr) and isinstance(line.value, ast.Constant))
+                ]
+                setattr(node, block, kept)
+    return tree
+
+
+def _dump(content: str) -> str:
+    return ast.dump(_code_of(content))
+
+
+def _same(before: Mapping[str, str], after: Mapping[str, str]) -> bool:
+    """Whether the Python files do the same, whatever their comments say."""
+    names = {name for name in {*before, *after} if name.endswith(".py")}
+    return all(
+        name in before
+        and name in after
+        and (before[name] == after[name] or _dump(before[name]) == _dump(after[name]))
+        for name in names
+    )
+
+
+def names_in(content: str) -> set[str]:
+    """The texts that the code has as values, such as the names of the settings that it reads."""
+    return {
+        node.value
+        for node in ast.walk(_code_of(content))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+
+
 def check_reply(
-    code: Mapping[str, str], only: Collection[str] = ()
+    code: Mapping[str, str],
+    only: Collection[str] = (),
+    champion: Mapping[str, str] | None = None,
 ) -> Callable[[EngineerReply], None]:
     """Refuse files that are not the agent's to write, would replace a module that other code
-    imports, do not parse or leave ``code`` as it is. With ``only``, no other files may be written.
+    imports, do not parse, or do the same as ``code`` or as the ``champion``'s. With ``only``, no
+    other files may be written. Refuse code that by the agent's own word leaves part of the change
+    out, too.
     """
     installed = {name.lower() for name in baseline.installed_modules()}
 
@@ -188,6 +241,18 @@ def check_reply(
                 raise ValueError(f"{place} is not valid Python: {error.msg}") from None
         if all(code.get(file.name) == file.content for file in reply.files):
             raise ValueError("files changes nothing: the code is the same as before")
+        after = {**code, **{file.name: file.content for file in reply.files}}
+        if _same(code, after):
+            raise ValueError("files changes nothing but comments: the code does the same as before")
+        if champion is not None and _same(champion, after):
+            raise ValueError(
+                "the code does the same as the champion's, so the proposed change is not in it"
+            )
+        if reply.missing is not None and reply.missing.strip():
+            raise ValueError(
+                "the code must contain the whole proposed change, and by your own word it does "
+                f"not: {reply.missing.strip()}"
+            )
 
     return check
 
@@ -367,6 +432,9 @@ def prompt(
         "- summary: one or two sentences on what you changed.\n"
         "- reason: why you built it this way and not another, in one to three short sentences. "
         "Name no values of the data.\n"
+        "- missing: what of the proposed change the code does not do, also if the champion's code "
+        "does all of it already. Null if the code makes the whole change. Code that leaves some "
+        "of it out is refused, as its score would say nothing about the proposal.\n"
         "- files: each Python file that you change or add, with its name and its whole content. "
         "Leave out files that stay the same. You cannot change settings.json or "
         "requirements.txt.",
@@ -407,16 +475,26 @@ class Task(Protocol):
     ``neural_engineer`` has the one for embedding models.
     """
 
+    @property
+    def fixed(self) -> tuple[str, ...]:
+        """The files that no agent may change. All that decides how a candidate is scored must be in
+        them, or outside of its files altogether, so that it is as for the baseline.
+        """
+
     def champion(self, session: Session, run: Run, experiment_id: UUID) -> dict[str, str]:
         """The files that the champion was cross-validated with, but for the seed."""
 
     def start(self, champion: dict[str, str], record: ProposalRecord) -> dict[str, str]:
         """The same with the candidate's settings."""
 
-    def needs_agent(self, record: ProposalRecord, parent: Any) -> bool:
-        """Whether an agent must write code for it. ``parent`` is the champion's configuration."""
+    def needs_agent(self, record: ProposalRecord, parent: Any, champion: Mapping[str, str]) -> bool:
+        """Whether an agent must write code for it. ``parent`` is the champion's configuration, and
+        ``champion`` its files.
+        """
 
-    def check_reply(self, code: Mapping[str, str]) -> Callable[[EngineerReply], None]: ...
+    def check_reply(
+        self, work: "Work", code: Mapping[str, str]
+    ) -> Callable[[EngineerReply], None]: ...
 
     def prompt(
         self,
@@ -526,13 +604,13 @@ def _begin(
             _check_allowed(session, run, record, name, draft, approved)
         base = proposals.built_on(record)
         unfinished = experiment is None or experiment.status == Outcome.RUNNING
-        by_agent = task.needs_agent(record, proposals.config_of(session, run, base))
+        champion = task.champion(session, run, base)
+        by_agent = task.needs_agent(record, proposals.config_of(session, run, base), champion)
         if unfinished and by_agent and not executor.sandboxed:
             raise NotBuildable(
                 f"{name} needs code written by an agent, and that runs only in a sandbox: "
                 "set MLTEAM_WORKER_BACKEND=docker (ADR 0011)"
             )
-        champion = task.champion(session, run, base)
         start = task.start(champion, record)
         if experiment is None:
             experiment = _record_experiment(session, run, record)
@@ -673,7 +751,7 @@ def _write(
     problem = None if last is None else last.problem
     request = task.prompt(work, code, _earlier(engine, work.record), problem)
     reply = llm.ask(
-        work.run.id, "ML engineer", model, request, EngineerReply, task.check_reply(code)
+        work.run.id, "ML engineer", model, request, EngineerReply, task.check_reply(work, code)
     )
     # Before the code is tried, so that the reason is kept however that ends.
     with Session(engine) as session, session.begin():
@@ -723,7 +801,14 @@ def _earlier(engine: Engine, record: ProposalRecord) -> list[dict[str, str]]:
 
 
 def _try(engine: Engine, task: Task, work: Work, code: Build) -> None:
-    """Run the code on the sample, and record what came of it."""
+    """Run the code on the sample, and record what came of it. Raises InvalidOutput for code that
+    would be scored in another way than the baseline.
+    """
+    if other := [n for n in task.fixed if code.files.get(n) != work.start.get(n)]:
+        raise InvalidOutput(
+            f"its {' and '.join(other)} is not mlteam's, so it would not be trained and scored on "
+            "the same terms as the baseline"
+        )
     trial = task.attempt(work, code)
     if trial.problem is not None:
         _record_problem(engine, work, code, trial.tried, trial.problem)
@@ -746,18 +831,21 @@ class Tables:
     limits: Limits
     options: BuildOptions
 
+    # The metric and the target are in the settings. The evaluator has the rows and the folds.
+    fixed: ClassVar[tuple[str, ...]] = (SETTINGS, "requirements.txt")
+
     def champion(self, session: Session, run: Run, experiment_id: UUID) -> dict[str, str]:
         return champion_files(session, run, experiment_id, self.limits)
 
     def start(self, champion: dict[str, str], record: ProposalRecord) -> dict[str, str]:
         return _with_settings(champion, Config.model_validate(record.config))
 
-    def needs_agent(self, record: ProposalRecord, parent: Any) -> bool:
+    def needs_agent(self, record: ProposalRecord, parent: Any, champion: Mapping[str, str]) -> bool:
         change = ProposalDraft.model_validate(record.draft).change
         return not isinstance(change, (SettingsChange, DropColumns))
 
-    def check_reply(self, code: Mapping[str, str]) -> Callable[[EngineerReply], None]:
-        return check_reply(code)
+    def check_reply(self, work: Work, code: Mapping[str, str]) -> Callable[[EngineerReply], None]:
+        return check_reply(code, champion=work.champion)
 
     def prompt(
         self,

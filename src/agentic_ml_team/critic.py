@@ -231,9 +231,10 @@ QUERY_QUESTIONS = {
         "no leak."
     ),
     Leak.INCONSISTENT_PREDICTION: (
-        "does encode.py prepare texts differently from train.py: another instruction before the "
-        "questions, another length or another way to pool? Is a text's vector different when other "
-        "texts are encoded with it?"
+        "does train.py prepare texts in a way that encode.py does not: another instruction before "
+        "the questions, or another way to pool? encode.py is mlteam's own and the same for every "
+        "experiment. That training uses another text length than its 512 tokens is no concern. Is "
+        "a text's vector different when other texts are encoded with it?"
     ),
     Leak.FOLD_SHORTCUT: (
         "does the code treat some folds, seeds, questions or passages specially, or have values, "

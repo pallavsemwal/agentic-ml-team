@@ -1,8 +1,11 @@
 """How the ML engineer builds a candidate embedding model: ``engineer.Task`` for retrieval.
 
 A candidate is ``train.py``, ``encode.py`` and ``settings.json``. New numbers for the baseline's own
-code need no agent. For anything else the agent may write the two scripts and nothing more: its
-encoder package is built from ``encode.py`` alone.
+code need no agent. For anything else the agent may write ``train.py`` and nothing more.
+
+**Scoring is fixed** (#187). ``encode.py`` says how texts are encoded when a candidate is scored, so
+it is mlteam's own in every experiment. What the trained model brings along for that must be the
+start model's too (``encoding_setup``). How a model is trained is free, its text length included.
 
 **The sample** is some development questions with what answers them, in a small part of the corpus.
 ``train.py`` runs on it as in a fold, on the GPU and under mlteam's runner. Then the package encodes
@@ -19,7 +22,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 
 import numpy as np
@@ -30,6 +33,7 @@ from sqlalchemy.orm import Session
 
 from agentic_ml_team import engineer, neural, neural_brief, query_folds, retrieval_cv
 from agentic_ml_team.cross_validation import hash_files
+from agentic_ml_team.encoding_setup import setup_problem
 from agentic_ml_team.engineer import (
     SETTINGS,
     BuildOptions,
@@ -41,7 +45,13 @@ from agentic_ml_team.engineer import (
 from agentic_ml_team.evaluator import EvaluationError, ScoringJobLost
 from agentic_ml_team.execution import Executor, Tried
 from agentic_ml_team.neural import NeuralTraining, RetrievalData
-from agentic_ml_team.neural_changes import NeuralConfig, needs_code
+from agentic_ml_team.neural_changes import (
+    NUMBERS,
+    NeuralConfig,
+    NeuralOtherChange,
+    must_read,
+    needs_code,
+)
 from agentic_ml_team.packages import PackageError
 from agentic_ml_team.proposals import NeuralDraft
 from agentic_ml_team.retrieval_cv import Encodes, Frozen
@@ -50,7 +60,7 @@ from agentic_ml_team.store import Build, Experiment, ProposalRecord, Run
 from agentic_ml_team.worker import JobState, Limits
 
 # What the agent may write.
-CODE = ("train.py", "encode.py")
+CODE = ("train.py",)
 
 # Enough passages to mine negatives from, and few enough to encode in seconds.
 _PASSAGES = 2000
@@ -153,9 +163,13 @@ class Embeddings:
     limits: Limits
     options: BuildOptions
 
+    fixed: ClassVar[tuple[str, ...]] = (SETTINGS, "encode.py")
+
     def champion(self, session: Session, run: Run, experiment_id: UUID) -> dict[str, str]:
         built = engineer.builds_of(session, experiment_id)
         if built and built[-1].package is not None:
+            if (other := neural.encoder_problem(built[-1].files)) is not None:
+                raise NotBuildable(f"nothing can build on this experiment: {other}")
             return dict(built[-1].files)
         files = retrieval_cv.baseline_files_of(session, run.id)
         if hash_files(files) != session.get_one(Experiment, experiment_id).config_hash:
@@ -169,11 +183,33 @@ class Embeddings:
         config = NeuralConfig.model_validate(record.config)
         return champion | {SETTINGS: json.dumps(config.settings)}
 
-    def needs_agent(self, record: ProposalRecord, parent: Any) -> bool:
-        return needs_code(NeuralDraft.model_validate(record.draft).change, parent)
+    def needs_agent(self, record: ProposalRecord, parent: Any, champion: Mapping[str, str]) -> bool:
+        change = NeuralDraft.model_validate(record.draft).change
+        if isinstance(change, NeuralOtherChange) or not needs_code(change, parent):
+            return needs_code(change, parent)
+        # Another number for what an agent built before: its code reads it already.
+        before, after = (
+            json.loads(f[SETTINGS]) for f in (champion, self.start(dict(champion), record))
+        )
+        new = must_read(before, after)
+        read = engineer.names_in(champion["train.py"])
+        return not new or any(name not in NUMBERS or name not in read for name in new)
 
-    def check_reply(self, code: Mapping[str, str]) -> Callable[[EngineerReply], None]:
-        return engineer.check_reply(code, only=CODE)
+    def check_reply(self, work: Work, code: Mapping[str, str]) -> Callable[[EngineerReply], None]:
+        usual = engineer.check_reply(code, only=CODE, champion=work.champion)
+        before, after = (json.loads(files[SETTINGS]) for files in (work.champion, work.start))
+        needed = must_read(before, after)
+
+        def check(reply: EngineerReply) -> None:
+            usual(reply)
+            read = engineer.names_in(reply.files[0].content)
+            if unread := [name for name in needed if name not in read]:
+                raise ValueError(
+                    f"train.py never reads {' and '.join(unread)} from settings.json, which the "
+                    "proposal sets. So the proposed change is not in the code"
+                )
+
+        return check
 
     def prompt(
         self,
@@ -247,7 +283,8 @@ class Embeddings:
             stopped = report is not None and report.cut_off
             why = neural.fit_problem(tried.output, limit) if stopped else tried.status.reason
             return Trial(tried, problem=f"training {why}\n{safe(tried.log)}")
-        if (problem := neural.fit_problem(tried.output, limit)) is not None:
+        problem = neural.fit_problem(tried.output, limit) or setup_problem(tried.output / "package")
+        if problem is not None:
             return Trial(tried, problem=f"training {problem}")
         passages = corpus.column("text").to_pylist()[:_CHECKED_PASSAGES]
         # With questions too few to keep any apart, those that it trained on.
@@ -276,7 +313,7 @@ class Embeddings:
         return Trial(tried, package, did=did)
 
     def _package(self, work: Work, code: Build, tried: Tried) -> str:
-        """The encoder package, from ``encode.py`` alone: each fold's model is given to it."""
+        """The encoder package, from mlteam's own ``encode.py`` alone. It gets each fold's model."""
         with tempfile.TemporaryDirectory(prefix="mlteam-encoder-") as folder:
             (Path(folder) / "encode.py").write_text(
                 code.files["encode.py"], encoding="utf-8", newline="\n"
