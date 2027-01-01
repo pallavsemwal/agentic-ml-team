@@ -81,6 +81,26 @@ class Settings(BaseSettings):
 
     # The most entries `mlteam notebook search` shows.
     notebook_limit: int = Field(default=50, ge=1)
+    # What a campaign learns from (`digest`; ADR 0008): the notebook of its dataset, with every
+    # earlier campaign on the same data, or only that of its own run. Fixed when it begins.
+    notebook_scope: Literal["dataset", "run"] = "dataset"
+    # The most that the digest of a dataset's notebook may take of a prompt, and of each try's code.
+    digest_characters: int = Field(default=30_000, ge=2_000)
+    digest_code_lines: int = Field(default=20, ge=0)
+    # The same for the recipe card of the model's family (`recipe`).
+    recipe_characters: int = Field(default=8_000, ge=500)
+    # How similar two changes in words are at least, from 0 to 1, for the lead to be told that a
+    # proposal is close to an earlier one (`near_repeats`). It was checked against the recorded
+    # FiQA proposals.
+    duplicate_similarity: float = Field(default=0.36, gt=0, le=1)
+    # How large a part of the development queries makes up each slice that the proposer gets, such
+    # as the longest (`slices`).
+    slice_share: float = Field(default=0.25, gt=0, le=0.5)
+    # Why a try lost (`reflection`). A gain within `reflect_noise` standard errors of the score is
+    # not ruled out, so the loss is then put down to measurement. `reflect_diff_characters` is the
+    # most of the code's diff that the diagnostician reads.
+    reflect_noise: float = Field(default=2.0, ge=0, allow_inf_nan=False)
+    reflect_diff_characters: int = Field(default=12_000, ge=0)
     # Where the champion fails (`diagnostics`), measured on `primary_metric`. Groups of fewer rows
     # than `diagnose_min_rows` are never reported; 10 is the floor. `diagnose_alpha` is the chance
     # of any finding when there is only noise. A number with more values than `diagnose_max_values`
@@ -105,6 +125,12 @@ class Settings(BaseSettings):
     # How many proposals the proposer (`proposer`) hands back at a time.
     propose_min: int = Field(default=2, ge=1)
     propose_max: int = Field(default=3, ge=1, validate_default=True)
+    # `mlteam replay-proposer` asks for `replay_ideas` with each kind of context, at most
+    # `replay_ideas_per_call` at a time, and stops before a call that could take it over its own
+    # spend limit. It costs money, and is on no run's books.
+    replay_ideas: int = Field(default=20, ge=1)
+    replay_ideas_per_call: int = Field(default=5, ge=1)
+    replay_cap_usd: Decimal = Field(default=Decimal(3), gt=0)
 
     # The ML engineer (`engineer`) tries a candidate's code on about `build_rows` training rows,
     # with AutoGluon limited to `build_time_limit_s` and the whole job to `build_timeout_s`. Code
@@ -177,6 +203,8 @@ class Settings(BaseSettings):
     engineer_model: str = "claude-sonnet-5-5"
     # The leakage auditor's. Unset: the critic's, which looks for leaks too.
     audit_model: str | None = None
+    # The diff check's, which looks for changes outside the idea. Unset: the critic's.
+    diff_check_model: str | None = None
     # Prices by model name, as JSON. They add to the built-in ones, or replace them.
     model_prices: dict[str, Price] = {}
 

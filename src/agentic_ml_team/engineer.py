@@ -9,8 +9,12 @@ and the same after the agent as before. Code that would be tried with others is 
 table, what decides the scores (the metric, the rows, the folds) is in the evaluator and settings.
 
 **The idea must be in the code.** A reply is refused if it changes nothing but comments, or if the
-agent says that part of the change is ``missing``. Whether the code does what was proposed, and no
-more, is beyond that for the critic to question.
+agent says that part of the change is ``missing``. Whether the code does what was proposed is beyond
+that for the critic to question.
+
+**Nothing but the idea should be** (#203). The agent is told to make the smallest patch. Once the
+code works on the sample, and before it trains on any fold, ``diff_check`` records what it changed
+beyond the idea. That stops nothing.
 
 **Sample first** (planning doc 8.2). The code trains on a small sample of the training rows, and its
 package then predicts other rows of the sample through the evaluator's own checks. Nothing is
@@ -46,7 +50,7 @@ from pydantic import AfterValidator
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import baseline, notebook, proposals
+from agentic_ml_team import baseline, diff_check, neural_changes, notebook, proposals
 from agentic_ml_team.config import Settings
 from agentic_ml_team.cross_validation import (
     TRAINING_METRIC,
@@ -59,6 +63,8 @@ from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
 from agentic_ml_team.execution import Executor, Tried
 from agentic_ml_team.frozen import require_rules, training_rows
 from agentic_ml_team.llm import InvalidOutput, Llm
+from agentic_ml_team.neural_brief import SMALLEST
+from agentic_ml_team.neural_changes import NeuralConfig
 from agentic_ml_team.packages import PackageError
 from agentic_ml_team.proposals import (
     Config,
@@ -257,6 +263,16 @@ def check_reply(
     return check
 
 
+def bare(content: str) -> str:
+    """Python code in one fixed layout, without comments and docstrings, so that a diff of two
+    shows only what they do differently. Code that cannot be read comes back as it is.
+    """
+    try:
+        return ast.unparse(_code_of(content))
+    except SyntaxError:
+        return content
+
+
 def diff(before: Mapping[str, str], after: Mapping[str, str]) -> str:
     """What changed, as a unified diff."""
     parts = []
@@ -398,6 +414,7 @@ def prompt(
         "You are the ML engineer of an ML team. Change the champion's code so that it makes the "
         "one change proposed below, and nothing else. We then train it on a small sample, and if "
         "that works, on every cross-validation fold.\n\n"
+        f"{SMALLEST}\n\n"
         "How the code runs:\n"
         "- train.py runs once for each fold. It reads settings.json, and the fold's training "
         "rows, with the target, from the folder in its code. It leaves a folder named package in "
@@ -546,12 +563,14 @@ def run_node(
     options: BuildOptions,
     approved: frozenset[GatedAction] = frozenset(),
     task: Task | None = None,
+    check_model: str | None = None,
 ) -> Candidate:
     """Build a recorded proposal, such as P1, as a new experiment, or go on with its build.
 
     ``limits`` are those of every training job, which the champion ran with too. ``approved`` is
     what the user has approved for this proposal. A build that has ended is returned as it is.
-    Without a ``task``, the model is one of a table.
+    Without a ``task``, the model is one of a table. ``check_model`` is asked what the code changed
+    beyond the idea, once it works. Without one, that is not checked.
 
     Raises NotBuildable, having recorded nothing, for what may not be built. Raises CapError at a
     spend cap, which ends the experiment as STOPPED.
@@ -568,6 +587,9 @@ def run_node(
         if status != Outcome.RUNNING:
             if last is None:
                 return Candidate(experiment_id, status, None, work.start, _diff_of(work))
+            if check_model is not None and status == Outcome.PENDING and last.package is not None:
+                given = _to_check(engine, work, last)
+                diff_check.run_node(engine, llm, check_model, run_id=run_id, given=given)
             return Candidate(experiment_id, status, last.package, last.files, last.diff)
         try:
             if last is not None and last.problem is None:
@@ -739,6 +761,29 @@ def built(session: Session, experiment_id: UUID) -> Candidate:
     last = builds_of(session, experiment_id)[-1]
     assert last.package is not None, "the build did not work"
     return Candidate(experiment_id, experiment.status, last.package, last.files, last.diff)
+
+
+def _to_check(engine: Engine, work: Work, code: Build) -> diff_check.Checked:
+    """The code that works, next to the code it was made from."""
+    base = proposals.built_on(work.record)
+    with Session(engine) as session:
+        before = proposals.config_of(session, work.run, base)
+    after = proposals.read_config(work.record.config)
+    allowed = {
+        name for name, value in after.model_dump().items() if getattr(before, name, None) != value
+    }
+    return diff_check.Checked(
+        experiment_id=work.experiment.id,
+        against=base,
+        proposal=f"P{work.record.number}",
+        hypothesis=work.record.hypothesis,
+        change=work.record.draft["change"],
+        before=work.champion,
+        after=code.files,
+        settings_file=SETTINGS,
+        allowed=allowed,
+        usual=NeuralConfig().settings if neural_changes.is_neural(work.record.config) else {},
+    )
 
 
 def _diff_of(work: Work) -> str:

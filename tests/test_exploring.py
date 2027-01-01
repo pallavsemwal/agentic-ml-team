@@ -85,8 +85,8 @@ def test_a_try_becomes_champion_only_by_a_nomination_on_fresh_seeds(explorer: La
     assert len(explorer.worker.weights) == 1 + FOLDS * (1 + SEEDS)
     # The one proposal was used, and still the lead was asked about the try. The critic saw both.
     assert "so only a live try can still be nominated" in result.output
-    assert explorer.claude.nodes()[-6:] == [
-        "propose", "lead", "engineer", "critique", "lead", "critique",
+    assert explorer.claude.nodes()[-7:] == [
+        "propose", "lead", "engineer", "diff_check", "critique", "lead", "critique",
     ]  # fmt: skip
     [begun] = query(explorer.db, "SELECT details FROM notebook_entries WHERE step = 'begin'")
     assert begun["details"]["criteria"]["explore"] is True

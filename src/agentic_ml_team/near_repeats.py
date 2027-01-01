@@ -25,10 +25,17 @@ Two exceptions:
   the same change through by giving others.
 - A change recorded before the field existed has unknown columns. It counts only if all the words
   are the same, but for numbers and fillers, as then the columns in them are too.
+
+**Close matches** (#203) are not repeats. ``similarities`` and ``same_but_for_numbers`` find what is
+worth telling the lead: an idea in quite other words, or the same one with a much different number.
+They are never a reason to refuse. Of the 39 proposals of the first three FiQA campaigns, 15 pairs
+of changes in words are the same idea. At the default threshold of 0.36
+(``MLTEAM_DUPLICATE_SIMILARITY``) 11 of them match, and 3 pairs that are not the same: one idea that
+weights other questions by the same technique.
 """
 
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 # Two time limits this close, as a share of the longer one, train nearly the same model.
@@ -144,3 +151,33 @@ def _without_numbers(value: Any) -> Any:
     if isinstance(value, list):
         return [_without_numbers(item) for item in value]
     return None if isinstance(value, int) else value
+
+
+def same_but_for_numbers(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether two changes make the same choices and differ in numbers alone, however much. That is
+    no repeat, but close enough to say so.
+    """
+
+    def choices(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {name: choices(item) for name, item in value.items()}
+        if isinstance(value, list):
+            return [choices(item) for item in value]
+        return None if isinstance(value, int | float) else value
+
+    return bool(choices(one) == choices(other))
+
+
+def similarities(text: str, others: Sequence[str]) -> list[float]:
+    """How alike a text is to each of the others, from 0 to 1: the cosine of their TF-IDF vectors
+    over runs of 3 to 5 letters. Those also match other forms of a word. What all of them say, such
+    as "training pairs", counts for little.
+    """
+    if not others:
+        return []
+    from sklearn.feature_extraction.text import TfidfVectorizer  # Slow to load.
+
+    vectors = TfidfVectorizer(
+        analyzer="char_wb", ngram_range=(3, 5), sublinear_tf=True
+    ).fit_transform([text, *others])
+    return [round(float(one), 2) for one in (vectors[1:] @ vectors[0].T).toarray()[:, 0]]
