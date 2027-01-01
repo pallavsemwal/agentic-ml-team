@@ -1,5 +1,6 @@
 """Changes to a fine-tune, what the engineer tries them on, and what agents may see. No database."""
 
+import inspect
 import json
 from pathlib import Path
 from typing import Any
@@ -266,6 +267,19 @@ def test_the_prompts_say_that_scoring_is_fixed_and_training_is_free() -> None:
     assert "- files: train.py, with its whole content" in built
     proposed = neural_brief.propose_prompt({}, "", "", 1, 2)
     assert "How texts are encoded for scoring is fixed" in proposed
+
+
+def test_the_engineer_can_build_an_idea_in_words_without_asking() -> None:
+    """It once refused one for a weight without a setting, a seed and a feature it did not know."""
+    built = " ".join(neural_brief.build_prompt({}, "", "", "", None).split())
+    assert "into train.py as named constants" in built
+    assert "mlteam adds seed to settings.json when the job runs" in built
+    assert "It is not for doubts or questions" in built
+    for feature in query_diagnostics.describe(["gold"], [["gold"]]).column_names:
+        assert f"{feature}: " in neural_brief.FEATURES
+    # The words are those that the diagnosis counts.
+    assert r're.findall(r"\w+", text.lower())' in inspect.getsource(query_diagnostics.describe)
+    assert r're.findall(r"\w+", text.lower())' in neural_brief.FEATURES
 
 
 def test_only_mlteams_encoder_is_scored() -> None:

@@ -44,6 +44,15 @@ _CONTRACT = """How the code runs:
   and pyarrow. Nothing else can be installed."""
 
 
+# As ``query_diagnostics.describe`` works them out.
+FEATURES = r"""A proposal may name what the diagnosis groups questions by. Work it out in train.py
+  from the training questions and pairs. Words are re.findall(r"\w+", text.lower()).
+  words: how many a question has. question: the first of them that is a question word, such as how,
+  or else none. relevant_passages: how many passages are marked relevant to it. words_shared: of its
+  different words, the share that a relevant passage has too, as the mean over its relevant
+  passages."""
+
+
 def _lines(options: Mapping[Any, str]) -> str:
     return "\n".join(f"    - {name}: {what}" for name, what in options.items())
 
@@ -129,10 +138,19 @@ def build_prompt(
         "train it on a small sample, and if that works, on every cross-validation fold.\n\n"
         f"{TASK}\n\n{_CONTRACT}\n\n"
         "Rules:\n"
-        "- Take every number from settings.json, under the names it has there, as the code does "
-        "now. The proposal's settings are in it already. Do not override them. train.py must read "
-        "each setting that the proposal changes, also a name such as that of a loss: we check it.\n"
-        "- Seed every random choice from settings['seed'].\n"
+        "- settings_json in the facts is settings.json as your train.py will find it, with the "
+        "proposal's settings in it. The champion's file, below, may have fewer. Take every number "
+        "that it has from there, under the names it has, as the code does now. Do not override "
+        "them. train.py must read each setting that the proposal changes, also a name such as "
+        "that of a loss: we check it.\n"
+        "- A proposal of the type other has no settings of its own. Write its numbers, such as a "
+        "weight or a threshold, into train.py as named constants.\n"
+        "- Seed every random choice from settings['seed']. mlteam adds seed to settings.json when "
+        "the job runs, so it is not in settings_json.\n"
+        "- Where the proposal leaves a detail open, take the simplest reasonable reading, build it "
+        "and say so in summary. Nobody can answer questions, and a reply without code is a failed "
+        "try.\n"
+        f"- {FEATURES}\n"
         "- A passage that is marked relevant to a question must never be a negative for it.\n"
         "- Scoring is fixed and training is free. Training may use another text length than the "
         "512 tokens of encode.py: max_tokens in settings.json is for training only. Keep the "
@@ -150,9 +168,9 @@ def build_prompt(
         "Give:\n"
         "- summary: one or two sentences on what you changed.\n"
         "- reason: why you built it this way and not another, in one to three short sentences.\n"
-        "- missing: what of the proposed change the code does not do, also if the champion's code "
-        "does all of it already or if train.py cannot do it. Null if the code makes the whole "
-        "change.\n"
+        "- missing: null if the code makes the whole change, also if you had to settle a detail "
+        "yourself. Otherwise the part of the change that the code does not do, or that the "
+        "champion's code does all of it already. It is not for doubts or questions.\n"
         "- files: train.py, with its whole content. There can be no other files.",
         f"The facts:\n{json.dumps(facts, indent=2, ensure_ascii=False)}",
     ]
