@@ -12,6 +12,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from enum import StrEnum
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
@@ -37,6 +39,7 @@ from agentic_ml_team.errors import NO_POSTGRES, OLD_SCHEMA, MlteamError
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.jobs import current
 from agentic_ml_team.local import WARNING, LocalPackages, LocalWorker
+from agentic_ml_team.modal_worker import ModalWorker, RoutedWorker, usd_per_hour
 from agentic_ml_team.packages import (
     build_either,
     hand_built_hypothesis,
@@ -69,8 +72,15 @@ if TYPE_CHECKING:
     from agentic_ml_team import diagnostics, graph, llm
     from agentic_ml_team.cross_validation import Report
     from agentic_ml_team.evaluator import Evaluator
+    from agentic_ml_team.modal_worker import Gpu
     from agentic_ml_team.neural import NeuralSettings
     from agentic_ml_team.query_diagnostics import QueryReport
+
+
+class GpuBackend(StrEnum):
+    LOCAL = "local"
+    MODAL = "modal"
+
 
 # Where the dashboard finds the key that its link must have.
 UI_KEY = "MLTEAM_UI_KEY"
@@ -179,11 +189,16 @@ def models_fetch(
 
 
 @app.command("gpu-check")
-def gpu_check() -> None:
+def gpu_check(
+    on: Annotated[
+        GpuBackend,
+        typer.Option("--on", help="Where: this machine's GPU, or modal, which costs some cents."),
+    ] = GpuBackend.LOCAL,
+) -> None:
     """Run a smoke job that encodes 10,000 passages on the GPU, and report its time and memory.
 
-    Needs Docker and the model cache: mlteam models fetch bge-small-en-v1.5. The first time, it
-    builds the neural base image, which is several GB.
+    Needs the model cache: mlteam models fetch bge-small-en-v1.5. Needs Docker, unless it runs on
+    Modal. The first time, it builds the neural base image, which is several GB.
     """
     from agentic_ml_team import gpu_check as check
     from agentic_ml_team.model_cache import load_model_settings
@@ -191,7 +206,15 @@ def gpu_check() -> None:
 
     with _explain_errors():
         models_dir = load_model_settings().models_dir
-        report = check.gpu_check(DockerWorker(), neural_base_image(), models_dir)
+        if on is GpuBackend.LOCAL:
+            report = check.gpu_check(DockerWorker(), neural_base_image(), models_dir)
+        else:
+            settings = load_settings()
+            modal = _modal(settings)
+            typer.echo(f"On Modal, with an {settings.modal_gpu}. This uses your Modal credit")
+            report = check.gpu_check(modal, modal.prepare(), models_dir)
+            rate = usd_per_hour(settings.modal_gpu, check.LIMITS)
+            report["cost_usd"] = f"{rate * Decimal(report['job_s']) / 3600:.4f}"
     for name, value in report.items():
         typer.echo(f"  {name}: {value}")
 
@@ -267,7 +290,7 @@ def run(
         )
         options = _baseline_options(settings)
         if fine_tune is not None:
-            hypothesis = fine_tune.hypothesis()
+            hypothesis = fine_tune.hypothesis() + _gpu_suffix(settings)
         elif hand_built is not None:
             hypothesis = hand_built_hypothesis(hand_built)
         else:
@@ -379,6 +402,8 @@ def improve(
             record = _find_run(session, run)
         retrieval = (data / "queries.parquet").is_file()
         fine_tune = _fine_tune_settings(settings) if retrieval else None
+        if retrieval:
+            _refuse_another_gpu(settings, record)
         executor = _executor(settings, engine, neural=fine_tune is not None)
         if settings.worker_backend == "docker" and (problem := docker_problem()) is not None:
             raise MlteamError(f"{loop.NO_SANDBOX}. ({problem})")
@@ -862,6 +887,9 @@ def final_test(
             named = [_find_run(session, name) for name in runs]
             found = [run.id for run in named]
             retrieval = any(_of_queries(session, run) for run in named)
+        if retrieval:
+            for run in named:
+                _refuse_another_gpu(settings, run)
         executor = _executor(settings, engine, neural=retrieval)
         records = [executor.refresh(run_id) for run_id in found]
         folder = settings.evaluation_dir.resolve()
@@ -1132,11 +1160,56 @@ class _Backend:
 
 def _backend(settings: Settings) -> _Backend:
     if settings.worker_backend == "docker":
-        return _Backend(DockerWorker(), build_either, resolve_package, prepare_environment)
+        cloud = _modal(settings) if settings.gpu_backend == "modal" else None
+        worker = RoutedWorker(DockerWorker(), _modal_root(settings), cloud)
+        return _Backend(worker, build_either, resolve_package, prepare_environment)
     root = settings.runs_dir.resolve() / ".local"
     packages = LocalPackages(root)
-    worker = LocalWorker(root, packages)
-    return _Backend(worker, packages.build, packages.resolve, packages.prepare)
+    return _Backend(LocalWorker(root, packages), packages.build, packages.resolve, packages.prepare)
+
+
+def _modal_root(settings: Settings) -> Path:
+    return settings.runs_dir.resolve() / ".modal"
+
+
+def _modal(settings: Settings) -> ModalWorker:
+    token, secret = settings.modal_token_id, settings.modal_token_secret
+    if not token or not secret:
+        raise ConfigError(
+            "Modal needs MODAL_TOKEN_ID and MODAL_TOKEN_SECRET in .env. Make them at "
+            "https://modal.com/settings/tokens"
+        )
+    return _modal_worker(
+        _modal_root(settings),
+        token.get_secret_value(),
+        secret.get_secret_value(),
+        settings.modal_gpu,
+    )
+
+
+@lru_cache(maxsize=1)  # One connection, also for the dashboard, which asks every few seconds.
+def _modal_worker(root: Path, token_id: str, token_secret: str, gpu: "Gpu") -> ModalWorker:
+    return ModalWorker(root, token_id, token_secret, gpu)
+
+
+def _gpu_suffix(settings: Settings) -> str:
+    """What a retrieval run's key says about a GPU that is not this machine's."""
+    return "" if settings.gpu_backend == "local" else f"-modal-{settings.modal_gpu.lower()}"
+
+
+def _refuse_another_gpu(settings: Settings, record: Run) -> None:
+    """Raise if a retrieval run was trained on another kind of GPU than is set now. Its champion's
+    scores would be compared with scores from this one.
+    """
+    hypothesis = record.run_key.split("/")[1]
+    _, found, gpu = hypothesis.partition("-modal-")
+    if found + gpu == _gpu_suffix(settings):
+        return
+    wanted = f"modal and MLTEAM_MODAL_GPU={gpu.upper()}" if found else "local"
+    raise ConfigError(
+        f"run {record.run_key} trains on another GPU than .env says now. Set "
+        f"MLTEAM_GPU_BACKEND={wanted}, or start a new run with mlteam run"
+    )
 
 
 def _announce(settings: Settings) -> None:
@@ -1319,6 +1392,14 @@ def _executor(settings: Settings, engine: Engine, *, neural: bool = False) -> Ex
     options: dict[str, Any] = {}
     if neural:
         options = {"gpu": True, "models": load_model_settings().models_dir.resolve()}
+    prepare = (lambda *_: neural_base_image()) if neural else backend.prepare
+    if settings.worker_backend == "docker" and settings.gpu_backend == "modal":
+        # Every neural job has these limits. Only a shorter time is possible.
+        limits = Limits(settings.neural_memory_mb, settings.neural_cpus, settings.gpu_fit_limit_s)
+        options["gpu_usd_per_hour"] = usd_per_hour(settings.modal_gpu, limits)
+        if neural:
+            modal = _modal(settings)
+            prepare = lambda *_: modal.prepare()  # noqa: E731
     return Executor(
         engine,
         backend.worker,
@@ -1329,7 +1410,7 @@ def _executor(settings: Settings, engine: Engine, *, neural: bool = False) -> Ex
         _limits(settings),
         warn=lambda message: typer.echo(f"Warning: {message}", err=True),
         build=backend.build,
-        prepare=(lambda *_: neural_base_image()) if neural else backend.prepare,
+        prepare=prepare,
         **options,
     )
 

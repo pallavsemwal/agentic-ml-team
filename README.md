@@ -433,6 +433,8 @@ Git; never commit credentials.
 | `OPENAI_API_KEY` | OpenAI. Needed only if an agent uses an `openai:` model |
 | `MLTEAM_MODEL_PRICES` | Model prices, as JSON. Claude's are built in; OpenAI models need theirs here |
 | `MLTEAM_DOCKER_USD_PER_HOUR` | Price of local compute. Default: 0 |
+| `MLTEAM_GPU_BACKEND`, `MLTEAM_MODAL_GPU` | Where fine-tunes train: `local` (default) or [`modal`](#gpu-jobs-on-modal), and on which GPU there: `L4` (default) or `A10` |
+| `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | Modal. Needed only to train there |
 | `KAGGLE_API_TOKEN`, or `KAGGLE_USERNAME` and `KAGGLE_KEY` | Kaggle, for `mlteam data fetch`. Or `access_token` or `kaggle.json` in `~/.kaggle` |
 | `MLTEAM_MODELS_DIR` | The model cache. Default: `models/` in the current folder |
 | `MLTEAM_DATA_DIR` | Where fetched data goes. Default: `data/` in the current folder |
@@ -477,6 +479,9 @@ All of a run's training jobs that have the GPU count, and so does scoring on it.
 out, the job that runs is stopped and the campaign pauses; it does not end. Finished folds are kept, and
 the candidate stays untested. Raise the cap and repeat the command to go on. A job that holds the GPU
 for longer than `MLTEAM_GPU_FIT_LIMIT_S` is stopped by itself and recorded as failed.
+
+A job on Modal counts towards these hours and also costs money, so it counts towards the caps in dollars too,
+as if there were no free credit.
 
 ### Scoring a model package
 
@@ -645,6 +650,29 @@ change, a new one is built and the old one can be deleted.
 Only models listed in `model_cache.py` can be fetched, each at one revision and checked against the
 hash of every file. No checkpoint trained on FiQA's train split may be listed.
 
+#### GPU jobs on Modal
+
+Fine-tunes can train on a GPU at [Modal](https://modal.com) instead. Scoring and everything else stay on
+this machine. See [ADR 0014](docs/adr/0014-gpu-jobs-at-a-cloud-provider.md).
+
+1. Make a Modal account and add your card there. Modal asks for one before it gives a GPU.
+2. In Modal's settings, set the workspace's budget to $30. That is the free credit of a month, so no more
+   than that is used.
+3. Make a token at https://modal.com/settings/tokens, and put it in `.env` as `MODAL_TOKEN_ID` and
+   `MODAL_TOKEN_SECRET`.
+4. Run the smoke job there. It uses some cents of the credit:
+
+   ```sh
+   uv run mlteam gpu-check --on modal
+   ```
+
+5. Set `MLTEAM_GPU_BACKEND=modal`, and start a new run with `mlteam run`. A run keeps to the GPU that it
+   began on, so a run from this machine cannot go on at Modal.
+
+With the default limits, an hour on an L4 costs about $1.10. Your training data, the code that
+agents wrote and the model cache are uploaded to your own Modal workspace; no keys are. What a job used is
+deleted there when the job is removed, except the model cache.
+
 #### Neural training jobs
 
 Every neural training job starts with mlteam's runner, which runs the `train.py` next to it in a process
@@ -804,6 +832,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/models.py` | Model names and prices |
 | `src/agentic_ml_team/execution.py` | Submitting, following and cancelling a run's job |
 | `src/agentic_ml_team/worker.py` | Worker interface and the Docker backend |
+| `src/agentic_ml_team/modal_worker.py` | The Modal backend, for neural training jobs |
 | `src/agentic_ml_team/local.py`, `local_job.py` | The local backend: jobs and packages as plain processes |
 | `src/agentic_ml_team/network.py` | Hosts that sandboxes may reach |
 | `src/agentic_ml_team/gateway.py` | The proxy that enforces it |

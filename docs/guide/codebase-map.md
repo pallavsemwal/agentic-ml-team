@@ -34,6 +34,7 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `workspace.py` | Creates the run's folder, which is its own Git repo |
 | `execution.py` | Submits, follows, cancels and records the run's job |
 | `worker.py` | Starts Docker containers with memory, CPU, time and network limits |
+| `modal_worker.py` | Runs neural training jobs on a GPU at Modal, if that is switched on |
 | `packages.py` | Builds a model package into a Docker image |
 | `network.py`, `gateway.py` | The hosts a sandbox may reach, and the proxy that enforces it |
 | `untrusted.py` | Safe checks on files written by a job |

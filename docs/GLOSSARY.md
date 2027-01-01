@@ -36,7 +36,7 @@
 
 **Hand-built package** — A model package the user wrote, given with `mlteam run --package`. The run skips the agents and its job leaves those files as its package, which is built and scored like any other. The run key's hypothesis is `hand-` plus a hash of the files. The phase 0 gate uses one for Titanic.
 
-**Worker backend** — An implementation of the worker interface. `docker` (the default), `runpod` (first cloud backend) and `local` (plain processes without a sandbox, for development only; ADR 0011).
+**Worker backend** — An implementation of the worker interface. `docker` (the default), `modal` (only for neural training jobs; ADR 0014), `runpod` (planned) and `local` (plain processes without a sandbox, for development only; ADR 0011).
 
 **Agent sandbox** — Where agent-written code runs. Network allowed only to PyPI and the Hugging Face Hub.
 

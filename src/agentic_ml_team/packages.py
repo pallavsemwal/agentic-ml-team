@@ -171,6 +171,21 @@ def neural_image_tag() -> str:
     return f"mlteam-neural:{digest.hexdigest()}"
 
 
+def neural_recipe() -> dict[str, bytes]:
+    """The files to build the same image from on another machine: ``Dockerfile`` and what it copies.
+    Without the cache for pip, which not every builder has.
+    """
+    dockerfile, requirements = _NEURAL
+    recipe = (_DOCKERFILES / dockerfile).read_text(encoding="utf-8")
+    cache = "--mount=type=cache,target=/pip-cache"
+    if cache not in recipe:
+        raise PackageError(f"{dockerfile} no longer has the cache that neural_recipe leaves out")
+    return {
+        "Dockerfile": recipe.replace(cache, "").encode("utf-8"),
+        requirements: (_DOCKERFILES / requirements).read_bytes(),
+    }
+
+
 def neural_base_image() -> str:
     """Return the tag of the one image that neural jobs and packages share, building it the first
     time. It holds PyTorch with CUDA, so that is several GB.
