@@ -201,6 +201,8 @@ class Embeddings:
 
         def check(reply: EngineerReply) -> None:
             usual(reply)
+            if reply.already_implemented is not None:
+                return
             read = engineer.names_in(reply.files[0].content)
             if unread := [name for name in needed if name not in read]:
                 raise ValueError(
@@ -222,6 +224,7 @@ class Embeddings:
             "proposal": {
                 "hypothesis": work.draft.hypothesis,
                 "change": work.draft.change.model_dump(),
+                **work.draft.retry_facts(),
             },
             "settings_json": json.loads(code[SETTINGS]),
             "earlier_builds_of_this_type": earlier,

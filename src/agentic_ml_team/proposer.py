@@ -261,9 +261,8 @@ def prompt(facts: dict[str, Any], history: str, ideas: str, size: Size, learned:
         "may simply be hard.\n"
         "- AutoGluon already handles missing values, text and categories, and combines columns. "
         "Propose what it would not find by itself.\n"
-        "- Learn from the notebook and from earlier_proposals. A change marked untested was never "
-        "tried, so you may propose it again.\n"
-        "- The list at the end has the ideas that were already tried or are already queued. "
+        + proposals.RETRY_RULE
+        + "- The list at the end has the ideas that were already tried or are already queued. "
         "Propose none of them again, and none twice in your reply: not in other words, not with "
         "another number, and not as another variant of the same technique, such as isotonic "
         "after sigmoid calibration. Such a proposal is refused. If an idea failed, go to a "
@@ -494,7 +493,11 @@ def _earlier(session: Session, run_id: UUID) -> list[dict[str, Any]]:
             return f"refused: it repeats {proposals.name_for(session, repeated, run_id)}"
         if row.experiment_id is None:
             return notebook.MEANING[Outcome.PENDING]
-        return notebook.MEANING[session.get_one(Experiment, row.experiment_id).status]
+        experiment = session.get_one(Experiment, row.experiment_id)
+        execution = notebook.execution(session, experiment)
+        if execution and experiment.status_reason:
+            return f"untested: {execution}. {experiment.status_reason}"
+        return notebook.MEANING[experiment.status]
 
     return [
         {
@@ -502,6 +505,7 @@ def _earlier(session: Session, run_id: UUID) -> list[dict[str, Any]]:
             "changed_experiment": session.get_one(Experiment, row.parent_id).number,
             "hypothesis": row.hypothesis,
             "change": row.draft["change"],
+            **({"retry": row.draft["retry"]} if row.draft.get("retry") else {}),
             **({} if row.base_id is None else {"builds_on": base_name(session, row)}),
             "outcome": outcome(row),
         }

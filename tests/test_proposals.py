@@ -500,16 +500,19 @@ def test_only_an_idea_that_was_never_tested_may_be_proposed_again(
         session.flush()
         record.experiment_id = experiment.id
     [again] = propose(db, run, FAMILY, turn=2)
-    untested = notebook.MEANING[outcome].startswith("untested")
-    assert again.repeats == (None if untested else "P1")
+    retryable = (
+        notebook.MEANING[outcome].startswith("untested")
+        and outcome != Outcome.IMPLEMENTATION_FAILED
+    )
+    assert again.repeats == (None if retryable else "P1")
     # A third repeats the second, which is still open, whatever came of the first.
     [third] = propose(db, run, FAMILY, turn=3)
-    assert third.repeats == ("P2" if untested else "P1")
+    assert third.repeats == ("P2" if retryable else "P1")
     with Session(db) as session:
         _, compact = notebook.compact_view(session, run.id)
         entries = notebook.search_run(session, run.id, limit=9)
     assert compact.proposal_type == "features"
-    if not untested:
+    if not retryable:
         assert f"P1 ({notebook.MEANING[outcome]})" in entries[-1].summary
 
 
@@ -606,14 +609,20 @@ def finish(db: Engine, run: Run, status: Outcome, *, champion: bool = False) -> 
 
 
 @pytest.mark.parametrize("outcome", list(Outcome))
-def test_what_was_never_tested_is_no_near_repeat(db: Engine, run: Run, outcome: Outcome) -> None:
+def test_retry_policy_for_near_repeats(db: Engine, run: Run, outcome: Outcome) -> None:
     propose(db, run, SIGMOID)
     finish(db, run, outcome)
-    untested = notebook.MEANING[outcome].startswith("untested")
-    assert propose(db, run, ISOTONIC, turn=2)[0].repeats == (None if untested else "P1")
+    retryable = (
+        notebook.MEANING[outcome].startswith("untested")
+        and outcome != Outcome.IMPLEMENTATION_FAILED
+    )
+    assert propose(db, run, ISOTONIC, turn=2)[0].repeats == (None if retryable else "P1")
     with Session(db) as session:
         listed = [idea.id for idea in proposals.ideas(session, run.id)]
-    assert listed == (["P2"] if untested else ["P1"])
+    if outcome == Outcome.IMPLEMENTATION_FAILED:
+        assert listed == []  # No scientific finding. Retry guidance is in earlier_proposals.
+    else:
+        assert listed == (["P2"] if retryable else ["P1"])
 
 
 def test_ideas_after_a_new_champion(db: Engine, run: Run) -> None:
@@ -675,3 +684,20 @@ def test_a_run_without_a_champion_takes_no_proposals(db: Engine, run: Run) -> No
         connection.execute(text("DELETE FROM champions"))
     with pytest.raises(proposals.NoChampion, match="no champion"):
         propose(db, run, FAMILY)
+
+
+def test_legacy_no_change_blocks_near_repeats_only_on_the_same_base(db: Engine, run: Run) -> None:
+    propose(db, run, SIGMOID)
+    finish(db, run, Outcome.IMPLEMENTATION_FAILED)
+    with Session(db) as session, session.begin():
+        experiment = session.query(Experiment).filter_by(number=2).one()
+        experiment.status_reason = (
+            "the ML engineer gave no valid reply in 3 tries: files changes nothing: "
+            "the code is the same as before"
+        )
+        assert notebook.execution(session, experiment) == notebook.Execution.NO_EFFECTIVE_CHANGE
+    assert propose(db, run, ISOTONIC, turn=2)[0].repeats == "P1"
+    assert refusals(db, run) == (1, 1)
+    propose(db, run, FAMILY, turn=3)
+    finish(db, run, Outcome.ACCEPTED, champion=True)
+    assert propose(db, run, ISOTONIC, round=2)[0].repeats is None

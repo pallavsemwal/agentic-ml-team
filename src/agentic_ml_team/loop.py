@@ -1143,10 +1143,10 @@ def _build_candidate(team: Team, state: State) -> State:
     with Session(team.engine) as session, session.begin():
         why = session.get_one(Experiment, made.experiment_id).status_reason
         if team.remembers:
-            text = f"It is {notebook.MEANING[made.status]}"
+            text = f"It is {notebook.meaning(made.status, why)}"
             run = session.get_one(Run, team.run_id)
             reflection.record_untested(session, run, made.experiment_id, text)
-    reason = f"{pick} is {notebook.MEANING[made.status]}. {why}"
+    reason = f"{pick} is {notebook.meaning(made.status, why)}. {why}"
     team.say(f"  {reason}")
     match made.status:
         case Outcome.INFRASTRUCTURE_FAILED | Outcome.UNDETERMINED:

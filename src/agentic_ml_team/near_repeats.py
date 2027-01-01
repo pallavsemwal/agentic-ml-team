@@ -144,6 +144,20 @@ def _same_words(one: str, other: str, share: float = SAME_WORDS) -> bool:
     return 2 * len(mine & theirs) / (len(mine) + len(theirs)) >= share
 
 
+def new_method(replacement: str, previous: list[str]) -> bool:
+    """Reject token edits, new numbers and restatements. Code is checked separately."""
+    generic = {
+        "try", "again", "different", "another", "new", "strategy", "approach", "retry",
+        "method", "instead", "use", "implementation", "fix", "better", "code", "it",
+    }  # fmt: skip
+    words = set(_words(replacement)) - _FILLER - generic
+    terms = {word for word in words if not word.isdigit()}
+    return len(terms) >= 3 and all(
+        not _same_words(replacement, old) and len(terms.difference(_words(old))) >= 2
+        for old in previous
+    )
+
+
 def _without_numbers(value: Any) -> Any:
     """In normal form, only the options of an operation are numbers."""
     if isinstance(value, Mapping):

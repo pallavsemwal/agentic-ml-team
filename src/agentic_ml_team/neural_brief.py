@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from agentic_ml_team.neural_changes import LOSSES, MOST_NEGATIVES, NEGATIVES
+from agentic_ml_team.proposals import RETRY_RULE
 
 TASK = """The task:
 - Search over FiQA: people ask questions about money, and the model must find the forum posts that
@@ -26,6 +27,13 @@ TASK = """The task:
   model."""
 
 # For the ML engineer of any task.
+EXISTING = (
+    "- If proposal.retry is given, implement its replacement and avoid the failed method.\n"
+    "- already_implemented: null unless the champion already does the entire change. "
+    "In that case quote one exact relevant Python code line from the champion, explain how "
+    "it implements the change in reason, set missing to null and files to []. Return no patch.\n"
+)
+
 SMALLEST = """Start from the code that you are given, and make the smallest patch that tests the
 idea. Keep every line that the idea does not need to change exactly as it is: do not rename,
 reorder, reformat, tidy or comment what is there, and do not improve anything else. The score is
@@ -109,10 +117,9 @@ def propose_prompt(
         "How to choose:\n"
         "- Prefer the failures that the diagnostician named. Its causes are guesses: a good "
         "proposal tests one.\n"
-        "- Learn from the notebook and from earlier_proposals. A change marked untested was never "
-        "tried, so you may propose it again.\n"
-        "- Propose no idea of the list at the end again, not in other words and not with a number "
-        "close to it. Such a proposal is refused.\n"
+        + RETRY_RULE
+        + "- Avoid the listed ideas, including rewordings and small numerical changes. "
+        "Such a proposal is refused.\n"
         "- Make the proposals differ in the idea, not only in a number.\n"
         "- A fit has champion.configuration.time_limit_s seconds in all, mining included. Hard "
         "negatives and many epochs take most of it.\n\n"
@@ -159,8 +166,7 @@ def build_prompt(
         "- Seed every random choice from settings['seed']. mlteam adds seed to settings.json when "
         "the job runs, so it is not in settings_json.\n"
         "- Where the proposal leaves a detail open, take the simplest reasonable reading, build it "
-        "and say so in summary. Nobody can answer questions, and a reply without code is a failed "
-        "try.\n"
+        "and say so in summary. Nobody can answer questions.\n"
         f"- {FEATURES}\n"
         "- A passage that is marked relevant to a question must never be a negative for it.\n"
         "- Scoring is fixed and training is free. Training may use another text length than the "
@@ -179,9 +185,9 @@ def build_prompt(
         "Give:\n"
         "- summary: one or two sentences on what you changed.\n"
         "- reason: why you built it this way and not another, in one to three short sentences.\n"
-        "- missing: null if the code makes the whole change, also if you had to settle a detail "
-        "yourself. Otherwise the part of the change that the code does not do, or that the "
-        "champion's code does all of it already. It is not for doubts or questions.\n"
+        + EXISTING
+        + "- missing: null if the code makes the whole change, also if you had to settle a detail "
+        "yourself. Otherwise name the missing part. It is not for doubts or questions.\n"
         "- files: train.py, with its whole content. There can be no other files.",
         f"The facts:\n{json.dumps(facts, indent=2, ensure_ascii=False)}",
     ]

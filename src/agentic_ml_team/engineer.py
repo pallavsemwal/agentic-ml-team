@@ -8,9 +8,10 @@ hands back whole Python files, and cannot touch the settings or the environment.
 and the same after the agent as before. Code that would be tried with others is refused. For a
 table, what decides the scores (the metric, the rows, the folds) is in the evaluator and settings.
 
-**The idea must be in the code.** A reply is refused if it changes nothing but comments, or if the
-agent says that part of the change is ``missing``. Whether the code does what was proposed is beyond
-that for the critic to question.
+**The idea must be in the code.** Existing behavior reported with a source line and submissions
+that leave the Python unchanged are recorded separately. Neither runs a job. An incomplete
+submission goes back to the agent with its explanation from ``missing``. The critic can question
+whether a patch implements the proposal.
 
 **Nothing but the idea should be** (#203). The agent is told to make the smallest patch. Once the
 code works on the sample, and before it trains on any fold, ``diff_check`` records what it changed
@@ -63,7 +64,7 @@ from agentic_ml_team.evaluator import EvaluationError, Evaluator, ScoringJobLost
 from agentic_ml_team.execution import Executor, Tried
 from agentic_ml_team.frozen import require_rules, training_rows
 from agentic_ml_team.llm import InvalidOutput, Llm
-from agentic_ml_team.neural_brief import SMALLEST
+from agentic_ml_team.neural_brief import EXISTING, SMALLEST
 from agentic_ml_team.neural_changes import NeuralConfig
 from agentic_ml_team.packages import PackageError
 from agentic_ml_team.proposals import (
@@ -161,6 +162,11 @@ class EngineerReply(Strict):
     # What of the proposed change the code does not do. None: it does all of it.
     missing: str | None
     files: list[SourceFile]
+    already_implemented: Reason | None = None
+
+
+class NoChange(ValueError):
+    """An unchanged Python submission, including a layout-only edit."""
 
 
 def _code_of(content: str) -> ast.Module:
@@ -216,6 +222,24 @@ def check_reply(
     installed = {name.lower() for name in baseline.installed_modules()}
 
     def check(reply: EngineerReply) -> None:
+        if reply.already_implemented is not None:
+            if reply.files or reply.missing is not None:
+                raise ValueError("already_implemented requires empty files and null missing")
+            evidence = reply.already_implemented
+            source = champion if champion is not None else code
+            if evidence.startswith("#") or not any(
+                evidence == line.strip()
+                for name, content in source.items()
+                if name.endswith(".py") and (not only or name in only)
+                for line in content.splitlines()
+            ):
+                raise ValueError("already_implemented needs an exact code line from the champion")
+            return
+        if reply.missing is not None and reply.missing.strip():
+            raise ValueError(
+                "the code must contain the whole proposed change, and by your own word it does "
+                f"not: {reply.missing.strip()}"
+            )
         if not reply.files:
             raise ValueError("files must have at least one file")
         names = [file.name for file in reply.files]
@@ -246,18 +270,13 @@ def check_reply(
                 place = f"{file.name}, line {error.lineno}"
                 raise ValueError(f"{place} is not valid Python: {error.msg}") from None
         if all(code.get(file.name) == file.content for file in reply.files):
-            raise ValueError("files changes nothing: the code is the same as before")
+            raise NoChange("files changes nothing: the code is the same as before")
         after = {**code, **{file.name: file.content for file in reply.files}}
         if _same(code, after):
-            raise ValueError("files changes nothing but comments: the code does the same as before")
+            raise NoChange("files changes nothing but comments: the code does the same as before")
         if champion is not None and _same(champion, after):
-            raise ValueError(
+            raise NoChange(
                 "the code does the same as the champion's, so the proposed change is not in it"
-            )
-        if reply.missing is not None and reply.missing.strip():
-            raise ValueError(
-                "the code must contain the whole proposed change, and by your own word it does "
-                f"not: {reply.missing.strip()}"
             )
 
     return check
@@ -407,6 +426,7 @@ def prompt(
         "proposal": {
             "hypothesis": draft.hypothesis,
             "change": draft.change.model_dump(),
+            **draft.retry_facts(),
         },
         "earlier_builds_of_this_type": earlier,
     }
@@ -451,10 +471,11 @@ def prompt(
         "- summary: one or two sentences on what you changed.\n"
         "- reason: why you built it this way and not another, in one to three short sentences. "
         "Name no values of the data.\n"
-        "- missing: null if the code makes the whole change, also if you had to settle a detail "
+        + EXISTING
+        + "- missing: null if the code makes the whole change, also if you had to settle a detail "
         "yourself: then say so in summary. Otherwise the part of the change that the code does not "
-        "do, or that the champion's code does all of it already. It is not for doubts or "
-        "questions. Code that leaves some of the change out is refused, as its score would say "
+        "do. It is not for doubts or questions. Code that leaves some of the change out is "
+        "refused, as its score would say "
         "nothing about the proposal.\n"
         "- files: each Python file that you change or add, with its name and its whole content. "
         "Leave out files that stay the same. You cannot change settings.json or "
@@ -601,7 +622,10 @@ def run_node(
                     reason = f"Its code did not work after {count}: {_headline(last.problem)}"
                     _end(engine, experiment_id, Outcome.IMPLEMENTATION_FAILED, reason)
                     continue
-                code = _write(engine, llm, model, work, task, last)
+                written = _write(engine, llm, model, work, task, last)
+                if written is None:
+                    continue
+                code = written
             _try(engine, task, work, code)
         except InvalidOutput as error:
             _end(engine, experiment_id, Outcome.IMPLEMENTATION_FAILED, str(error))
@@ -790,18 +814,59 @@ def _diff_of(work: Work) -> str:
     return diff(work.champion, work.start)
 
 
+def _failed_files(engine: Engine, work: Work) -> list[dict[str, str]]:
+    """Follow validated retry references back through earlier failed implementations."""
+    retry = work.draft.retry
+    failed: list[dict[str, str]] = []
+    with Session(engine) as session:
+        while retry is not None:
+            prior = proposals.find(session, work.run.id, retry.proposal)
+            assert prior.experiment_id is not None
+            failed.extend(build.files for build in builds_of(session, prior.experiment_id))
+            retry = proposals.read_draft(prior.draft, proposals.read_config(prior.config)).retry
+    return failed
+
+
 def _write(
     engine: Engine, llm: Llm, model: str, work: Work, task: Task, last: Build | None
-) -> Build:
+) -> Build | None:
     """The code to try next: the first, or a repair of the last."""
     if not work.by_agent:
+        if work.draft.retry and any(
+            previous == work.start for previous in _failed_files(engine, work)
+        ):
+            raise InvalidOutput("the same fixed implementation already failed")
         return Build(files=work.start, diff=_diff_of(work), summary="Only the settings change.")
     code = work.start if last is None else last.files
     problem = None if last is None else last.problem
     request = task.prompt(work, code, _earlier(engine, work.record), problem)
-    reply = llm.ask(
-        work.run.id, "ML engineer", model, request, EngineerReply, task.check_reply(work, code)
-    )
+    validate = task.check_reply(work, code)
+    failed = _failed_files(engine, work) if work.draft.retry else []
+
+    def check(reply: EngineerReply) -> None:
+        try:
+            validate(reply)
+        except NoChange:
+            # A repair that repeats broken code says nothing about the starting code.
+            if last is not None:
+                raise
+        if failed and reply.already_implemented is None:
+            after = code | {file.name: file.content for file in reply.files}
+            if any(_same(previous, after) for previous in failed):
+                raise ValueError("this repeats a failed implementation; use the replacement method")
+
+    reply = llm.ask(work.run.id, "ML engineer", model, request, EngineerReply, check)
+    files = code | {file.name: file.content for file in reply.files}
+    if reply.already_implemented is not None or (last is None and _same(code, files)):
+        if reply.already_implemented is not None:
+            kind = notebook.Execution.ALREADY_IMPLEMENTED
+            evidence = f"Engineer cites champion line {reply.already_implemented!r}"
+        else:
+            kind = notebook.Execution.NO_EFFECTIVE_CHANGE
+            evidence = "Submitted Python matches the starting code"
+        reason = f"{kind}: {evidence}. {reply.reason} ({reply.summary})"
+        _end(engine, work.experiment.id, Outcome.IMPLEMENTATION_FAILED, reason, kind)
+        return None
     # Before the code is tried, so that the reason is kept however that ends.
     with Session(engine) as session, session.begin():
         notebook.record(
@@ -816,7 +881,6 @@ def _write(
                 "change": reply.summary,
             },
         )
-    files = code | {file.name: file.content for file in reply.files}
     return Build(files=files, diff=diff(work.champion, files), summary=reply.summary)
 
 
@@ -1021,12 +1085,24 @@ def _record_success(
         )
 
 
-def _end(engine: Engine, experiment_id: UUID, outcome: Outcome, reason: str) -> None:
+def _end(
+    engine: Engine,
+    experiment_id: UUID,
+    outcome: Outcome,
+    reason: str,
+    execution: notebook.Execution | None = None,
+) -> None:
     reason = storable(reason)
     with Session(engine) as session, session.begin():
         experiment = session.get_one(Experiment, experiment_id)
         lock_run(session, experiment.run_id)
         experiment.status, experiment.status_reason = outcome, reason
         notebook.record(
-            session, experiment_id, notebook.EntryKind.RESULT, _STEP, reason, status=outcome
+            session,
+            experiment_id,
+            notebook.EntryKind.RESULT,
+            _STEP,
+            reason,
+            status=outcome,
+            details={"execution": execution or outcome},
         )

@@ -332,9 +332,10 @@ class Bench:
         )  # fmt: skip
         self.evaluator = Evaluator(self.worker, root / "work", LIMITS, packages.resolve)
 
-    def propose(self, change: dict[str, Any], turn: int = 1) -> proposals.Proposal:
+    def propose(self, change: dict[str, Any], turn: int = 1, **extra: Any) -> proposals.Proposal:
         draft = ProposalDraft.model_validate(
             {
+                **extra,
                 "hypothesis": "Relatives matter",
                 "change": change,
                 "competing_explanation": "c",
@@ -543,9 +544,26 @@ def test_code_that_cannot_be_repaired_is_a_failed_implementation(
     # It has ended: building it again changes nothing.
     assert bench.build(proposal) == made
     assert len(claude.requests) == 3
-    # The idea was never tested, so it may come back.
+    # The idea is untested, but its implementation must change.
     row = bench.query("SELECT draft FROM proposals WHERE number = 2")[0]["draft"]
-    assert bench.propose(row["change"], turn=3).repeats is None
+    assert bench.propose(row["change"], turn=3).repeats == "P2"
+    retry = {
+        "proposal": "P2",
+        "failed_method": "Convert names to floats",
+        "replacement": "Calculate row sums from the numeric columns",
+    }
+    assert (
+        bench.propose(row["change"], turn=4, retry=retry | {"replacement": "Try again"}).repeats
+        == "P2"
+    )
+    assert bench.propose(row["change"], turn=5, retry=retry | {"proposal": "P1"}).repeats == "P2"
+    allowed = bench.propose(row["change"], turn=6, retry=retry)
+    assert allowed.repeats is None
+    claude.script("engineer", Reply(BREAKS), Reply(WORKS))
+    assert bench.build(allowed).package is not None
+    messages = json.dumps(claude.requests[-1][1]["messages"])
+    assert retry["replacement"] in messages
+    assert "repeats a failed implementation" in messages
 
 
 def test_no_valid_reply_is_a_failed_implementation(bench: Bench, claude: FakeClaude) -> None:
@@ -613,6 +631,8 @@ def test_vanished_job_is_not_the_agents_failure(
     assert len(claude.requests) == 1
     [entry] = bench.query("SELECT * FROM notebook_entries WHERE status IS NOT NULL")
     assert entry["status"] == "infrastructure_failed"
+    assert entry["details"]["execution"] == "infrastructure_failed"
+    assert bench.propose(OTHER, turn=2).repeats is None
 
 
 def test_killed_command_goes_on_with_the_same_job(
@@ -795,3 +815,59 @@ def test_docker_build_of_the_real_baseline(
     finally:
         if made.package is not None:
             subprocess.run(["docker", "image", "rm", "--force", made.package], capture_output=True)
+
+
+@pytest.mark.parametrize(
+    ("response", "execution"),
+    [
+        (reply() | {"already_implemented": 'key = table["x"]'}, "already_implemented"),
+        (reply({"name": "train.py", "content": TRAIN}), "no_effective_change"),
+        (reply({"name": "train.py", "content": "# comment only\n" + TRAIN}), "no_effective_change"),
+    ],
+)
+def test_execution_stop_is_not_scientific_evidence(
+    bench: Bench, claude: FakeClaude, response: dict[str, Any], execution: str
+) -> None:
+    claude.script("engineer", Reply(response))
+    first = bench.propose(OTHER)
+    made = bench.build(first)
+    assert made.status == Outcome.IMPLEMENTATION_FAILED and made.package is None
+    assert bench.build(first) == made
+    assert len(claude.requests) == 1
+    assert bench.query("SELECT * FROM builds") == []
+    [entry] = bench.query("SELECT * FROM notebook_entries WHERE status IS NOT NULL")
+    assert entry["details"]["execution"] == execution
+    assert response["reason"] in entry["summary"]
+    with Session(bench.db) as session:
+        rendered = notebook.render(notebook.compact_view(session, bench.run.id))
+        assert execution in rendered and "untested" in rendered
+    retry = {
+        "proposal": "P1",
+        "failed_method": "Convert names to floats",
+        "replacement": "Calculate row sums from numeric columns",
+    }
+    assert bench.propose(OTHER, turn=2, retry=retry).repeats == "P1"
+
+
+def test_existing_behavior_requires_source_and_missing_is_not_lost() -> None:
+    check = check_reply(CODE)
+    with pytest.raises(ValueError, match="exact code line"):
+        check(EngineerReply.model_validate(reply() | {"already_implemented": "invented()"}))
+    with pytest.raises(ValueError, match="empty files"):
+        check(EngineerReply.model_validate(WORKS | {"already_implemented": 'key = table["x"]'}))
+    for response in (reply(), reply({"name": "train.py", "content": TRAIN})):
+        with pytest.raises(ValueError, match="Needs a second input"):
+            check(EngineerReply.model_validate(response | {"missing": "Needs a second input"}))
+
+
+def test_retry_text_cannot_change_an_identical_fixed_recipe(bench: Bench) -> None:
+    first = bench.propose(FASTER)
+    made = bench.build(first)
+    with Session(bench.db) as session, session.begin():
+        session.get_one(Experiment, made.experiment_id).status = Outcome.IMPLEMENTATION_FAILED
+    retry = {
+        "proposal": "P1",
+        "failed_method": "Fit one tree at a time",
+        "replacement": "Parallelize training across multiple workers",
+    }
+    assert bench.propose(FASTER, turn=2, retry=retry).repeats == "P1"

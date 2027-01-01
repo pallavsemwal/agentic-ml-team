@@ -6,6 +6,7 @@ A candidate's ``train.py`` is one line that says how good its model is.
 
 import json
 import re
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -13,10 +14,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from sqlalchemy import Engine
+from sqlalchemy.orm import Session
 from typer.testing import Result
 
 import test_retrieval_cv
-from agentic_ml_team import encoding_setup, neural
+from agentic_ml_team import encoding_setup, neural, proposals, proposer
 from agentic_ml_team import worker as workers
 from agentic_ml_team.worker import Job, JobState, JobStatus
 from fake_claude import FakeClaude, Reply
@@ -359,3 +361,57 @@ def test_diagnose_shows_groups_of_queries(lab: Lab) -> None:
     assert "100 development queries, 2 seeds: nDCG@10" in result.output
     assert "The sealed test set was not used" in result.output
     assert not re.search(r"(train|dev|test)\d+", result.output)
+
+
+def test_existing_training_behavior_needs_no_patch_or_job(lab: Lab) -> None:
+    response = Reply(
+        {
+            "summary": "The loss already excludes these passages",
+            "reason": "The mask removes their logits before cross entropy",
+            "missing": None,
+            "files": [],
+            "already_implemented": 'scores = scores.masked_fill(also.to("cuda"), -math.inf)',
+        }
+    )
+    change = {
+        "type": "other",
+        "description": (
+            "For each training query, mask other passages marked relevant to it in the training "
+            "fold from the in-batch contrastive denominator; keep its selected target unchanged."
+        ),
+    }
+    result = lab.improve(change, LONGER, code=(response,))
+    [candidate] = lab.candidates()
+    assert candidate["status"] == "implementation_failed", result.output
+    assert "already_implemented" in candidate["status_reason"]
+    assert "mask removes their logits" in candidate["status_reason"]
+    assert lab.worker.jobs == [] and lab.builds() == []
+
+    with Session(lab.db) as session, session.begin():
+        run_id = candidate["run_id"]
+        original = proposals.find(session, run_id, "P1")
+        history = proposer._earlier(session, run_id)
+        assert "already_implemented" in history[0]["outcome"]
+        rephrased = {
+            "type": "other",
+            "description": (
+                "For each training query, mask other training-fold marked relevant passages "
+                "from its in-batch contrastive denominator; keep its selected target unchanged."
+            ),
+        }
+        drafts = [
+            proposals.NeuralDraft.model_validate(original.draft | {"change": idea})
+            for idea in (rephrased, change)
+        ]
+        again = proposals.record(
+            session,
+            run_id,
+            drafts,
+            round=2,
+            turn=1,
+            rules=proposals.NeuralRules(frozenset({"F1"})),
+            price=lambda _: Decimal(0),
+            close_at=0.36,
+        )
+        assert [item.repeats for item in again] == ["P1", "P1"]
+        assert proposals.refusals(session, run_id, 2).total == 2

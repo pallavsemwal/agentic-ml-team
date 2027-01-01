@@ -265,7 +265,7 @@ def _ended(past: PastTry, reason: str | None, *, own: bool) -> str:
         return f"a live try: {said}. {past.experiment.status_reason or ''}".rstrip(". ")
     if status in (Outcome.PENDING, Outcome.RUNNING, Outcome.FINISHED) and not own:
         return "never finished: its campaign stopped before"
-    return ": ".join(part for part in (notebook.MEANING[status], reason) if part)
+    return ": ".join(part for part in (notebook.meaning(status, reason), reason) if part)
 
 
 # The digest.
@@ -523,8 +523,7 @@ def for_proposer(
         "- different, for each proposal: null, unless it is an idea that an earlier campaign "
         "refuted, in the same or nearly the same form. Such a proposal is refused unless different "
         "says what is new about it this time, in one or two short sentences: what makes it another "
-        "test, and not only that it deserves another chance. A confounded or untested idea may "
-        "come back as it was."
+        "test, and not only that it deserves another chance. Follow the technical retry rules."
     ]
     if names:
         asked.append(
