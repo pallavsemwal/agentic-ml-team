@@ -899,8 +899,7 @@ def _find_repeated(
     """The first proposal with the fingerprint that was let through and was tested, or may be. Those
     whose experiments are in ``again`` are open once more.
     """
-    row: ProposalRecord
-    for row in session.scalars(_standing(run_id).where(ProposalRecord.fingerprint == key)):
+    for row, _ in session.execute(_standing(run_id).where(ProposalRecord.fingerprint == key)):
         if row.experiment_id not in again:
             return row
     return None

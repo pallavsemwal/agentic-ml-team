@@ -189,7 +189,7 @@ def test_a_proposal_becomes_a_package_that_passes_and_the_champion(lab: Lab) -> 
     assert "Champion 2 of this run is experiment 2" in result.output
     # There is no table to audit.
     assert "audit" not in lab.claude.nodes()
-    assert lab.claude.nodes()[-4:] == ["propose", "lead", "engineer", "critique"]
+    assert lab.claude.nodes()[-5:] == ["propose", "lead", "engineer", "diff_check", "critique"]
 
 
 def test_the_sample_has_the_gpu_time_of_both_its_jobs_counted(lab: Lab) -> None:
