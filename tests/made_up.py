@@ -183,6 +183,7 @@ class Campaign:
         attempt = self.job(on, "cv", fold, number)
         job_id = self.id(f"{on} cv {fold}")
         result = Result(
+            id=self.id(f"{on} result {fold}"),
             logical_job_id=job_id, attempt_id=attempt, package="sha256:x", authoritative=True,
             created_at=self.now(),
         )  # fmt: skip

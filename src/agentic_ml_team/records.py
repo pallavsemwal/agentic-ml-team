@@ -1,4 +1,4 @@
-"""Records of what a run did: its steps and its LLM calls, for the debug page (``mlteam ui``).
+"""Records of what a run did: its steps and its LLM calls, for the dashboard (``mlteam ui``).
 
 A row is written when a step or call starts and again when it ends, so the page can follow a run.
 Errors can include output of the evaluator: never show them to an agent.

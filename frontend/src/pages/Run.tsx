@@ -45,7 +45,9 @@ function Shown({ page }: { page: RunPage }) {
         side={<RunActions run={run} rounds={page.rounds.length} />}
       >
         {page.headline && <p className="lead">{page.headline}</p>}
-        <p className="quiet small mono">{run.run_key}</p>
+        <p className="quiet small">
+          <span className="mono">{run.run_key}</span>. Started {day(run.started)}, attempt {run.attempt}.
+        </p>
         <Stats>
           <Stat name="Baseline" value={number(run.score?.value)} note={run.score?.label ?? "not scored"} />
           <Stat

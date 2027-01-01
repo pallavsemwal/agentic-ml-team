@@ -1,4 +1,4 @@
-"""What the debug page shows, read from Postgres."""
+"""What the dashboard shows, read from Postgres."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass

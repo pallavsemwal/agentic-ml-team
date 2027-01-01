@@ -90,13 +90,14 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `spend.py` | Costs and caps |
 | `records.py` | Records each step and LLM call as it starts and ends |
 | `tracking.py` | Copies results to MLflow |
-| `ui/` | `dashboard.py` is the page of `mlteam ui`: buttons to approve or reject, and each run's actions, experiments, logs and notebook. `sequence.py` puts its experiments in order. The rest is the read-only debug page (`mlteam ui --debug`): `page.py` draws what `queries.py` finds. For the loop, `rounds.py` works out the views, `explain.py` why a change was accepted, `live.py` what runs now, and `charts.py` makes the charts |
+| `ui/` | The API of the dashboard (`mlteam ui`). `server.py` guards it, `reads.py` has what it shows and `writes.py` what the user can do. `launcher.py` starts commands that outlive the page, and `build.py` builds the app. `queries.py` reads the records; `views.py`, `try_view.py` and `history.py` turn them into the pages of a run, a try and a dataset. `judgements.py` reads what was guessed of a try. `rounds.py` and `sequence.py` put the loop in order, `explain.py` says why a change was accepted, `live.py` what runs now, `charts.py` makes the charts and `code_view.py` the code before and after |
 
 ## Outside `src/`
 
 | Path | What it is |
 | --- | --- |
 | `migrations/versions/` | Database changes, numbered in order |
+| `frontend/` | The dashboard's React app: `src/pages/` has a file for each level. Its types (`types.ts`) are checked against replies recorded from the API |
 | `tests/` | Tests, with fake Claude and OpenAI servers |
 | `examples/titanic-hand-built/` | A small working model package |
 | `compose.yaml` | Local Postgres and MLflow |

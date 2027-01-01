@@ -1,4 +1,4 @@
-"""How the debug page works out its views of the proposal loop, on records made by hand.
+"""How the dashboard works out its views of the proposal loop, on records made by hand.
 
 ``test_loop`` opens the page over a round that the loop itself recorded.
 """

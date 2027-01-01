@@ -77,7 +77,7 @@ export function Entries({ entries, run }: { entries: (Entry & { run_id?: string;
             <time className="quiet">{day(entry.at)}</time>
           </header>
           <Said>{entry.summary}</Said>
-          {entry.private_note && <Said>{`Only for you: ${entry.private_note}`}</Said>}
+          {entry.private_note && <Said>{`Not shown to agents: ${entry.private_note}`}</Said>}
           {entry.details && (
             <More title="Details">
               <Log text={entry.details} />
