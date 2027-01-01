@@ -29,6 +29,7 @@ from agentic_ml_team import engineer, jobs, neural, query_folds, refit, scoring
 from agentic_ml_team.approvals import Scoring
 from agentic_ml_team.cross_validation import hash_files
 from agentic_ml_team.encoders import free_memory
+from agentic_ml_team.encoding_setup import setup_problem
 from agentic_ml_team.evaluator import Evaluator, Measured
 from agentic_ml_team.execution import Executor
 from agentic_ml_team.frozen import development_folds
@@ -236,6 +237,11 @@ def _recipe(session: Session, run: Run, experiment: Experiment) -> tuple[dict[st
     """What a champion was cross-validated with: its files, without a seed, and its encoder."""
     built = engineer.builds_of(session, experiment.id)
     if built and built[-1].package is not None:
+        if (other := neural.encoder_problem(built[-1].files)) is not None:
+            raise ScoringError(
+                f"experiment {experiment.number} cannot be tested: {other}. The test set stays "
+                "sealed"
+            )
         return dict(built[-1].files), built[-1].package
     files = baseline_files_of(session, run.id)
     if hash_files(files) != experiment.config_hash:
@@ -261,4 +267,4 @@ def _problem(output: Path, time_limit_s: int) -> str | None:
         return problem
     if not any(path.is_file() for path in (output / "package").rglob("*")):
         return "left an empty package folder"
-    return None
+    return setup_problem(output / "package")

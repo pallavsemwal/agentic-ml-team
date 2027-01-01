@@ -16,6 +16,7 @@ It must leave its model in ``/output/package``, which the package's ``encode`` g
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -123,6 +124,17 @@ def baseline_files(settings: NeuralSettings, seed: int | None) -> dict[str, str]
         name: (BASELINE / name).read_text(encoding="utf-8") for name in ("train.py", "encode.py")
     }
     return with_seed(code | {"settings.json": json.dumps(settings.model_dump())}, seed)
+
+
+def encoder_problem(files: Mapping[str, str]) -> str | None:
+    """Why a candidate with these files would not be scored as the baseline is, or None: how texts
+    are encoded is mlteam's to say, for every experiment alike.
+    """
+    if files.get("encode.py") == (BASELINE / "encode.py").read_text(encoding="utf-8"):
+        return None
+    return (
+        "its encode.py is not the baseline's, so its scores cannot be compared with the baseline's"
+    )
 
 
 def with_seed(files: dict[str, str], seed: int | None) -> dict[str, str]:

@@ -108,7 +108,8 @@ def edited(name: str, old: str, new: str) -> dict[str, str]:
 
 
 def reply(*files: dict[str, str], summary: str = "Adds the sum") -> dict[str, Any]:
-    return {"summary": summary, "reason": "It is the least code", "files": list(files)}
+    said = {"summary": summary, "reason": "It is the least code", "missing": None}
+    return said | {"files": list(files)}
 
 
 WORKS = reply(
@@ -143,6 +144,10 @@ def test_both_providers_accept_the_schema() -> None:
         ([{"name": "train.py", "content": "x = '\0'"}], "train.py"),
         ([{"name": "a.py", "content": "x = 1"}] * 2, "a.py twice"),
         ([{"name": "train.py", "content": TRAIN}], "changes nothing"),
+        (
+            [{"name": "train.py", "content": f'"""Sums x and z."""\n{TRAIN}\n# Done.\n'}],
+            "nothing but comments",
+        ),
         # These would replace the module for every library that the code uses.
         ([{"name": "json.py", "content": "x = 1"}], "json.py: .* standard library.* another name"),
         ([{"name": "fcntl.py", "content": "x = 1"}], "fcntl.py: .* standard library"),  # Not on
@@ -159,6 +164,21 @@ def test_unusable_code_is_refused(files: list[dict[str, str]], problem: str) -> 
     given = EngineerReply.model_validate(reply(*files))
     with pytest.raises(ValueError, match=problem):
         check_reply(CODE)(given)
+
+
+def test_a_repair_may_not_go_back_to_the_champions_code() -> None:
+    """It would train and be scored, and say nothing about the idea."""
+    failed = CODE | {"train.py": BREAKS["files"][0]["content"]}
+    back = reply({"name": "train.py", "content": f"# The sum of x and z.\n{TRAIN}"})
+    with pytest.raises(ValueError, match="same as the champion's, so the proposed change is not"):
+        check_reply(failed, champion=CODE)(EngineerReply.model_validate(back))
+    check_reply(failed, champion=CODE)(EngineerReply.model_validate(WORKS))
+
+
+def test_code_that_leaves_part_of_the_idea_out_is_refused() -> None:
+    honest = WORKS | {"missing": "The sum is not used yet"}
+    with pytest.raises(ValueError, match=r"whole proposed change.* not: The sum is not used yet"):
+        check_reply(CODE)(EngineerReply.model_validate(honest))
 
 
 def test_a_short_reason_is_required() -> None:
@@ -538,6 +558,19 @@ def test_no_valid_reply_is_a_failed_implementation(bench: Bench, claude: FakeCla
     assert entry["status"] == "implementation_failed"
     assert "no valid reply" in entry["summary"]
     assert bench.query("SELECT * FROM builds") == []
+
+
+def test_files_that_mlteam_fixes_are_never_tried_when_changed(
+    bench: Bench, claude: FakeClaude, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever let them through, as the scores would not be on the baseline's terms."""
+    monkeypatch.setattr(engineer.Tables, "fixed", ("predict.py",))
+    claude.script("engineer", Reply(WORKS))
+    made = bench.build(bench.propose(OTHER))
+    assert (made.status, made.package) == (Outcome.IMPLEMENTATION_FAILED, None)
+    assert bench.query("SELECT * FROM builds") == []
+    [entry] = bench.query("SELECT * FROM notebook_entries WHERE status IS NOT NULL")
+    assert "predict.py is not mlteam's" in entry["summary"]
 
 
 def test_code_that_repeats_what_failed_is_refused(bench: Bench, claude: FakeClaude) -> None:

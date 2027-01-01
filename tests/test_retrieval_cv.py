@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
-from agentic_ml_team import cli, model_cache, neural, retrieval_cv
+from agentic_ml_team import cli, encoding_setup, model_cache, neural, retrieval_cv
 from agentic_ml_team.cli import app
 from agentic_ml_team.cross_validation import hash_files, loss_table
 from agentic_ml_team.encoders import Encoder
@@ -165,6 +165,8 @@ def worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Jobs:
     monkeypatch.setattr(cli, "neural_base_image", lambda: "neural-image")
     monkeypatch.setattr(model_cache, "cached_model", lambda folder, name: folder / name)
     monkeypatch.setenv("MLTEAM_MODELS_DIR", str(tmp_path / "models"))
+    # The stand-in's models are one number, without the files of sentence-transformers.
+    monkeypatch.setattr(encoding_setup, "EXPECTED", {})
     return worker
 
 

@@ -200,7 +200,8 @@ def test_errors_look_as_if_the_script_ran_alone(tmp_path: Path) -> None:
 
 def test_agent_cannot_write_the_runner() -> None:
     files: list[dict[str, Any]] = [{"name": baseline.RUNNER, "content": "x = 1"}]
-    reply = EngineerReply.model_validate({"summary": "s", "reason": "r", "files": files})
+    given = {"summary": "s", "reason": "r", "missing": None, "files": files}
+    reply = EngineerReply.model_validate(given)
     with pytest.raises(ValueError, match="mlteam has a file of that name"):
         check_reply({})(reply)
     assert baseline.with_runner({baseline.RUNNER: "x = 1"})[baseline.RUNNER] != "x = 1"

@@ -719,8 +719,15 @@ What else differs from a table:
   an ID.
 - **A proposal** changes the loss, the negatives, the schedule or the number of epochs, or else one thing
   in words. The start model cannot change, as only one is in the model cache.
-- **The ML engineer** may write `train.py` and `encode.py`, and nothing else. A change of numbers that the
-  baseline's code already reads needs no engineer. The code first trains on about `MLTEAM_BUILD_ROWS`
+- **The ML engineer** may write `train.py`, and nothing else. A change of numbers that the
+  baseline's code already reads needs no engineer. Code is refused before it trains if it changes only
+  comments, never reads a setting that the proposal sets, or by the engineer's own word leaves part of
+  the idea out.
+- **Scoring is always the baseline's.** mlteam's own `encode.py` encodes the texts of every try: the
+  instruction, at most 512 tokens, half precision. The model that training leaves must keep the start
+  model's pooling, prompts, modules and tokenizer, which is checked after every fit. Training is free, and
+  so is its text length (`max_tokens`).
+- **The sample.** The code first trains on about `MLTEAM_BUILD_ROWS`
   queries, or two full batches if that is more, with 2,000 passages. Its encoder package is then checked
   on other queries. That all runs on the GPU and counts towards the GPU hours.
 - **A fit over its time limit** ends the candidate as untested, and counts as a round without progress.
@@ -813,6 +820,7 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/tracking.py` | Copying results to MLflow |
 | `src/agentic_ml_team/spend.py` | Costs and spend caps |
 | `src/agentic_ml_team/evaluator.py` | Running and scoring model packages |
+| `src/agentic_ml_team/encoding_setup.py` | Checking that a trained model is encoded as the baseline's is |
 | `src/agentic_ml_team/encoders.py` | Running encoder packages, checking their vectors and ranking passages |
 | `src/agentic_ml_team/neural.py` | Neural training jobs: their inputs, settings and report |
 | `src/agentic_ml_team/neural_runner/` | Holds a neural `train.py` to its time limit |

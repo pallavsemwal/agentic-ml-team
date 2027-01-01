@@ -256,6 +256,22 @@ def test_a_bad_refit_asks_for_nothing_and_is_done_again(
 
 
 @pytest.mark.slow
+def test_a_champion_that_was_scored_in_another_way_is_not_tested(
+    db: Engine, worker: Jobs, data: Path, improved: str  # noqa: F811
+) -> None:  # fmt: skip
+    with Session(db) as session, session.begin():
+        build = session.scalars(select(Build)).one()
+        shorter = build.files["encode.py"].replace("MAX_TOKENS = 512", "MAX_TOKENS = 256")
+        build.files = build.files | {"encode.py": shorter}
+    refused = final_test(improved, data)
+
+    assert refused.exit_code == 1
+    assert "experiment 2 cannot be tested: its encode.py is not the baseline's" in said(refused)
+    assert worker.jobs == [] and query(db, "SELECT 1 FROM decisions") == []
+    assert_sealed(db, worker)
+
+
+@pytest.mark.slow
 def test_an_approval_does_not_cover_another_model(
     db: Engine, worker: Jobs, data: Path, improved: str  # noqa: F811
 ) -> None:  # fmt: skip

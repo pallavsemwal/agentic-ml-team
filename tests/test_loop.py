@@ -188,7 +188,9 @@ def code(body: str) -> Reply:
     """The engineer's reply: this as the body of ``columns``."""
     content = f"def columns(seed, rows):\n    {body}\n"
     files = [{"name": "train.py", "content": content}]
-    return Reply({"summary": "s", "reason": "A reason of the engineer", "files": files})
+    return Reply(
+        {"summary": "s", "reason": "A reason of the engineer", "missing": None} | {"files": files}
+    )
 
 
 BETTER = code('return ["x", "z"]')

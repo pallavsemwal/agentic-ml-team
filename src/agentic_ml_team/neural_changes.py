@@ -106,6 +106,12 @@ class NeuralConfig(NeuralSettings):
         return self.model_dump(exclude={"task", "other"})
 
 
+# What mlteam's own ``train.py`` does not obey, so an agent must write code for it.
+_OF_CODE = ("loss", "margin", "negatives", "negatives_per_query", "shape")
+# Of these, the ones that code which reads them obeys at any value.
+NUMBERS = ("margin", "negatives_per_query")
+
+
 def is_neural(config: Mapping[str, Any]) -> bool:
     """Whether a stored configuration is that of an embedding experiment."""
     return config.get("task") == "retrieval"
@@ -145,10 +151,15 @@ def needs_code(change: NeuralChange, before: NeuralConfig) -> bool:
     if isinstance(change, NeuralOtherChange):
         return True
     after = apply(change, before)
-    return any(
-        getattr(after, name) != getattr(before, name)
-        for name in ("loss", "margin", "negatives", "negatives_per_query", "shape")
-    )
+    return any(getattr(after, name) != getattr(before, name) for name in _OF_CODE)
+
+
+def must_read(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
+    """The settings that a change gave another value, and that do nothing unless ``train.py`` reads
+    them: mlteam's own does not. One that went back to the baseline's value needs no code for it.
+    """
+    usual = NeuralConfig().settings
+    return [name for name in _OF_CODE if after.get(name) not in (before.get(name), usual[name])]
 
 
 def why_near(

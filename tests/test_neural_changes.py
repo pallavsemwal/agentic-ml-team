@@ -1,6 +1,7 @@
 """Changes to a fine-tune, what the engineer tries them on, and what agents may see. No database."""
 
 import json
+from pathlib import Path
 from typing import Any
 
 import anthropic
@@ -10,16 +11,35 @@ import pyarrow as pa
 import pytest
 from pydantic import TypeAdapter
 
-from agentic_ml_team import critic, engineer, neural_changes, neural_engineer, query_diagnostics
+from agentic_ml_team import (
+    critic,
+    encoding_setup,
+    engineer,
+    neural,
+    neural_brief,
+    neural_changes,
+    neural_engineer,
+    query_diagnostics,
+)
 from agentic_ml_team.diagnostics import Options
 from agentic_ml_team.engineer import EngineerReply
-from agentic_ml_team.neural_changes import NeuralChange, NeuralConfig, apply, needs_code, why_near
+from agentic_ml_team.neural import NeuralSettings
+from agentic_ml_team.neural_changes import (
+    NeuralChange,
+    NeuralConfig,
+    apply,
+    must_read,
+    needs_code,
+    why_near,
+)
 from agentic_ml_team.neural_engineer import hide_texts, sample
 from agentic_ml_team.proposer import NeuralProposerReply
 from agentic_ml_team.scoring import ScoringError
+from agentic_ml_team.store import ProposalRecord
 from test_critic import DIFF, METHOD, build
 
 BASE = NeuralConfig()
+_ST = "sentence_transformers"
 CHANGES: TypeAdapter[NeuralChange] = TypeAdapter(NeuralChange)
 
 
@@ -184,15 +204,149 @@ def test_an_ordinary_error_stays_as_it_is() -> None:
     assert hide_texts("KeyError: 18850", TEXTS, IDS, {"train.py": "seed = 18850"}).endswith("18850")
 
 
-@pytest.mark.parametrize("name", ["settings.json", "extra.py", "mlteam_neural_runner.py"])
-def test_only_the_two_scripts_may_be_written(name: str) -> None:
+@pytest.mark.parametrize(
+    "name", ["settings.json", "extra.py", "mlteam_neural_runner.py", "encode.py"]
+)
+def test_only_the_training_script_may_be_written(name: str) -> None:
     check = engineer.check_reply({"train.py": "x = 1\n"}, only=neural_engineer.CODE)
     file = {"name": name, "content": "x = 2\n"}
-    given = {"summary": "s", "reason": "r", "files": [file]}
-    with pytest.raises(ValueError, match=r"only train\.py and encode\.py"):
+    given = {"summary": "s", "reason": "r", "missing": None, "files": [file]}
+    with pytest.raises(ValueError, match=r"only train\.py$"):
         check(EngineerReply.model_validate(given))
-    file["name"] = "encode.py"
+    file["name"] = "train.py"
     check(EngineerReply.model_validate(given))
+
+
+def test_settings_that_need_code_must_be_read_by_it() -> None:
+    mined = apply(change("negatives"), BASE).settings
+    assert must_read(BASE.settings, mined) == ["negatives", "negatives_per_query"]
+    assert must_read(NeuralSettings().model_dump(), mined) == ["negatives", "negatives_per_query"]
+    more = apply(change("negatives", per_query=8), NeuralConfig.model_validate(mined)).settings
+    assert must_read(mined, more) == ["negatives_per_query"]
+    assert must_read(mined, BASE.settings) == []  # Back to what the baseline does.
+    assert must_read(BASE.settings, apply(change("epochs"), BASE).settings) == []
+    code = '"""Reads negatives."""\n# negatives\nx = settings["loss"]\n'
+    assert engineer.names_in(code) == {"loss"}
+
+
+def test_another_number_for_code_that_reads_it_needs_no_agent(tmp_path: Path) -> None:
+    """The agent could only hand back the same code, which is refused."""
+    unused: Any = None
+    task = neural_engineer.Embeddings(
+        unused, unused, unused, tmp_path, tmp_path, unused, unused, unused
+    )
+    parent = apply(change("negatives"), BASE)
+
+    def needed(made: NeuralChange, script: str) -> bool:
+        draft = {
+            "hypothesis": "h", "change": made.model_dump(), "competing_explanation": "c",
+            "explanation_kind": "luck", "disproof": "d", "finding_ids": ["F1"], "reason": "r",
+        }  # fmt: skip
+        record = ProposalRecord(draft=draft, config=apply(made, parent).model_dump())
+        files = {"train.py": script, "settings.json": json.dumps(parent.settings)}
+        return task.needs_agent(record, parent, files)
+
+    reads = 'use(settings["negatives"], settings["negatives_per_query"])'
+    assert not needed(change("negatives", per_query=8), reads)
+    assert needed(change("negatives", per_query=8), "use(4)")
+    assert needed(change("negatives", source="random"), reads)
+    assert needed(change("other"), reads)
+    assert not needed(change("epochs"), "use(4)")
+
+
+# Scoring, which no candidate changes.
+
+
+def test_the_prompts_say_that_scoring_is_fixed_and_training_is_free() -> None:
+    built = " ".join(neural_brief.build_prompt({}, "", "", "", None).split())
+    assert "max_tokens in settings.json is for training only" in built
+    assert "encode.py is mlteam's own" in built
+    assert "train.py must read each setting that the proposal changes" in built
+    assert "in the same way in train.py and encode.py" not in built
+    assert "- files: train.py, with its whole content" in built
+    proposed = neural_brief.propose_prompt({}, "", "", 1, 2)
+    assert "How texts are encoded for scoring is fixed" in proposed
+
+
+def test_only_mlteams_encoder_is_scored() -> None:
+    files = neural.baseline_files(NeuralSettings(max_tokens=128), seed=None)
+    assert neural.encoder_problem(files) is None  # Training at another length is free.
+    shorter = files["encode.py"].replace("MAX_TOKENS = 512", "MAX_TOKENS = 256")
+    assert shorter != files["encode.py"]
+    for other in (files | {"encode.py": shorter}, {"train.py": files["train.py"]}):
+        assert "not the baseline's" in str(neural.encoder_problem(other))
+
+
+SAVED: dict[str, Any] = {
+    "modules.json": [
+        {"idx": 0, "name": "0", "path": "", "type": f"{_ST}.base.modules.transformer.Transformer"},
+        {
+            "idx": 1, "name": "1", "path": "1_Pooling",
+            "type": f"{_ST}.sentence_transformer.modules.pooling.Pooling",
+        },
+        {
+            "idx": 2, "name": "2", "path": "2_Normalize",
+            "type": f"{_ST}.base.modules.normalize.Normalize",
+        },
+    ],
+    "1_Pooling/config.json": {
+        "embedding_dimension": 384, "pooling_mode": "cls", "include_prompt": True,
+    },
+    "config_sentence_transformers.json": {
+        "__version__": {"sentence_transformers": "6.3.0"}, "default_prompt_name": None,
+        "model_type": "SentenceTransformer", "prompts": {"document": "", "query": ""},
+        "similarity_fn_name": "cosine",
+    },
+}  # fmt: skip
+
+
+@pytest.fixture
+def saved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """What saving a fine-tuned bge-small leaves, without its weights and its tokenizer."""
+    monkeypatch.setattr(
+        encoding_setup, "EXPECTED", {name: encoding_setup.EXPECTED[name] for name in SAVED}
+    )
+    for name, content in SAVED.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(json.dumps(content, indent=2), encoding="utf-8")
+    return tmp_path
+
+
+def test_a_model_saved_as_the_baseline_saves_it_passes(saved: Path) -> None:
+    assert encoding_setup.setup_problem(saved) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "changed"),
+    [
+        ("1_Pooling/config.json", {"pooling_mode": "mean"}),
+        ("config_sentence_transformers.json", {"prompts": {"query": "Find: ", "document": ""}}),
+        ("config_sentence_transformers.json", {"default_prompt_name": "query"}),
+    ],
+)
+def test_a_model_with_another_scoring_setup_is_refused(
+    saved: Path, name: str, changed: dict[str, Any]
+) -> None:
+    (saved / name).write_text(json.dumps(SAVED[name] | changed), encoding="utf-8")
+    problem = encoding_setup.setup_problem(saved)
+    assert problem is not None and f"from the baseline's: {name} is missing or differs" in problem
+
+
+@pytest.mark.parametrize("content", [None, "[]", "{not json", "[" * 100_000])
+def test_a_model_with_missing_or_broken_modules_is_refused(saved: Path, content: str) -> None:
+    (saved / "modules.json").unlink()  # Without it, the library would pool in its own way.
+    if content is not None:
+        (saved / "modules.json").write_text(content, encoding="utf-8")
+    assert "modules.json" in str(encoding_setup.setup_problem(saved))
+
+
+def test_the_length_that_a_model_was_trained_at_may_differ() -> None:
+    def tokenizer(**given: Any) -> str:
+        content = {"model": {"vocab": {"gold": 1}}, "truncation": {"max_length": 256}} | given
+        return encoding_setup.digest("tokenizer.json", json.dumps(content).encode())
+
+    assert tokenizer() == tokenizer(truncation={"max_length": 128}) == tokenizer(truncation=None)
+    assert tokenizer() != tokenizer(model={"vocab": {"gold": 2}})
 
 
 # Where the champion fails.

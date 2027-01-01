@@ -30,6 +30,7 @@ from agentic_ml_team import cross_validation as cv
 from agentic_ml_team import jobs, neural, query_folds, thresholds
 from agentic_ml_team.beir_data import CORPUS
 from agentic_ml_team.encoders import Vectors, free_memory, rank
+from agentic_ml_team.encoding_setup import setup_problem
 from agentic_ml_team.evaluator import EvaluationError, cause_of
 from agentic_ml_team.execution import Executor, FitError
 from agentic_ml_team.frozen import development_folds, require_rules
@@ -242,7 +243,12 @@ def score_folds(
     ``files`` are its code and settings, without a seed, and ``package`` is its encoder package.
     ``limits`` is without the time limit, which follows from ``training``. A fit that fails, or that
     is cut off, raises ``FitError``; one that cannot be scored raises ``EvaluationError``.
+
+    Every experiment is scored in the same way: with mlteam's own ``encode.py``, and the start
+    model's pooling, prompts and tokenizer (``encoding_setup``).
     """
+    if (other := neural.encoder_problem(files)) is not None:
+        raise ScoringError(f"this experiment is not scored: {other}")
     with Session(engine, expire_on_commit=False) as session, session.begin():
         lock_run(session, run.id)
         rules = require_rules(session, run.data_hash)
@@ -278,7 +284,10 @@ def score_folds(
                 training, config_hash, experiment_id=experiment_id,
             )  # fmt: skip
         what = f"fold {fold + 1} with seed {seed}"
-        if (problem := neural.fit_problem(fit.output, training.time_limit_s)) is not None:
+        problem = neural.fit_problem(fit.output, training.time_limit_s) or setup_problem(
+            fit.output / "package"
+        )
+        if problem is not None:
             cv._record_failure(
                 engine, run, fit, Outcome.INVALID_PACKAGE, problem, f"its training {problem}"
             )
