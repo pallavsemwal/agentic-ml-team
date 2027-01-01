@@ -71,8 +71,15 @@ The code is in `src/agentic_ml_team/`. To follow a run, read `cli.py`, then `gra
 | `diagnostician.py` | The agent that reads their report and names likely causes |
 | `proposer.py` | The agent that turns the diagnosis into two or three proposals, knowing what was tried before |
 | `neural_changes.py`, `neural_brief.py` | For a retrieval run: what a proposal may change, and what agents are told |
+| `campaigns.py` | The tries of every campaign on the same data, which of them can be compared, and what became of each idea |
+| `digest.py` | What the proposer and the lead read before each pick: the digest of those tries, with the lessons, the recipe card and the slices |
+| `lessons.py`, `recipe.py`, `recipes/` | General lessons for every task, and the recipe card of each family of models. Only a person changes them |
+| `slices.py` | Fixed groups of development queries with their scores, and whether a proposal's prediction held |
+| `reflection.py` | Why a try lost: plain code where the records tell, else one call to the diagnostician |
+| `replay.py` | `mlteam replay-proposer`: asks the proposer again on a past campaign, with more context each time |
 | `policy.py` | Which proposals may run, and when the campaign ends |
 | `engineer.py` | The agent that writes a candidate's code. Tries it on a sample and repairs it |
+| `diff_check.py` | Flags what a candidate's code changed beyond its idea, before it trains. It stops nothing |
 | `neural_engineer.py` | How a candidate embedding model is built and tried |
 | `lead.py` | The agent that picks the next proposal from the policy's allowed list, nominates a live try, or stops. A fixed shadow rule picks too, and the notebook shows where they differ |
 | `acceptance.py` | Whether a proposal becomes the champion, and how a try is flagged. The deciding policy is swappable |

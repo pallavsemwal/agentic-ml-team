@@ -298,6 +298,34 @@ are kept. It pauses, with exit code 1, when:
 `mlteam status` lists what was tried and which experiment is the champion; `mlteam notebook show` has
 the reasons.
 
+#### What a campaign learns from
+
+Before each pick, the proposer and the lead read a digest of every campaign on the same data: what was
+tried, what the code really changed, the scores, and why each try ended. The data's hash decides what
+the same data is, so a campaign never sees anything of another dataset. An idea that an earlier
+campaign refuted is refused, unless the proposal says what is different this time. Ideas that lost for
+another reason, such as a bad learning rate or a bug, may be tried again.
+
+- **The diff check** compares the engineer's code with the code it started from, before it trains, and
+  flags what goes beyond the idea. It trains either way.
+- **The cause of a loss** is recorded once a try has lost. Where the records do not settle it, it is the
+  diagnostician's guess, marked as one. The acceptance rule and the critic do not read it.
+- **General lessons** (`lessons.py`) and **a recipe card** for each family of models
+  (`src/agentic_ml_team/recipes/`) hold for every dataset. Nothing adds to them by itself.
+- **For an embedding model**, the proposer also sees how fixed slices of the development queries score,
+  and predicts which one its change will move.
+
+To see what each of these is worth, ask the proposer again on a past retrieval campaign:
+
+```sh
+uv run mlteam replay-proposer <run> --data data/fiqa
+```
+
+It asks once with the digest alone, then adds the recipe card, the slices, and the causes of past
+losses. It counts how many ideas are close to an earlier one and what they cite. It costs money, so it
+shows an estimate and asks first, and it stops at `MLTEAM_REPLAY_CAP_USD`. It trains nothing, only reads
+the database, and writes to `runs/replays/`, which Git ignores.
+
 #### The leakage audit
 
 Before round 1, `mlteam improve` looks for columns that give the target away. Two checks flag them:
@@ -407,6 +435,12 @@ Git; never commit credentials.
 | `MLTEAM_N_FOLDS`, `MLTEAM_N_SEEDS`, `MLTEAM_GROUP_COLUMN` | Cross-validation, fixed when data is frozen. Defaults: 5 folds, 5 seeds, no group column (plain k-fold) |
 | `MLTEAM_CV_SEEDS` | How many of the frozen seeds a new run cross-validates with, from the first. Default: 5 |
 | `MLTEAM_NOTEBOOK_LIMIT` | The most entries `mlteam notebook search` shows, unless `--limit` says otherwise. Default: 50 |
+| `MLTEAM_NOTEBOOK_SCOPE` | What a campaign learns from: `dataset`, every campaign on the same data (default), or `run`, only its own. Fixed when the campaign begins. |
+| `MLTEAM_DIGEST_CHARACTERS`, `MLTEAM_DIGEST_CODE_LINES` | The most characters that the digest of the dataset's notebook may take, and the most changed lines of each try in it. Defaults: 30000 and 20. |
+| `MLTEAM_RECIPE_CHARACTERS` | The most characters that the recipe card may take. Default: 8000 |
+| `MLTEAM_DUPLICATE_SIMILARITY` | How similar two ideas in words are at least, from 0 to 1, for the lead to be told. Default: 0.36 |
+| `MLTEAM_SLICE_SHARE` | How large a part of the development queries each slice has, such as the longest. Default: 0.25 |
+| `MLTEAM_REFLECT_NOISE`, `MLTEAM_REFLECT_DIFF_CHARACTERS` | A loss is put down to measurement if a gain that counts is within so many standard errors, and the most of the code's diff that the diagnostician reads. Defaults: 2 and 12000. |
 | `MLTEAM_MAX_PROPOSALS`, `MLTEAM_NO_PROGRESS_LIMIT`, `MLTEAM_MAX_REFUSALS*` | When a campaign of proposals ends. Defaults: 10 proposals, 5 rounds, 3 refused repeats in a row and 10 in all. |
 | `MLTEAM_MIN_GAIN`, `MLTEAM_GUARD_HARD_LIMITS` | The smallest gain worth accepting, and the most each guard metric may get worse (`accuracy=0.01`). Unset: from the [dataset's measured noise](#improving-the-champion). |
 | `MLTEAM_THRESHOLD_MULTIPLIER`, `MLTEAM_THRESHOLD_FLOOR` | How those two are measured: this many times the seed noise, and at least the floor. Defaults: 3 and 0.0005. A dataset keeps the values it was measured with. |
@@ -423,10 +457,12 @@ Git; never commit credentials.
 | `ANTHROPIC_API_KEY` | Claude. Optional after `ant auth login` |
 | `MLTEAM_DIAGNOSE_*` | What `mlteam diagnose` looks for and reports. See `.env.example` |
 | `MLTEAM_PROPOSE_MIN`, `MLTEAM_PROPOSE_MAX` | How many proposals the proposer hands back at a time. Defaults: 2 and 3. |
+| `MLTEAM_REPLAY_IDEAS`, `MLTEAM_REPLAY_CAP_USD` | For `mlteam replay-proposer`: how many ideas it asks for at a time, and its own spend limit. Defaults: 5 and 3. |
 | `MLTEAM_PROPOSE_MODEL` | The model for the proposer, like the agents' models below. |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL`, `MLTEAM_DIAGNOSE_MODEL`, `MLTEAM_CRITIQUE_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
 | `MLTEAM_AUDIT_SOLO_SHARE` | How much of the baseline's gain a column may reach alone before [the leakage audit](#the-leakage-audit) flags it. Default: 0.8 |
 | `MLTEAM_AUDIT_MODEL` | The same for the leakage auditor. Default: the critic's model |
+| `MLTEAM_DIFF_CHECK_MODEL` | The same for the diff check. Default: the critic's model |
 | `MLTEAM_LEAD_MODEL` | The same for the lead, which picks the next proposal. |
 | `MLTEAM_BUILD_*` | How the ML engineer tries a candidate's code on a sample, and how often it may repair it. See `.env.example`. |
 | `MLTEAM_DETECT_MODEL`, `MLTEAM_BASELINE_MODEL`, `MLTEAM_DIAGNOSE_MODEL`, `MLTEAM_CRITIQUE_MODEL`, `MLTEAM_ENGINEER_MODEL` | The model for each agent, as `anthropic:<model>` or `openai:<model>`. Without a provider it is a Claude model. Default: `claude-sonnet-5-5` |
