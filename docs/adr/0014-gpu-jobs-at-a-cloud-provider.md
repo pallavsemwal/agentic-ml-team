@@ -17,3 +17,13 @@ Why Modal first: a Python job API, a network block for each job, and $30 of free
 Trade-off: scoring takes about half of a fit's time and still needs the local GPU, so a campaign is not freed from this machine. Moving it is a ticket of its own.
 Trade-off: uploads happen while the run is locked, as every start does, so the first job of a dataset or model holds other commands up for as long as the upload takes.
 Trade-off: CI has no Modal account. `mlteam gpu-check --on modal` is the real test, and the operator runs it.
+
+## Kaggle and RunPod (checked Jan 1, 2027)
+
+**Kaggle is not built.** Its API can do most of it: push a private job with the internet off and a time limit, read its state, and fetch its output. But jobs are not reliably started.
+
+- In a [thread on Kaggle's forum](https://www.kaggle.com/discussions/product-feedback/760923) from about the start of December 2026, several users report GPU jobs queued for hours or days with their whole quota unused, some of them pushed through the API. It shows no answer from Kaggle and no fix.
+- The free GPU is now two T4s: the API's own tool warns that the P100 is retired. Our training computes in bfloat16, which a T4 has no hardware for, so the recipe itself would have to change.
+- Its [quota](https://www.kaggle.com/docs/efficient-gpu-usage) is 30 hours a week, sometimes more, with [12 hours for one session](https://www.kaggle.com/docs/notebooks). Its [terms](https://www.kaggle.com/terms) allow personal, non-commercial use and one account for each person.
+
+**RunPod is not built yet.** Its documentation ([creating a Pod](https://docs.runpod.io/api-reference-v2/pods/create-a-pod), [security](https://docs.runpod.io/references/security-and-compliance)) shows no way to block a Pod's outgoing network. FiQA's answers are public, so code that an agent wrote could fetch them, and its scores would mean nothing. It needs a decision first.
