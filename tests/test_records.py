@@ -139,10 +139,12 @@ def test_recording_changes_nothing_that_the_loop_decides(
     )
     ours = [call for call in calls if call["round"] == 1]
     assert sorted(call["name"] for call in ours) == [
-        "build", "build", "critique", "diagnose", "lead", "propose",
+        "build", "build", "build", "critique", "diagnose", "lead", "propose",
     ]  # fmt: skip
     assert all(len(call["prompt"]) <= 400 and call["reasoning"] == "Hm." for call in ours)
     assert not [call for call in ours if KEY in call["prompt"] + call["reply"]]
+    # Of the build, one is the diff check.
+    assert [call["agent"] for call in ours].count("diff checker") == 1
     # The agents got it all, the odd text included.
     assert any(KEY in prompt for prompt in asked)
     assert max(map(len, asked)) > 1000

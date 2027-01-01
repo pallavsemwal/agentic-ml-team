@@ -94,8 +94,10 @@ def test_a_diff_check_that_fails_stops_nothing(bench: Bench, bad: Reply) -> None
 
 
 def second_campaign(bench: Bench) -> Bench:  # noqa: F811
-    """The same bench with a new run on the same data."""
-    result = mlteam("run", "--data", str(bench.data), "--brief", "Predict survival again")
+    """The same bench with a new run on the same data and with the same baseline."""
+    choice = {"preset": "medium_quality", "time_limit_s": 60, "drop_columns": [], "reason": "r"}
+    bench.claude.script("baseline", Reply(choice))
+    result = mlteam("run", "--data", str(bench.data), "--brief", "Predict survival", "--seed", "7")
     assert result.exit_code == 0, result.output
     [run] = [r for r in bench.query("SELECT * FROM runs") if str(r["id"]) != bench.run_id]
     bench.run_id, bench.key = str(run["id"]), run["run_key"]
@@ -281,7 +283,10 @@ def test_a_loss_gets_its_cause_from_evidence_by_slice(campaign: Lab) -> None:
 
 
 def everything(lab: Lab) -> dict[str, int]:  # noqa: F811
-    tables = query(lab.db, "SELECT relname FROM pg_stat_user_tables ORDER BY relname")
+    tables = query(
+        lab.db,
+        "SELECT relname FROM pg_stat_user_tables WHERE schemaname = 'public' ORDER BY relname",
+    )
     return {
         row["relname"]: query(lab.db, f"SELECT count(*) AS n FROM {row['relname']}")[0]["n"]
         for row in tables
@@ -346,7 +351,7 @@ def test_a_replay_stops_at_its_own_limit(campaign: Lab, monkeypatch: pytest.Monk
     monkeypatch.setenv("MLTEAM_REPLAY_IDEAS", "2")
     monkeypatch.setenv("MLTEAM_REPLAY_CAP_USD", "1")
     costly = proposed_neural(MINED, LONGER)
-    costly.input_tokens = 300_000  # About a dollar.
+    costly.input_tokens = 450_000  # Nearly all of it.
     campaign.claude.script("propose", costly)
     spent = query(campaign.db, "SELECT cost_usd FROM runs")
 

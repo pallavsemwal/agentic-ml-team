@@ -396,7 +396,7 @@ def test_a_result_that_cannot_be_compared_is_named_without_its_numbers(book: Not
     assert kept.details["idea_status"] == "refuted"
 
 
-@pytest.mark.parametrize("characters", [2_000, 4_000, 8_000])
+@pytest.mark.parametrize("characters", [2_000, 3_000, 4_000])
 def test_the_digest_keeps_to_its_size_and_says_what_it_leaves_out(
     book: Notebook, characters: int
 ) -> None:

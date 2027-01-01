@@ -540,7 +540,8 @@ def _require_same(state: dict[str, Any], now: dict[str, Any]) -> None:
     else:
         # It kept only the criteria, which do not say if a limit was measured or set. Before round 1
         # none was used, so any may be set. After it, one that is set now must be the one in use.
-        before = dict(state["criteria"])
+        # Nor was there a choice of notebook then.
+        before = {n: v for n, v in state["criteria"].items() if n != "notebook_scope"}
         if not begun or now["min_gain"] is None:
             before["min_gain"] = now["min_gain"]
         limits = before["guard_hard_limits"]
