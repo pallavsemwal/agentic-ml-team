@@ -249,7 +249,7 @@ def page_shows_the_folds(run_id: UUID) -> None:
     page = tab(run_id, "folds")
     assert page["summary"]["champion"] == 1  # This baseline is champion 1 of the run.
     noise = page["summary"]["noise"]
-    assert [one["label"].capitalize() for one in noise] == ["Log loss", "Brier", "Accuracy"]
+    assert [one["label"] for one in noise] == ["Log loss", "Brier", "Accuracy"]
     assert all(one["seed_noise"] is not None for one in noise)
     fits = page["fits"]
     assert [(fit["seed"], fit["fold"]) for fit in fits] == [(0, 1), (0, 2), (1, 1), (1, 2)]

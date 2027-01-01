@@ -1,4 +1,9 @@
-"""The datasets, and what was done on each, over all of its runs."""
+"""The datasets, and what was done on each, over all of its runs.
+
+Two runs are on the same data if its hash is the same. The name that they were given does not count,
+as the same data was recorded under two names. Such data is listed once, under its newest name, and
+every name leads to it.
+"""
 
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
@@ -7,7 +12,7 @@ from uuid import UUID
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import notebook
+from agentic_ml_team import campaigns, notebook
 from agentic_ml_team.store import (
     Attempt,
     Champion,
@@ -26,19 +31,56 @@ from agentic_ml_team.ui.rounds import proposal_name
 from agentic_ml_team.ui.views import Json, label
 
 
+def on_dataset(
+    rows: Iterable[queries.RunRow], name: str, version: str | None = None
+) -> list[queries.RunRow]:
+    """The runs on the data that has the name, those under another name too."""
+    rows = list(rows)
+    data = {
+        row.run.data_hash
+        for row in rows
+        if row.dataset.partition("@")[0] == name
+        and version in (None, row.dataset.partition("@")[2])
+    }
+    return [row for row in rows if row.run.data_hash in data]
+
+
+def _newest_names(rows: Iterable[queries.RunRow]) -> dict[str, list[str]]:
+    """The names of each data hash, the newest first. ``rows`` are newest first."""
+    found: dict[str, list[str]] = {}
+    for row in rows:
+        names = found.setdefault(row.run.data_hash, [])
+        if (name := row.dataset.partition("@")[0]) not in names:
+            names.append(name)
+    return found
+
+
+def dataset(engine: Engine, rows: Sequence[queries.RunRow], name: str) -> Json:
+    """One dataset under the name that was asked for, with every version in ``rows``."""
+    found = datasets(engine, rows)
+    versions = [version for one in found for version in one["versions"]]
+    others = {other for one in found for other in (one["name"], *one["also"])} - {name}
+    return {"name": name, "also": sorted(others), "versions": versions}
+
+
 def datasets(engine: Engine, rows: Sequence[queries.RunRow]) -> list[Json]:
     """Every dataset with a run, and its versions. Those with the newest run come first."""
     with Session(engine) as session:
         tried = _tries_by_run(session)
         rules = {one.data_hash: one for one in session.scalars(select(EvaluationRules))}
         opened = {one.data_hash: one.opened_at for one in session.scalars(select(Opening))}
+    names = _newest_names(rows)
     found: dict[str, dict[str, list[queries.RunRow]]] = {}
     for row in rows:  # Newest first.
-        name, _, version = row.dataset.partition("@")
+        name, version = names[row.run.data_hash][0], row.dataset.partition("@")[2]
         found.setdefault(name, {}).setdefault(version, []).append(row)
     return [
         {
             "name": name,
+            "also": sorted(
+                {other for runs in versions.values() for other in names[runs[0].run.data_hash]}
+                - {name}
+            ),
             "versions": [
                 {
                     "version": version,
@@ -80,11 +122,11 @@ def rules_row(rules: EvaluationRules | None) -> Json | None:
     }
 
 
-def version(engine: Engine, rows: Sequence[queries.RunRow]) -> Json:
+def version(engine: Engine, rows: Sequence[queries.RunRow], name: str) -> Json:
     """One version of a dataset: its rules, its runs, and whether its test set was opened."""
     data_hash = rows[0].run.data_hash
     ids = [row.run.id for row in rows]
-    name, _, short = rows[0].dataset.partition("@")
+    short = rows[0].dataset.partition("@")[2]
     with Session(engine) as session:
         tried = _tries_by_run(session)
         proposed = session.execute(
@@ -121,6 +163,7 @@ def version(engine: Engine, rows: Sequence[queries.RunRow]) -> Json:
     keys = {row.run.id: row.run.run_key for row in rows}
     return {
         "name": name,
+        "also": [one for one in _newest_names(rows)[data_hash] if one != name],
         "version": short,
         "data_hash": data_hash,
         "rules": rules_row(rules),
@@ -158,7 +201,8 @@ def version(engine: Engine, rows: Sequence[queries.RunRow]) -> Json:
 def history(engine: Engine, rows: Sequence[queries.RunRow]) -> Json:
     """Every idea that any run on the dataset had, newest first, with what came of it.
 
-    ``assessment`` says why it lost and where that leaves the idea, and ``flagged`` how many places
+    ``assessment`` says why it lost and where that leaves the idea, as the newest campaign on the
+    same data sees it, and ``flagged`` how many places
     of its code the diff check flagged. Each is None for a try that has none recorded.
     """
     runs = {row.run.id: row for row in rows}
@@ -193,6 +237,14 @@ def history(engine: Engine, rows: Sequence[queries.RunRow]) -> Json:
                 select(Experiment.id, Experiment.run_id).where(Experiment.run_id.in_(runs))
             )
         }
+        alike: dict[str, list[queries.RunRow]] = {}
+        for row in rows:
+            alike.setdefault(row.run.data_hash, []).append(row)
+        judged = {
+            experiment_id: one
+            for mine in alike.values()
+            for experiment_id, one in queries.judged_in(session, mine).items()
+        }
     metrics = {run_id: _metric(run_id, entries, owners) for run_id in runs}
     notes: dict[UUID, list[NotebookEntry]] = {run_id: [] for run_id in runs}
     for entry in sorted((one for found in entries.values() for one in found), key=lambda e: e.id):
@@ -214,6 +266,7 @@ def history(engine: Engine, rows: Sequence[queries.RunRow]) -> Json:
                 metrics[record.run_id],
                 refusals.get((record.run_id, proposal_name(record))),
                 None if experiment is None else costs.get(experiment.id, 0.0),
+                None if experiment is None else judged.get(experiment.id),
             )
             for record, experiment in proposals
         ]
@@ -241,6 +294,7 @@ def _tried(
     metric: str,
     refused: str | None,
     cost: float | None,
+    judged: campaigns.Judged | None,
 ) -> Json:
     ruled = [entry for entry in entries if entry.step == "decide"]
     gains: Mapping[str, Any] = ruled[-1].details.get("gains", {}) if ruled else {}
@@ -272,7 +326,7 @@ def _tried(
             for name, gain in gains.items()
             if name != metric
         ],
-        "assessment": judgements.assessment(entries),
+        "assessment": judgements.judged(entries, judged),
         "prediction": judgements.prediction(notes, proposal_name(record)),
         "duplicates": judgements.duplicates(notes, proposal_name(record)),
         "flagged": None if check is None or not check.checked else len(check.flagged),

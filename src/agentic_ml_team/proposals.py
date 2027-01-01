@@ -17,6 +17,19 @@ words (``near_repeats``). Like exact ones, they are of proposals to the same cha
 may work on another. A change in words that was accepted is the exception: every later champion has
 it. ``ideas`` lists what a new proposal is compared with, for the proposer.
 
+**The dataset's notebook** (#202, #203). If the run goes by it, one check compares each new proposal
+with every proposal on the same data, of all campaigns (``_matches``). Two changes are compared by
+what each does to its own champion:
+
+- It repeats a *refuted* idea of another campaign, exactly or nearly: refused, on whichever
+  champion, unless the proposal says what is ``different`` this time. That claim is kept with the
+  proposal, for the lead and the critic.
+- It repeats what this campaign refuted, tries or has in its queue: refused as above. A *confounded*
+  idea of this campaign is open again, as its loss was not the idea's (``campaigns.Judged``).
+- Any other close match is let through. The lead is told.
+
+What was found is in the lab notebook for each proposal, in the step ``duplicate_check``.
+
 **Records.** ``record`` writes a reply's proposals to Postgres and refuses the repeats, and
 ``refusals`` counts them from there, so the counters survive a restart. Each refusal is in the lab
 notebook, on the champion that it would have changed. ``policy`` says what the counts lead to.
@@ -26,8 +39,9 @@ Whatever starts a proposal's experiment must set its ``experiment_id`` in the sa
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import ROUND_UP, Decimal
 from enum import StrEnum
 from typing import Annotated, Any, Literal, overload
@@ -37,8 +51,9 @@ from pydantic import ConfigDict, Field, model_validator
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
-from agentic_ml_team import near_repeats, neural_changes, notebook
+from agentic_ml_team import campaigns, near_repeats, neural_changes, notebook
 from agentic_ml_team.baseline import Options
+from agentic_ml_team.campaigns import UNTESTED, IdeaStatus, PastTry
 from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.neural_changes import NeuralChange, NeuralConfig, NeuralOtherChange
 from agentic_ml_team.replies import LONGEST_REASON as LONGEST_REASON
@@ -52,6 +67,7 @@ from agentic_ml_team.store import (
     Experiment,
     JobSplit,
     LogicalJob,
+    NotebookEntry,
     Outcome,
     ProposalRecord,
     Run,
@@ -281,6 +297,14 @@ class Draft(Strict):
     disproof: Text
     # The diagnosis's findings that it aims at, such as F1. May be empty.
     finding_ids: list[str]
+    # What is new about it, if an earlier campaign on the data refuted the same or nearly the same
+    # change. ``record`` keeps it only then.
+    different: Reason | None = None
+    # What it predicts: the slice of ``slices`` that its change moves, and which way.
+    slice: str | None = None
+    direction: Literal["up", "down"] | None = None
+    # What it goes by: lines of the recipe card, slices and tries of the dataset's notebook.
+    cites: list[str] = Field(default_factory=list)
 
     @property
     def explanation_open(self) -> bool:
@@ -408,7 +432,8 @@ class Proposal:
     fingerprint: str | None
     cost_usd: Decimal
     gated_actions: frozenset[GatedAction] = frozenset()
-    # The earlier proposal it repeats, exactly or nearly. It is then refused for good.
+    # The earlier proposal it repeats, exactly or nearly: P1, or P1 of campaign 2f8aa671 if that is
+    # another run's. It is then refused for good.
     repeats: str | None = None
 
 
@@ -504,21 +529,25 @@ def fingerprint(draft: Draft, parent: Parent, rules: AnyRules) -> str | None:
     after = apply(draft, parent, rules)
     before = parent.config
     if isinstance(after, NeuralConfig):
-        effective = after.model_dump()
-        changed = {name: v for name, v in effective.items() if v != getattr(before, name)}
-        return _digest(draft, parent, changed, effective)
+        return _digest(draft, parent, _changed(after, before), after.model_dump())
     assert isinstance(before, Config)
-    # In normal form, the change is what differs between the two configurations. Names of new
-    # features are left out: they say nothing about the change.
-    new = [value for name, value in after.features.items() if before.features.get(name) != value]
+    effective = after.model_dump(exclude={"features"})
+    effective["features"] = _sorted(list(after.features.values()))
+    return _digest(draft, parent, _changed(after, before), effective)
+
+
+def _changed(after: AnyConfig, before: AnyConfig) -> dict[str, Any]:
+    """The change in normal form: what differs between the two configurations. Names of new features
+    are left out, as they say nothing about the change.
+    """
     changed = {
         name: value
         for name, value in after.model_dump(exclude={"features"}).items()
-        if value != getattr(before, name)
+        if value != getattr(before, name, None)
     }
-    effective = after.model_dump(exclude={"features"})
-    effective["features"] = _sorted(list(after.features.values()))
-    return _digest(draft, parent, {**changed, "features": _sorted(new)}, effective)
+    if isinstance(after, Config) and isinstance(before, Config):
+        changed["features"] = _made(after, before)["features"]
+    return changed
 
 
 def _digest(draft: Draft, parent: Parent, change: dict[str, Any], effective: dict[str, Any]) -> str:
@@ -607,16 +636,9 @@ def _sorted(values: list[Any]) -> list[Any]:
 # As exact as Postgres keeps an amount.
 _USD = Decimal("0.000001")
 
-# How an experiment ends without having tested its idea (planning doc 8.3).
-_UNTESTED = (
-    Outcome.IMPLEMENTATION_FAILED,
-    Outcome.INVALID_PACKAGE,
-    Outcome.INFRASTRUCTURE_FAILED,
-    Outcome.EVALUATION_FAILED,
-    Outcome.UNDETERMINED,
-    Outcome.CANCELLED,
-    Outcome.STOPPED,
-)
+# The steps of the lab notebook entries on what a proposal predicts, and on what it is close to.
+PREDICT = "prediction"
+DUPLICATES = "duplicate_check"
 
 
 @dataclass(frozen=True)
@@ -689,13 +711,15 @@ def record(
     turn: int,
     rules: AnyRules,
     price: Callable[[Any], Decimal],
+    close_at: float | None = None,
 ) -> list[Proposal]:
     """Record one reply's proposals, in order, and refuse those that repeat an earlier one, exactly
     or nearly.
 
     ``round`` counts the campaign's rounds from 1, and ``turn`` how often proposals were asked for
     in the round. A turn is recorded once: a step that is resumed after it was recorded gets what
-    it recorded. ``price`` gives what evaluating a configuration costs.
+    it recorded. ``price`` gives what evaluating a configuration costs. With ``close_at``, each is
+    compared with the dataset's whole notebook, and that is how similar a close match is in words.
 
     Raises ValueError, having written nothing, if a draft does not pass ``check``.
     """
@@ -708,12 +732,23 @@ def record(
     last = session.scalar(
         select(func.max(ProposalRecord.number)).where(ProposalRecord.run_id == run_id)
     )
+    whole = close_at is not None
+    known = _known(session, run) if whole else []
+    again = reopened(session, run) if whole else frozenset()
     made_of = zip(drafts, bases, configs, strict=True)
     for number, (draft, base, config) in enumerate(made_of, (last or 0) + 1):
         key = fingerprint(draft, base, rules)
-        repeated, why = None if key is None else _find_repeated(session, run_id, key), None
+        repeated, why = None if key is None else _find_repeated(session, run_id, key, again), None
         if repeated is None:
-            repeated, why = _find_nearly_repeated(session, run_id, draft, config, base)
+            repeated, why = _find_nearly_repeated(session, run_id, draft, config, base, again)
+        matches: list[Match] = []
+        past, different = None, None
+        if close_at is not None:
+            matches = _matches(draft, config, base.config, known, close_at)
+            if repeated is None and (found := _refuted_before(matches, run_id)) is not None:
+                past, why, different = found.known.past, found.why, draft.different
+                repeated = found.known.record if different is None else None
+        kept = draft.model_copy(update={"different": different})
         row = ProposalRecord(
             id=uuid4(),
             run_id=run_id,
@@ -724,7 +759,7 @@ def record(
             base_id=None if base is parent else base.experiment_id,
             type=draft.change.type,
             hypothesis=draft.hypothesis,
-            draft=draft.model_dump(include=set(Draft.model_fields)),
+            draft=stored_form(kept),
             config=config.model_dump(),
             fingerprint=key,
             cost_usd=price(config).quantize(_USD, ROUND_UP),
@@ -734,7 +769,14 @@ def record(
         session.add(row)
         session.flush()
         if repeated is not None:
-            _note_refusal(session, row, repeated, why)
+            _note_refusal(session, row, repeated, why, past)
+        elif past is not None:
+            _note_let_through(session, row, past, why, different)
+        if whole:
+            _note_matches(session, row, matches)
+            _note_prediction(session, row)
+            if repeated is None:
+                known.append(_Known(row, run, base.config, "untested", None))
     made = recorded(session, run_id, round=round, turn=turn)
     reasons = {
         proposal.id: draft.reason
@@ -752,6 +794,15 @@ def record(
             details={"round": round, "turn": turn, "reasons": reasons},
         )
     return made
+
+
+def stored_form(draft: Draft) -> dict[str, Any]:
+    """What is kept of a draft and shown to the lead. ``different`` is there only if it counted, and
+    what only a campaign with its dataset's notebook has is left out if it is empty.
+    """
+    kept = draft.model_dump(mode="json", include=set(Draft.model_fields))
+    optional = ("different", "slice", "direction", "cites")
+    return {name: value for name, value in kept.items() if name not in optional or value}
 
 
 def recorded(session: Session, run_id: UUID, *, round: int, turn: int) -> list[Proposal]:
@@ -794,7 +845,8 @@ def still_open(session: Session, run_id: UUID) -> list[Proposal]:
 def as_proposal(session: Session, row: ProposalRecord) -> Proposal:
     repeated = None
     if row.repeats_id is not None:
-        repeated = _name(session.get_one(ProposalRecord, row.repeats_id))
+        earlier = session.get_one(ProposalRecord, row.repeats_id)
+        repeated = name_for(session, earlier, row.run_id)
     gated = frozenset(GatedAction(action) for action in row.gated_actions)
     return Proposal(_name(row), row.fingerprint, row.cost_usd, gated, repeated)
 
@@ -835,17 +887,22 @@ def _standing(run_id: UUID) -> Select[ProposalRecord, Outcome | None]:
         .where(
             ProposalRecord.run_id == run_id,
             ProposalRecord.repeats_id.is_(None),
-            or_(Experiment.id.is_(None), Experiment.status.not_in(_UNTESTED)),
+            or_(Experiment.id.is_(None), Experiment.status.not_in(UNTESTED)),
         )
         .order_by(ProposalRecord.number)
     )
 
 
-def _find_repeated(session: Session, run_id: UUID, key: str) -> ProposalRecord | None:
-    """The first proposal with the fingerprint that was let through and was tested, or may be."""
-    same = _standing(run_id).where(ProposalRecord.fingerprint == key).limit(1)
-    found: ProposalRecord | None = session.scalar(same)
-    return found
+def _find_repeated(
+    session: Session, run_id: UUID, key: str, again: Collection[UUID]
+) -> ProposalRecord | None:
+    """The first proposal with the fingerprint that was let through and was tested, or may be. Those
+    whose experiments are in ``again`` are open once more.
+    """
+    for row, _ in session.execute(_standing(run_id).where(ProposalRecord.fingerprint == key)):
+        if row.experiment_id not in again:
+            return row
+    return None
 
 
 def _find_nearly_repeated(
@@ -854,38 +911,248 @@ def _find_nearly_repeated(
     draft: Draft,
     config: AnyConfig,
     parent: Parent,
+    again: Collection[UUID],
 ) -> tuple[ProposalRecord | None, str | None]:
     """The first such proposal that the draft nearly repeats, and why it counts as the same."""
+    in_words = isinstance(draft.change, OtherChange | NeuralOtherChange)
     same_type = _standing(run_id).where(ProposalRecord.type == draft.change.type)
     for row, status in session.execute(same_type):
+        if row.experiment_id in again:
+            continue
         same_champion = built_on(row) == parent.experiment_id
-        why = None
-        if isinstance(config, NeuralConfig):
-            in_words = isinstance(draft.change, NeuralOtherChange)
-            if same_champion or (in_words and status == Outcome.ACCEPTED):
-                earlier_after = read_config(row.config)
-                assert isinstance(earlier_after, NeuralConfig)
-                earlier_change = NeuralDraft.model_validate(row.draft).change
-                why = neural_changes.why_near(draft.change, config, earlier_change, earlier_after)
-        elif isinstance(draft.change, OtherChange):
-            if same_champion or status == Outcome.ACCEPTED:
-                earlier = OtherChange.model_validate(row.draft["change"])
-                why = near_repeats.why_words(
-                    (draft.change.description, draft.change.columns),
-                    (earlier.description, earlier.columns),
-                )
-        elif same_champion:
-            before = Config.model_validate(row.config)
-            if isinstance(draft.change, FeatureChange):
-                made, earlier_made = (_made(after, parent.table) for after in (config, before))
-                why = near_repeats.why_features(made, earlier_made)
-            elif isinstance(draft.change, SettingsChange):
-                why = near_repeats.why_settings(
-                    (config.preset, config.time_limit_s), (before.preset, before.time_limit_s)
-                )
-        if why is not None:
+        if not (same_champion or (in_words and status == Outcome.ACCEPTED)):
+            continue
+        if why := _why_near(draft, config, parent.config, row, parent.config):
             return row, why
     return None, None
+
+
+def _why_near(
+    draft: Draft,
+    after: AnyConfig,
+    before: AnyConfig,
+    row: ProposalRecord,
+    row_before: AnyConfig,
+) -> str | None:
+    """Why the draft nearly repeats ``row``, which is of its type, or None. Each leads from its own
+    ``before`` to its own configuration. Those are the same if both change one champion.
+    """
+    change, row_after = draft.change, read_config(row.config)
+    if isinstance(after, NeuralConfig):
+        assert isinstance(row_after, NeuralConfig)
+        earlier = NeuralDraft.model_validate(row.draft).change
+        if before == row_before or isinstance(change, NeuralOtherChange):
+            return neural_changes.why_near(change, after, earlier, row_after)
+        return near_repeats.why_close(_changed(after, before), _changed(row_after, row_before))
+    if isinstance(change, OtherChange):
+        earlier_words = OtherChange.model_validate(row.draft["change"])
+        return near_repeats.why_words(
+            (change.description, change.columns),
+            (earlier_words.description, earlier_words.columns),
+        )
+    assert isinstance(before, Config)
+    assert isinstance(row_after, Config) and isinstance(row_before, Config)
+    if isinstance(change, FeatureChange):
+        return near_repeats.why_features(_made(after, before), _made(row_after, row_before))
+    if isinstance(change, SettingsChange):
+        return near_repeats.why_settings(
+            (after.preset, after.time_limit_s), (row_after.preset, row_after.time_limit_s)
+        )
+    return None
+
+
+# The dataset's notebook.
+
+
+@dataclass(frozen=True)
+class _Known:
+    """A proposal on the same data, of any campaign."""
+
+    record: ProposalRecord
+    run: Run
+    # The configuration that it changed.
+    before: AnyConfig
+    status: IdeaStatus
+    # None if it never became an experiment.
+    past: PastTry | None
+
+
+@dataclass(frozen=True)
+class Match:
+    """A known proposal that a new one is close to."""
+
+    known: _Known
+    similarity: float
+    # Whether it is the same idea, exactly or nearly, and not only close to it.
+    repeats: bool
+    # Why it counts as the same. None if it is the same change, or only close.
+    why: str | None
+
+
+def _known(session: Session, run: Run, *, until: datetime | None = None) -> list[_Known]:
+    """All but the refused ones, which repeat another, and the leakage audit's, in round 0."""
+    runs = {one.id: one for one in campaigns.runs_on_the_data(session, run, until=until)}
+    tried = {past.record.id: past for past in campaigns.tries(session, run, until=until)}
+    rows = session.scalars(
+        select(ProposalRecord).where(
+            ProposalRecord.run_id.in_(runs),
+            ProposalRecord.round >= 1,
+            ProposalRecord.repeats_id.is_(None),
+        )
+    ).all()
+    order = {run_id: number for number, run_id in enumerate(runs)}
+    configs: dict[UUID, AnyConfig] = {}
+    found = []
+    for row in sorted(rows, key=lambda row: (order[row.run_id], row.number)):
+        base = built_on(row)
+        if base not in configs:
+            configs[base] = config_of(session, runs[row.run_id], base)
+        past = tried.get(row.id)
+        status: IdeaStatus = "untested" if past is None else past.judged.status
+        found.append(_Known(row, runs[row.run_id], configs[base], status, past))
+    return found
+
+
+def _matches(
+    draft: Draft, after: AnyConfig, before: AnyConfig, known: Sequence[_Known], close_at: float
+) -> list[Match]:
+    """The known proposals that the draft repeats or is close to, the most similar first."""
+    alike = [one for one in known if one.record.type == draft.change.type]
+    in_words = isinstance(draft.change, OtherChange | NeuralOtherChange)
+    change = _changed(after, before)
+    scores = near_repeats.similarities(
+        _in_words(draft.change.model_dump(mode="json")),
+        [_in_words(one.record.draft["change"]) for one in alike],
+    )
+    found = []
+    for one, similarity in zip(alike, scores, strict=True):
+        theirs = _changed(read_config(one.record.config), one.before)
+        if not in_words and _canonical(theirs) == _canonical(change):
+            found.append(Match(one, 1.0, True, None))
+        elif why := _why_near(draft, after, before, one.record, one.before):
+            found.append(Match(one, similarity, True, why))
+        elif (
+            similarity >= close_at
+            if in_words
+            else near_repeats.same_but_for_numbers(change, theirs)
+        ):
+            found.append(Match(one, similarity, False, None))
+    # Of equals the latest first, as the sort keeps their order.
+    return sorted(reversed(found), key=lambda match: (not match.repeats, -match.similarity))
+
+
+def _in_words(change: Mapping[str, Any]) -> str:
+    if change["type"] == "other":
+        return str(change["description"])
+    return " ".join(re.findall(r"[\w.-]+", _canonical({**change, "type": None})))
+
+
+def _refuted_before(matches: Sequence[Match], run_id: UUID) -> Match | None:
+    """The refuted idea of another campaign that is repeated, if any. An exact repeat comes first,
+    as it says more.
+    """
+    found = [
+        one
+        for one in matches
+        if one.repeats and one.known.status == "refuted" and one.known.run.id != run_id
+    ]
+    return min(found, key=lambda one: one.why is not None, default=None)
+
+
+def compare(
+    session: Session, run: Run, draft: Draft, rules: AnyRules, close_at: float, until: datetime
+) -> tuple[list[Match], bool]:
+    """What a draft is close to in the notebook of the run's dataset, and whether it would be
+    refused. Writes nothing: for a replay of a campaign. ``until`` leaves out the runs that began
+    later.
+    """
+    base = base_of(draft, load_parent(session, run), rules)
+    config = apply(draft, base, rules)
+    matches = _matches(draft, config, base.config, _known(session, run, until=until), close_at)
+    return matches, any(one.repeats and one.known.status == "refuted" for one in matches)
+
+
+def _note_matches(session: Session, row: ProposalRecord, matches: Sequence[Match]) -> None:
+    told = [
+        f"{name_for(session, one.known.record, row.run_id)} (similarity {one.similarity:g}, "
+        f"{one.known.status})"
+        for one in matches
+    ]
+    what = f"is close to {', '.join(told)}" if told else "is close to no earlier proposal"
+    notebook.record(
+        session,
+        row.parent_id,
+        notebook.EntryKind.RESULT,
+        DUPLICATES,
+        f"{_name(row)} {what} on this dataset",
+        details={
+            "proposal": _name(row),
+            "flagged": bool(matches),
+            "matches": [
+                {
+                    "run": str(one.known.run.id),
+                    "proposal": _name(one.known.record),
+                    "similarity": one.similarity,
+                    "idea_status": one.known.status,
+                }
+                for one in matches
+            ],
+        },
+    )
+
+
+def _note_prediction(session: Session, row: ProposalRecord) -> None:
+    """What it predicts, where its refusal would be too: it has no experiment yet. ``slices`` says
+    later what became of it.
+    """
+    name, direction = row.draft.get("slice"), row.draft.get("direction")
+    if name is None or direction is None:
+        return
+    cites = row.draft.get("cites", [])
+    because = f". It goes by {', '.join(cites)}" if cites else ""
+    notebook.record(
+        session,
+        row.parent_id,
+        notebook.EntryKind.HYPOTHESIS,
+        PREDICT,
+        f"{_name(row)} predicts that {name} goes {direction}{because}",
+        details={
+            "proposal": _name(row),
+            "slice": name,
+            "direction": direction,
+            "cites": cites,
+        },
+    )
+
+
+def close_matches(session: Session, run_id: UUID) -> dict[str, list[dict[str, Any]]]:
+    """For the lead, by proposal ID: what each of the run's proposals is close to."""
+    entries = session.scalars(
+        select(NotebookEntry.details)
+        .join(Experiment, Experiment.id == NotebookEntry.experiment_id)
+        .where(Experiment.run_id == run_id, NotebookEntry.step == DUPLICATES)
+    )
+    return {
+        details["proposal"]: [{**match, "run": match["run"][:8]} for match in details["matches"]]
+        for details in entries
+        if details["flagged"]
+    }
+
+
+def let_through(session: Session, run_id: UUID) -> dict[str, dict[str, Any]]:
+    """The run's proposals that repeat what an earlier campaign refuted and that say what is
+    different, by proposal ID: that earlier idea and its result, for the lead.
+    """
+    entries = session.scalars(
+        select(NotebookEntry.details)
+        .join(Experiment, Experiment.id == NotebookEntry.experiment_id)
+        .where(
+            Experiment.run_id == run_id,
+            NotebookEntry.step == "propose",
+            NotebookEntry.details.has_key("let_through"),
+        )
+    )
+    return {details["let_through"]: details["earlier_campaign"] for details in entries}
 
 
 def _made(after: Config, before: Config) -> dict[str, Any]:
@@ -910,17 +1177,19 @@ class Idea:
     earlier_champion: bool
 
 
-def ideas(session: Session, run_id: UUID) -> list[Idea]:
+def ideas(session: Session, run_id: UUID, again: Collection[UUID] = ()) -> list[Idea]:
     """The run's ideas that were tried or are queued, oldest first: for the proposer.
 
     Refused proposals are left out, as they repeat one of these, and so are ideas that were never
     tested for technical reasons. So is what was never picked while an earlier champion stood: the
     lead does not get it any more, so it may be proposed again. What the leakage audit dropped, in
-    round 0, was the user's decision and no idea to test.
+    round 0, was the user's decision and no idea to test. Nor are those that are open ``again``.
     """
     champion = load_parent(session, session.get_one(Run, run_id)).experiment_id
     found = []
     for row, status in session.execute(_standing(run_id).where(ProposalRecord.round >= 1)):
+        if row.experiment_id in again:
+            continue
         current = row.parent_id == champion
         if status is None and not current:
             continue
@@ -932,23 +1201,88 @@ def ideas(session: Session, run_id: UUID) -> list[Idea]:
     return found
 
 
+def refuted_before(session: Session, run: Run, *, until: datetime | None = None) -> list[PastTry]:
+    """What other campaigns on the data refuted and a new proposal may not simply repeat."""
+    past = campaigns.tries(session, run, until=until)
+    return [one for one in past if one.run.id != run.id and one.refuted]
+
+
+def reopened(session: Session, run: Run) -> frozenset[UUID]:
+    """The experiments of this run that lost, but not because of their ideas."""
+    return frozenset(
+        past.experiment.id
+        for past in campaigns.tries(session, run)
+        if past.run.id == run.id and past.judged.status == "confounded"
+    )
+
+
+def _earlier_result(session: Session, past: PastTry) -> dict[str, Any]:
+    """An earlier campaign's try for the notebook: where to find it, and how it ended."""
+    [found] = [
+        entry
+        for entry in notebook.compact_view(session, past.run.id)
+        if entry.experiment == past.experiment.number
+    ]
+    return {
+        "run_id": str(past.run.id),
+        "run_key": past.run.run_key,
+        "proposal": _name(past.record),
+        "result": found.reason or notebook.MEANING[past.experiment.status],
+    }
+
+
+def _note_let_through(
+    session: Session, row: ProposalRecord, past: PastTry, why: str | None, different: str | None
+) -> None:
+    """Say in the notebook which dropped idea this one repeats, and what it says is different."""
+    result = _earlier_result(session, past)
+    how = "repeats" if why is None else "nearly repeats"
+    because = "" if why is None else f", as {why}"
+    notebook.record(
+        session,
+        row.parent_id,
+        notebook.EntryKind.DECISION,
+        "propose",
+        f"Let {_name(row)} through, though it {how} {past.said}{because}. That one ended so: "
+        f"{result['result'].rstrip('.')}. What {_name(row)} says is different: {different}",
+        details={
+            "let_through": _name(row),
+            "nearly_because": why,
+            "different": different,
+            "round": row.round,
+            "earlier_campaign": result,
+        },
+    )
+
+
 def _note_refusal(
-    session: Session, row: ProposalRecord, repeated: ProposalRecord, why: str | None
+    session: Session,
+    row: ProposalRecord,
+    repeated: ProposalRecord,
+    why: str | None,
+    past: PastTry | None,
 ) -> None:
     """Put the refusal in the notebook. It has no status: nothing was tested. ``why`` says why a
-    near-repeat counts as one.
+    near-repeat counts as one. ``past`` is set if an earlier campaign dropped the idea.
     """
     status = Outcome.PENDING
     if repeated.experiment_id is not None:
         status = session.get_one(Experiment, repeated.experiment_id).status
     counted = refusals(session, row.run_id, row.round)
+    name, came_of_it = name_for(session, repeated, row.run_id), notebook.MEANING[status]
+    earlier = None
+    if past is not None:
+        earlier = _earlier_result(session, past)
+        came_of_it = f"{came_of_it}. {earlier['result'].rstrip('.')}"
     if why is None:
-        what = f"it repeats {_name(repeated)} ({notebook.MEANING[status]})"
+        what = f"it repeats {name} ({came_of_it})"
     else:
         what = (
-            f"it nearly repeats {_name(repeated)} ({notebook.MEANING[status]}), as {why}. "
-            f"The hypothesis of {_name(repeated)}: {repeated.hypothesis.rstrip('.')}"
+            f"it nearly repeats {name} ({came_of_it}), as {why}. "
+            f"The hypothesis of {name}: {repeated.hypothesis.rstrip('.')}"
         )
+    if past is not None:
+        what += ". It does not say what is different this time"
     notebook.record(
         session,
         row.parent_id,
@@ -957,14 +1291,23 @@ def _note_refusal(
         f"Refused {_name(row)} without evaluating it: {what}. Its hypothesis: {row.hypothesis}",
         details={
             "proposal": _name(row),
-            "repeats": _name(repeated),
+            "repeats": name,
             "nearly_because": why,
             "type": row.type,
             "round": row.round,
             "refusals": {"in_a_row": counted.in_a_row, "total": counted.total},
+            **({} if earlier is None else {"earlier_campaign": earlier}),
         },
     )
 
 
 def _name(row: ProposalRecord) -> str:
     return f"P{row.number}"
+
+
+def name_for(session: Session, row: ProposalRecord, run_id: UUID) -> str:
+    """The proposal's name in the run: P1, or P1 of campaign 2f8aa671 if it is of another one."""
+    if row.run_id == run_id:
+        return _name(row)
+    other = session.get_one(Run, row.run_id)
+    return f"{_name(row)} of campaign {campaigns.campaign_name(other)}"

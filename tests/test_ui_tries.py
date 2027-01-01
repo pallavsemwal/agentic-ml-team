@@ -7,9 +7,10 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import Engine
+from sqlalchemy import Engine, text
 
 import made_up
+from agentic_ml_team.campaigns import Judged
 from agentic_ml_team.engineer import diff
 from agentic_ml_team.notebook import EntryKind
 from agentic_ml_team.store import NotebookEntry
@@ -105,6 +106,18 @@ def test_a_prediction_belongs_to_its_proposal() -> None:
     assert judgements.duplicates(entries, "P1") is None
 
 
+def test_a_status_from_the_other_records_is_told_from_a_recorded_one() -> None:
+    entry = note(
+        "reflect", EntryKind.HYPOTHESIS, guess=True, cause="recipe", idea_status="confounded"
+    )
+    same = judgements.judged([entry], Judged("confounded", "recipe", "s", True))
+    assert same is not None and same["recorded"] and same["guess"]
+    # What the entry says does not count if the try was scored by other code.
+    other = judgements.judged([entry], Judged("confounded", "harness", "It says nothing", False))
+    assert other is not None and not other["recorded"]
+    assert (other["cause_said"], other["summary"]) == ("a bug in the harness", "It says nothing")
+
+
 # On the page.
 
 
@@ -192,6 +205,7 @@ def test_a_refused_idea_names_the_earlier_campaign_and_its_result(records: None)
     earlier = refusal["earlier"]
     assert (earlier["name"], earlier["run_id"], earlier["same_campaign"]) == ("P1", str(OLD), False)
     assert earlier["status"] == "rejected"
+    assert earlier["result"] == "It was worse on every fold."  # As the entry says.
     assert refusal["more"] == {"earlier gain": "-0.02"}  # Whatever else the notebook has of it.
     [match] = page["proposal"]["duplicates"]["matches"]
     assert (match["run_id"], match["proposal"], match["similarity"]) == (str(OLD), "P1", 0.91)
@@ -200,11 +214,44 @@ def test_a_refused_idea_names_the_earlier_campaign_and_its_result(records: None)
 
 
 @pytest.mark.slow
+def test_an_idea_that_was_let_through_names_the_earlier_one(records: None) -> None:
+    proposal = get(f"/runs/{NEW}/tries/P3")["proposal"]
+    assert proposal["refusal"] is None
+    assert proposal["let_through"] == {
+        "because": None, "different": "The loss is another one.", "run_id": str(OLD),
+        "proposal": "P1", "result": "It was worse on every fold.",
+    }  # fmt: skip
+    assert get(f"/runs/{NEW}/tries/P1")["proposal"]["let_through"] is None
+
+
+@pytest.mark.slow
+def test_the_same_data_under_two_names_is_one_dataset(db: Engine, records: None) -> None:
+    with db.begin() as connection:
+        connection.execute(
+            text("UPDATE runs SET run_key = replace(run_key, :new, 'meals') WHERE id = :id"),
+            {"new": made_up.NAME, "id": OLD},
+        )
+    [listed] = get("/home")["datasets"]
+    assert (listed["name"], listed["also"]) == (made_up.NAME, ["meals"])
+    assert [one["runs"] for one in listed["versions"]] == [2]
+    for name, other in ((made_up.NAME, "meals"), ("meals", made_up.NAME)):
+        page = get(f"/datasets/{name}")
+        assert (page["name"], page["also"]) == (name, [other])
+        assert {one["run_id"] for one in get(f"/datasets/{name}/history")["tries"]} == {
+            str(OLD), str(NEW),
+        }  # fmt: skip
+        version = get(f"/datasets/{name}/versions/{made_up.HASH[:8]}")
+        assert (version["name"], len(version["runs"])) == (name, 2)
+
+
+@pytest.mark.slow
 def test_what_is_not_recorded_is_said_to_be_so(records: None) -> None:
     for run, name in ((NEW, "P3"), (OLD, "P4")):
         page = get(f"/runs/{run}/tries/{name}")
-        for what in ("assessment", "prediction", "duplicates"):
+        for what in ("prediction", "duplicates"):
             assert page["proposal"][what] is None
+        made = page["proposal"]["assessment"]
+        assert made is None if run == NEW else not made["recorded"]  # P4 of the old one lost.
         assert page["diff_check"]["recorded"] is False
     code = get(f"/runs/{OLD}/tries/P4/code")
     assert code["problem"] == "Its code is not there: the engineer left none that was kept."
@@ -233,11 +280,15 @@ def test_the_dataset_has_the_ideas_of_every_campaign_with_their_status(records: 
         (True, "P1"): "confounded", (True, "P2"): None, (True, "P3"): None,
         (True, "P4"): "untested",
         (False, "P1"): "refuted", (False, "P2"): "confounded", (False, "P3"): "supported",
-        (False, "P4"): None,
+        (False, "P4"): "confounded",
     }  # fmt: skip
     first = next(one for one in tries if one["run_id"] == str(NEW) and one["name"] == "P1")
     assert (first["gain"], first["se"], first["flagged"]) == (-0.02, 0.004, 2)
     assert first["cost_usd"] == 1.25 and first["prediction"]["held"] is False
+    lost = next(one for one in tries if one["run_id"] == str(OLD) and one["name"] == "P4")
+    worked_out = lost["assessment"]
+    assert (worked_out["recorded"], worked_out["guess"], worked_out["at"]) == (False, False, None)
+    assert worked_out["cause"] == "unknown" and "open to retest" in worked_out["status_said"]
     repeat = next(one for one in tries if one["run_id"] == str(NEW) and one["name"] == "P2")
     assert repeat["state"] == "refused as a repeat" and repeat["duplicates"]["flagged"]
     assert repeat["reason"] == "P2 repeats an idea of an earlier campaign."

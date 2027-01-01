@@ -26,6 +26,7 @@ import steps from "./replies/steps.json";
 import tryBare from "./replies/try-bare.json";
 import tryBaseline from "./replies/try-baseline.json";
 import tryFailed from "./replies/try-failed.json";
+import tryOlder from "./replies/try-older.json";
 import tryRefused from "./replies/try-refused.json";
 import tried from "./replies/try.json";
 import version from "./replies/version.json";
@@ -56,6 +57,7 @@ export const replies = {
   tryBare: tryBare satisfies Is.TryPage,
   tryBaseline: tryBaseline satisfies Is.TryPage,
   tryFailed: tryFailed satisfies Is.TryPage,
+  tryOlder: tryOlder satisfies Is.TryPage,
   tryRefused: tryRefused satisfies Is.TryPage,
   version: version satisfies Is.Version,
 };
@@ -97,6 +99,7 @@ export const answers: Record<string, unknown> = {
   [`${at}/tries/P2`]: replies.tryRefused,
   [`${at}/tries/P3`]: replies.tryBare,
   [`${at}/tries/P4`]: replies.tryFailed,
+  [`/runs/${OTHER}/tries/P4`]: replies.tryOlder,
   [`${at}/tries/baseline`]: replies.tryBaseline,
   [`${at}/tries/P1/code`]: replies.code,
   [`${at}/tries/P2/code`]: replies.codeNone,

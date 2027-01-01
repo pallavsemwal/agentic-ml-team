@@ -95,7 +95,10 @@ def page(engine: Engine, view: queries.RunView, name: str) -> Json | None:
             {"round": one.number, "picks": views.picks(one)} for one in mine if one.lead is not None
         ],
         "notebook": [
-            views.entry_row(entry) for entry in entries if not judgements.is_judgement(entry)
+            views.entry_row(entry)
+            for entry in entries
+            # Of the try itself. What it says of others stays, marked as a judgement.
+            if entry.step == judgements.LOOKED_BACK or not judgements.is_judgement(entry)
         ],
         "diff_check": check_row(code_view.diff_check(entries)),
         "builds": views.build_rows(engine, builds),
@@ -146,6 +149,7 @@ def proposal_row(engine: Engine, view: queries.RunView, record: ProposalRecord) 
         "builds_on": views.experiment_name(view, base),
         "settings": settings_changed(view, record),
         "refusal": refusal(engine, view, record),
+        "let_through": let_through(view, name),
     }
 
 
@@ -170,7 +174,28 @@ def settings_changed(view: queries.RunView, record: ProposalRecord) -> list[Json
 
 
 # What the notebook's entry about a refusal has of its own, beside what is shown in words.
-_KNOWN = {"proposal", "repeats", "nearly_because", "type", "round", "refusals", "turn"}
+_KNOWN = {
+    "proposal", "repeats", "nearly_because", "type", "round", "refusals", "turn",
+    "earlier_campaign",
+}  # fmt: skip
+
+
+def let_through(view: queries.RunView, name: str) -> Json | None:
+    """Which idea that an earlier campaign dropped it repeats, and what it says is different. None
+    for one that repeats nothing, or that was refused for it.
+    """
+    for found in view.entries:
+        said = found.entry.details
+        if found.entry.step == "propose" and said.get("let_through") == name:
+            earlier = said.get("earlier_campaign") or {}
+            return {
+                "because": said.get("nearly_because"),
+                "different": said.get("different"),
+                "run_id": earlier.get("run_id"),
+                "proposal": earlier.get("proposal"),
+                "result": earlier.get("result"),
+            }
+    return None
 
 
 def refusal(engine: Engine, view: queries.RunView, record: ProposalRecord) -> Json | None:
@@ -183,6 +208,9 @@ def refusal(engine: Engine, view: queries.RunView, record: ProposalRecord) -> Js
         with Session(engine) as session:
             earlier = _earlier(session, record.repeats_id, view.row.run.id)
     details = {} if entry is None else entry.details
+    named = details.get("earlier_campaign") or {}
+    if earlier is not None and named.get("result"):
+        earlier["result"] = named["result"]
     return {
         "summary": None if entry is None else entry.summary,
         "because": details.get("nearly_because"),

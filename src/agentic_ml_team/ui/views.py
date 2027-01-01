@@ -100,6 +100,12 @@ def label(metric: str) -> str:
     return LABELS.get(metric, words(metric))
 
 
+def heading(metric: str) -> str:
+    """Its name as a heading: with a capital, unless one comes right after, as in nDCG."""
+    name = label(metric)
+    return name if name[1:2].isupper() else name[:1].upper() + name[1:]
+
+
 def request_row(request: Decision, run_key: str) -> Json:
     answer = request.verdict or "none yet"
     if request.withdrawn_at is not None:
@@ -505,6 +511,7 @@ def idea_row(view: queries.RunView, record: ProposalRecord) -> Json:
         None if record.experiment_id is None else view.loop.experiments[record.experiment_id]
     )
     refused = record.repeats_id is not None or name in refusal_entries(view)
+    judged = None if experiment is None else view.judged.get(experiment.id)
     notes = [found.entry for found in reversed(view.entries)]
     own = [] if experiment is None else [n for n in notes if n.experiment_id == experiment.id]
     return {
@@ -521,7 +528,7 @@ def idea_row(view: queries.RunView, record: ProposalRecord) -> Json:
         if experiment is None
         else state_of(experiment.status, driven=view.row.driven),
         # Each is None if it is not recorded.
-        "assessment": judgements.assessment(own),
+        "assessment": judgements.judged(own, judged),
         "prediction": judgements.prediction(notes, name),
         "duplicates": judgements.duplicates(notes, name),
     }
@@ -885,7 +892,7 @@ def folds(view: queries.RunView) -> Json:
             "noise": [
                 {
                     "metric": name,
-                    "label": label(name),
+                    "label": heading(name),
                     "mean": found.score(name),
                     "row_noise": noise.s_row,
                     "seed_noise": noise.s_seed,

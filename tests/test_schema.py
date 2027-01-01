@@ -29,6 +29,7 @@ COMMANDS = {
     "notebook search": [],
     "notebook show": ["x"],
     "diagnose": ["x", "--data", "DATA"],
+    "replay-proposer": ["x", "--data", "DATA"],
     "logs": ["x"],
     "cancel": ["x"],
     "evaluate": ["x", "--data", "DATA"],

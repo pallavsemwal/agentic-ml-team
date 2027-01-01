@@ -362,7 +362,9 @@ def test_better_proposal_becomes_the_champion(bench: Bench) -> None:
     result = bench.improve()
 
     assert result.exit_code == 0, result.output
-    assert bench.claude.nodes() == ["audit", "diagnose", "propose", "lead", "engineer", "critique"]
+    assert bench.claude.nodes() == [
+        "audit", "diagnose", "propose", "lead", "engineer", "diff_check", "critique",
+    ]  # fmt: skip
     assert "The campaign has ended: evaluated all 1 proposals" in result.output
     assert "Champion 2 of this run is experiment 2" in result.output
     # On a sample first, then every fold with the first seed, then with the other.
@@ -494,7 +496,7 @@ def the_page_shows_the_views_of_the_loop(bench: Bench) -> None:
     asked = {node.name: [call.agent for call in node.calls] for node in one.nodes if node.calls}
     assert asked == {
         "diagnose": ["diagnostician"], "propose": ["proposer"], "lead": ["lead"],
-        "build": ["ML engineer"], "critique": ["critic"],
+        "build": ["ML engineer", "diff checker"], "critique": ["critic"],
     }  # fmt: skip
 
     # What the loop wrote about its criteria can be read back.
@@ -982,7 +984,9 @@ def test_flagged_column_is_dropped_only_with_approval_and_the_rounds_start_witho
     bench.claude.script("engineer", code('return ["z"]'))
     result = bench.improve()
     assert result.exit_code == 0, result.output
-    assert bench.claude.nodes() == ["audit", "diagnose", "propose", "lead", "engineer", "critique"]
+    assert bench.claude.nodes() == [
+        "audit", "diagnose", "propose", "lead", "engineer", "diff_check", "critique",
+    ]  # fmt: skip
     first, second, third = bench.query("SELECT * FROM experiments ORDER BY number")
     assert [row["status"] for row in (first, second, third)] == [
         "evaluated", "evaluated", "accepted",
@@ -1144,7 +1148,8 @@ def test_approval_pauses_the_campaign_until_the_user_answers(bench: Bench) -> No
     result = bench.improve()
     assert result.exit_code == 0, result.output
     # Dropping a column needs no new code, so no engineer is asked.
-    assert bench.claude.nodes() == ["audit", "diagnose", "propose", "lead", "critique"]
+    # It lost, so the diagnostician says why.
+    assert bench.claude.nodes() == ["audit", "diagnose", "propose", "lead", "critique", "reflect"]
     assert bench.outcomes() == ["rejected"]
     # The request that no one answered goes with the campaign.
     assert "Waiting for your approval" not in mlteam("status", bench.key).output
@@ -1182,7 +1187,8 @@ def test_code_that_fails_on_a_fold_leaves_the_idea_untested(bench: Bench) -> Non
     assert bench.outcomes() == ["implementation_failed"]
     [note] = bench.notes("score")
     assert note["summary"].startswith("Its code worked on the sample, but training on a fold")
-    assert bench.claude.nodes()[-1] == "engineer"  # There is nothing for the critic.
+    # There is nothing for the critic, and no loss to explain.
+    assert bench.claude.nodes()[-2:] == ["engineer", "diff_check"]
 
 
 def test_unknown_scoring_failure_pauses_until_the_user_has_looked(bench: Bench) -> None:
@@ -1751,7 +1757,7 @@ def test_gate_campaign_from_the_baseline_to_the_sealed_test_set(
     assert ended.exit_code == 0, ended.output
     assert "The campaign has ended: evaluated all 3 proposals" in ended.output
     assert bench.claude.nodes()[len(asked) :] == [
-        "critique", "diagnose", "propose", "lead", "engineer", "critique",
+        "critique", "diagnose", "propose", "lead", "engineer", "diff_check", "critique", "reflect",
     ]  # fmt: skip
     assert bench.outcomes() == ["rejected", "infrastructure_failed", "accepted", "rejected"]
     rows = bench.query("SELECT * FROM experiments ORDER BY number")

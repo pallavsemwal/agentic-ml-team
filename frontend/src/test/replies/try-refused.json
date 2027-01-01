@@ -17,7 +17,7 @@
   "cost_usd": 3.5,
   "budget_usd": 20.0,
   "attempt": 1,
-  "started": "2026-03-04T14:31:00+05:30",
+  "started": "2026-03-04T09:01:00Z",
   "trains_on": "local"
  },
  "name": "P2",
@@ -61,7 +61,7 @@
   "refusal": {
    "summary": "P2 repeats an idea of an earlier campaign.",
    "because": "Both make the texts longer.",
-   "repeats": "P1",
+   "repeats": "P1 of campaign d0ade5e4",
    "earlier": {
     "name": "P1",
     "run_id": "d0ade5e4-6026-5a03-99f2-a2ca23ba001d",
@@ -70,12 +70,13 @@
     "hypothesis": "Longer texts",
     "status": "rejected",
     "meaning": "tested: it did not beat the champion",
-    "result": null
+    "result": "It was worse on every fold."
    },
    "more": {
     "earlier gain": "-0.02"
    }
-  }
+  },
+  "let_through": null
  },
  "experiment": null,
  "stages": [],

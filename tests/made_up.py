@@ -122,7 +122,7 @@ class Campaign:
             Experiment(
                 id=self.id(name), run_id=self.run, number=number, hypothesis=idea, status=status,
                 parent_id=None if parent is None else self.id(parent), status_reason=reason,
-                data_hash=HASH, config_hash="f" * 64, code_commit="0" * 40,
+                data_hash=HASH, config_hash="f" * 64, code_commit="0" * 40, folds_hash="f" * 64,
                 package="sha256:x", created_at=self.now(),
             )
         )  # fmt: skip
@@ -252,7 +252,7 @@ def write(engine: Engine) -> None:
 
 
 def _old(run: Campaign) -> None:
-    """Its ideas have their statuses, and the oldest has nothing recorded of its judgement."""
+    """Its ideas have their statuses. Nothing is recorded of the last one's, which lost."""
     run.begin()
     statuses: list[tuple[str, str, str | None]] = [
         ("Longer texts", "refuted", "idea"),
@@ -262,7 +262,7 @@ def _old(run: Campaign) -> None:
     ]
     for number, (idea, status, cause) in enumerate(statuses, 1):
         name = f"x{number}"
-        ended = Outcome.EVALUATED if status == "supported" else Outcome.REJECTED
+        ended = Outcome.ACCEPTED if status == "supported" else Outcome.REJECTED
         run.experiment(name, number + 1, "baseline", ended, idea)
         run.proposal(number, idea, experiment_id=run.id(name))
         if status:
@@ -294,8 +294,13 @@ def _new(run: Campaign, old: Campaign) -> None:
     run.proposal(3, "Another loss")
     run.note(
         "baseline", "decision", "propose", "P2 repeats an idea of an earlier campaign.",
-        proposal="P2", repeats="P1", nearly_because="Both make the texts longer.", type="neural",
-        round=1, refusals=1, earlier_gain=-0.02,
+        proposal="P2", repeats=f"P1 of campaign {str(OLD)[:8]}",
+        nearly_because="Both make the texts longer.", type="neural", round=1,
+        refusals={"in_a_row": 1, "total": 1}, earlier_gain=-0.02,
+        earlier_campaign={
+            "run_id": str(OLD), "run_key": f"{DATASET}/ft-old/s42/full", "proposal": "P1",
+            "result": "It was worse on every fold.",
+        },
     )  # fmt: skip
     run.note(
         "baseline", "result", "duplicate_check", "P2 is close to an earlier idea.", proposal="P2",
@@ -304,6 +309,17 @@ def _new(run: Campaign, old: Campaign) -> None:
             {"run": str(OLD), "proposal": "P1", "similarity": 0.91, "idea_status": "refuted"}
         ],
     )  # fmt: skip
+    run.note(
+        "baseline", "decision", "propose", "P3 may go on, though it is like an earlier idea.",
+        let_through="P3", nearly_because=None, different="The loss is another one.", round=1,
+        earlier_campaign={
+            "run_id": str(OLD), "run_key": f"{DATASET}/ft-old/s42/full", "proposal": "P1",
+            "result": "It was worse on every fold.",
+        },
+    )  # fmt: skip
+    run.note(
+        "baseline", "result", "look_back", "Why earlier tries on this dataset lost: P2, compute."
+    )
     _first_try(run)
     run.experiment(
         "x4", 3, "baseline", Outcome.IMPLEMENTATION_FAILED, "A new pooling", "No code worked."
@@ -327,10 +343,16 @@ def _first_try(run: Campaign) -> None:
         reasons={"P1": "The loss jumps.", "P3": "It is cheap."},
     )  # fmt: skip
     run.note(
-        "x1", "result", "duplicate_check", "P1 is new.", proposal="P1", flagged=False, matches=[]
+        "baseline",
+        "result",
+        "duplicate_check",
+        "P1 is new.",
+        proposal="P1",
+        flagged=False,
+        matches=[],
     )
     run.note(
-        "x1", "hypothesis", "prediction", "Long questions should gain.", proposal="P1",
+        "baseline", "hypothesis", "prediction", "Long questions should gain.", proposal="P1",
         slice="long questions", direction="up", cites=["F1"],
     )  # fmt: skip
     run.step("lead", "lead")

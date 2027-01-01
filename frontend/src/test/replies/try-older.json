@@ -1,0 +1,106 @@
+{
+ "run": {
+  "id": "d0ade5e4-6026-5a03-99f2-a2ca23ba001d",
+  "run_key": "recipes@c0c0c0c0/ft-old/s42/full",
+  "dataset": "recipes",
+  "version": "c0c0c0c0",
+  "status": "succeeded",
+  "state": "succeeded",
+  "driven": false,
+  "problem": null,
+  "brief": "Find the recipe for a question.",
+  "score": {
+   "metric": "ndcg_at_10",
+   "label": "nDCG@10",
+   "value": 0.71
+  },
+  "cost_usd": 3.5,
+  "budget_usd": 20.0,
+  "attempt": 1,
+  "started": "2026-03-01T09:01:00Z",
+  "trains_on": "local"
+ },
+ "name": "P4",
+ "previous": "P3",
+ "next": null,
+ "proposal": {
+  "name": "P4",
+  "type": "neural",
+  "round": 1,
+  "hypothesis": "Bigger batches",
+  "max_cost_usd": 1.5,
+  "gated_actions": [],
+  "refused": false,
+  "state": "rejected",
+  "assessment": {
+   "recorded": false,
+   "summary": "It lost, and no one has looked at why yet",
+   "at": null,
+   "guess": false,
+   "written_by_run": null,
+   "cause": "unknown",
+   "cause_said": "not known",
+   "status": "confounded",
+   "status_said": "lost, and it is not known why: open to retest",
+   "evidence": []
+  },
+  "prediction": null,
+  "duplicates": null,
+  "reason": null,
+  "competing_explanation": "The data is noisy.",
+  "explanation_kind": null,
+  "disproof": "The score falls on every fold.",
+  "finding_ids": [
+   "F1"
+  ],
+  "change": {
+   "method": "Method 4: change it."
+  },
+  "builds_on": "baseline",
+  "settings": [],
+  "refusal": null,
+  "let_through": null
+ },
+ "experiment": {
+  "id": "0fec1c0e-09c8-5e15-85bc-4aa9cd467c65",
+  "number": 5,
+  "status": "rejected",
+  "meaning": "tested: it did not beat the champion",
+  "reason": null,
+  "hypothesis": "Bigger batches",
+  "code_commit": "0000000000000000000000000000000000000000",
+  "config_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "package": "sha256:x"
+ },
+ "stages": [],
+ "metric": {
+  "name": "ndcg_at_10",
+  "label": "nDCG@10"
+ },
+ "scores": [],
+ "rulings": [],
+ "picks": [],
+ "notebook": [],
+ "diff_check": {
+  "recorded": false,
+  "checked": false,
+  "problem": null,
+  "flagged": 0
+ },
+ "builds": [],
+ "review": null,
+ "jobs": [],
+ "errors": [],
+ "spread": null,
+ "totals": {
+  "compute_usd": 0,
+  "agents_usd": 0.0,
+  "gpu_s": null,
+  "jobs_s": 0,
+  "jobs": 0,
+  "retries": 0,
+  "repairs": 0,
+  "where": []
+ },
+ "calls": []
+}

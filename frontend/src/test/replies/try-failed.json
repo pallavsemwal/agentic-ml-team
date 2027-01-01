@@ -17,7 +17,7 @@
   "cost_usd": 3.5,
   "budget_usd": 20.0,
   "attempt": 1,
-  "started": "2026-03-04T14:31:00+05:30",
+  "started": "2026-03-04T09:01:00Z",
   "trains_on": "local"
  },
  "name": "P4",
@@ -33,14 +33,15 @@
   "refused": false,
   "state": "implementation failed",
   "assessment": {
+   "recorded": true,
    "summary": "No code ran, so the idea was not tested.",
-   "at": "2026-03-04T16:11:00+05:30",
+   "at": "2026-03-04T10:43:00Z",
    "guess": false,
    "written_by_run": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
    "cause": null,
    "cause_said": null,
    "status": "untested",
-   "status_said": "never given a fair test",
+   "status_said": "not judged yet, or never given a fair test",
    "evidence": []
   },
   "prediction": null,
@@ -57,7 +58,8 @@
   },
   "builds_on": "baseline",
   "settings": [],
-  "refusal": null
+  "refusal": null,
+  "let_through": null
  },
  "experiment": {
   "id": "c1955c33-b43a-571f-a2c6-181e89313edb",
@@ -81,7 +83,7 @@
  "notebook": [
   {
    "id": 1,
-   "at": "2026-03-04T16:10:00+05:30",
+   "at": "2026-03-04T10:42:00Z",
    "attempt": 1,
    "kind": "result",
    "step": "diff_check",

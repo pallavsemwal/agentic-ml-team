@@ -17,7 +17,7 @@
   "cost_usd": 3.5,
   "budget_usd": 20.0,
   "attempt": 1,
-  "started": "2026-03-04T14:31:00+05:30",
+  "started": "2026-03-04T09:01:00Z",
   "trains_on": "local"
  },
  "reused": null,
@@ -43,119 +43,119 @@
  "now": null,
  "activity": [
   {
-   "at": "2026-03-04T14:47:00+05:30",
+   "at": "2026-03-04T09:17:00Z",
    "text": "experiment 1, fold 1, seed 0, try 1: finished"
   },
   {
-   "at": "2026-03-04T14:55:00+05:30",
+   "at": "2026-03-04T09:25:00Z",
    "text": "experiment 1, fold 2, seed 0, try 1: finished"
   },
   {
-   "at": "2026-03-04T14:58:00+05:30",
+   "at": "2026-03-04T09:28:00Z",
    "text": "diagnose: started"
   },
   {
-   "at": "2026-03-04T14:58:00+05:30",
+   "at": "2026-03-04T09:28:00Z",
    "text": "diagnostician, try 1: asked"
   },
   {
-   "at": "2026-03-04T15:00:00+05:30",
+   "at": "2026-03-04T09:30:00Z",
    "text": "diagnose: finished after 120.0 s"
   },
   {
-   "at": "2026-03-04T15:00:00+05:30",
+   "at": "2026-03-04T09:30:00Z",
    "text": "diagnostician, try 1: replied after 120.0 s"
   },
   {
-   "at": "2026-03-04T15:01:00+05:30",
+   "at": "2026-03-04T09:31:00Z",
    "text": "propose: started"
   },
   {
-   "at": "2026-03-04T15:01:00+05:30",
+   "at": "2026-03-04T09:31:00Z",
    "text": "proposer, try 1: asked"
   },
   {
-   "at": "2026-03-04T15:03:00+05:30",
+   "at": "2026-03-04T09:33:00Z",
    "text": "propose: finished after 120.0 s"
   },
   {
-   "at": "2026-03-04T15:03:00+05:30",
+   "at": "2026-03-04T09:33:00Z",
    "text": "proposer, try 1: replied after 120.0 s"
   },
   {
-   "at": "2026-03-04T15:13:00+05:30",
+   "at": "2026-03-04T09:45:00Z",
    "text": "lead: started"
   },
   {
-   "at": "2026-03-04T15:13:00+05:30",
+   "at": "2026-03-04T09:45:00Z",
    "text": "lead, try 1: asked"
   },
   {
-   "at": "2026-03-04T15:15:00+05:30",
+   "at": "2026-03-04T09:47:00Z",
    "text": "lead: finished after 120.0 s"
   },
   {
-   "at": "2026-03-04T15:15:00+05:30",
+   "at": "2026-03-04T09:47:00Z",
    "text": "lead, try 1: replied after 120.0 s"
   },
   {
-   "at": "2026-03-04T15:17:00+05:30",
+   "at": "2026-03-04T09:49:00Z",
    "text": "build: started"
   },
   {
-   "at": "2026-03-04T15:17:00+05:30",
+   "at": "2026-03-04T09:49:00Z",
    "text": "ML engineer, try 1: asked"
   },
   {
-   "at": "2026-03-04T15:19:00+05:30",
+   "at": "2026-03-04T09:51:00Z",
    "text": "build: finished after 120.0 s"
   },
   {
-   "at": "2026-03-04T15:19:00+05:30",
+   "at": "2026-03-04T09:51:00Z",
    "text": "ML engineer, try 1: replied after 120.0 s"
   },
   {
-   "at": "2026-03-04T15:34:00+05:30",
+   "at": "2026-03-04T10:06:00Z",
    "text": "score: started"
   },
   {
-   "at": "2026-03-04T15:36:00+05:30",
+   "at": "2026-03-04T10:08:00Z",
    "text": "score: finished after 120.0 s"
   },
   {
-   "at": "2026-03-04T15:42:00+05:30",
+   "at": "2026-03-04T10:14:00Z",
    "text": "experiment 2, fold 1, seed 0, try 1: finished"
   },
   {
-   "at": "2026-03-04T15:50:00+05:30",
+   "at": "2026-03-04T10:22:00Z",
    "text": "experiment 2, fold 2, seed 0, try 1: failed"
   },
   {
-   "at": "2026-03-04T15:55:00+05:30",
+   "at": "2026-03-04T10:27:00Z",
    "text": "experiment 2, fold 2, seed 0, try 2: finished"
   },
   {
-   "at": "2026-03-04T15:58:00+05:30",
+   "at": "2026-03-04T10:30:00Z",
    "text": "decide: started"
   },
   {
-   "at": "2026-03-04T16:00:00+05:30",
+   "at": "2026-03-04T10:32:00Z",
    "text": "decide: finished after 120.0 s"
   },
   {
-   "at": "2026-03-04T16:03:00+05:30",
+   "at": "2026-03-04T10:35:00Z",
    "text": "critique: started"
   },
   {
-   "at": "2026-03-04T16:03:00+05:30",
+   "at": "2026-03-04T10:35:00Z",
    "text": "critic, try 1: asked"
   },
   {
-   "at": "2026-03-04T16:05:00+05:30",
+   "at": "2026-03-04T10:37:00Z",
    "text": "critique: finished after 120.0 s"
   },
   {
-   "at": "2026-03-04T16:05:00+05:30",
+   "at": "2026-03-04T10:37:00Z",
    "text": "critic, try 1: replied after 120.0 s"
   }
  ],
@@ -402,8 +402,9 @@
    "refused": false,
    "state": "rejected",
    "assessment": {
+    "recorded": true,
     "summary": "Training may have stopped too early.",
-    "at": "2026-03-04T16:07:00+05:30",
+    "at": "2026-03-04T10:39:00Z",
     "guess": true,
     "written_by_run": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
     "cause": "recipe",
@@ -476,14 +477,15 @@
    "refused": false,
    "state": "implementation failed",
    "assessment": {
+    "recorded": true,
     "summary": "No code ran, so the idea was not tested.",
-    "at": "2026-03-04T16:11:00+05:30",
+    "at": "2026-03-04T10:43:00Z",
     "guess": false,
     "written_by_run": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
     "cause": null,
     "cause_said": null,
     "status": "untested",
-    "status_said": "never given a fair test",
+    "status_said": "not judged yet, or never given a fair test",
     "evidence": []
    },
    "prediction": null,

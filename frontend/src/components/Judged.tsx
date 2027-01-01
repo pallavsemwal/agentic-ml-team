@@ -4,8 +4,9 @@ import type { Assessment, Duplicates, Prediction } from "../types";
 import { Badge, Card, NotRecorded, Said, paths } from "./ui";
 
 /** The one place that says how sure a reading is, so that no guess passes for a fact. */
-function Kind({ guess }: { guess: boolean }) {
-  return guess ? (
+function Kind({ of }: { of: Assessment }) {
+  if (!of.recorded) return <span className="rule-tag">Worked out now, not recorded</span>;
+  return of.guess ? (
     <span className="guess-tag">Guess, may be wrong</span>
   ) : (
     <span className="rule-tag">Set by a rule, not by an agent</span>
@@ -27,12 +28,12 @@ export function cause(of: Assessment): string {
   return of.cause_said ?? (of.status === "supported" ? "none, it did not lose" : "none was named");
 }
 
-export function AssessmentCard({ of, lost }: { of: Assessment | null; lost: boolean }) {
+export function AssessmentCard({ of, lost, run }: { of: Assessment | null; lost: boolean; run: string }) {
   return (
     <Card
       title={lost ? "Why it lost" : "What it says of the idea"}
       className="judged"
-      side={of && <Kind guess={of.guess} />}
+      side={of && <Kind of={of} />}
     >
       {of === null ? (
         <p>
@@ -69,7 +70,11 @@ export function AssessmentCard({ of, lost }: { of: Assessment | null; lost: bool
               </ul>
             </>
           )}
-          <p className="quiet small">Written {day(of.at)}</p>
+          <p className="quiet small">
+            {of.at
+              ? `Written ${day(of.at)}${of.written_by_run && of.written_by_run !== run ? `, by the later run ${of.written_by_run.slice(0, 8)}` : ""}`
+              : "The notebook has no entry that says this. It follows from the other records."}
+          </p>
         </>
       )}
     </Card>

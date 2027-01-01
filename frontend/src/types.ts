@@ -72,7 +72,8 @@ export type DatasetVersion = {
   running: number;
   latest: string;
 };
-export type Dataset = { name: string; versions: DatasetVersion[] };
+// `also`: other names that the same data was recorded under.
+export type Dataset = { name: string; also: string[]; versions: DatasetVersion[] };
 
 export type Session = {
   gpu: string;
@@ -95,8 +96,10 @@ export type Home = {
 
 // What was made of a try, apart from its facts. Each is null if it was not recorded.
 export type Assessment = {
+  // False if it was worked out from the other records, as no entry of the notebook says it.
+  recorded: boolean;
   summary: string;
-  at: string;
+  at: string | null;
   guess: boolean;
   written_by_run: string | null;
   cause: string | null;
@@ -172,6 +175,7 @@ export type DatasetNotebook = {
 
 export type Version = {
   name: string;
+  also: string[];
   version: string;
   data_hash: string;
   rules: Rules | null;
@@ -501,6 +505,13 @@ export type Proposal = Idea & {
   builds_on: string;
   settings: { name: string; before: string; after: string }[];
   refusal: Refusal | null;
+  let_through: {
+    because: string | null;
+    different: string | null;
+    run_id: string | null;
+    proposal: string | null;
+    result: string | null;
+  } | null;
 };
 
 export type Ruling = {

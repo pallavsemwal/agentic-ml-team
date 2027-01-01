@@ -5,6 +5,7 @@ nodes apart by the schema their request asks for.
 """
 
 import json
+import re
 import threading
 import time
 from collections import defaultdict, deque
@@ -54,16 +55,37 @@ DEFAULT_REPLIES: dict[str, dict[str, Any]] = {
         "missing": None,
         "files": [{"name": "note.py", "content": "NOTE = 1\n"}],
     },
+    "diff_check": {"outside": []},
+    "reflect": {"cause": "idea", "why": "The idea does not help.", "evidence_ids": ["E1"]},
 }
+
+
+def asked(body: dict[str, Any]) -> str:
+    """The prompt of a request."""
+    [message] = body["messages"]
+    content = message["content"]
+    return content if isinstance(content, str) else "".join(part["text"] for part in content)
+
+
+def grounded(body: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
+    """A proposer's reply in which each proposal that leaves out ``cites`` or ``slice`` has a valid
+    one. Most tests are not about them, and what is valid depends on what the prompt has.
+    """
+    prompt = asked(body)
+    slices = re.findall(r'^ +"name": "([a-z_]+(?:_[0-9a-f]{8}/P\d+)?)",\n +"what"', prompt, re.M)
+    tries = re.findall(r"^([0-9a-f]{8}/P\d+) \(", prompt, re.M)
+    lines = re.findall(r"^- (R\d+): ", prompt, re.M)
+    usual: dict[str, Any] = {"cites": [*lines, *slices, *tries][:1]}
+    if slices:
+        usual |= {"slice": slices[0], "direction": "up"}
+    return reply | {"proposals": [usual | proposal for proposal in reply["proposals"]]}
 
 
 def audited(body: dict[str, Any], **unknown: str) -> dict[str, Any]:
     """The auditor's reply: every column that it was asked about is known at prediction time, but
     for those in ``unknown``, each with its answer.
     """
-    [message] = body["messages"]
-    content = message["content"]
-    text = content if isinstance(content, str) else "".join(part["text"] for part in content)
+    text = asked(body)
     facts = json.loads(text[text.index("{") :])
     return {
         "answers": [
@@ -123,6 +145,10 @@ class FakeClaude:
             node = "critique"
         elif "files" in properties:
             node = "engineer"
+        elif "outside" in properties:
+            node = "diff_check"
+        elif "evidence_ids" in properties:
+            node = "reflect"
         else:
             node = "detect" if "findings" in properties else "baseline"
         with self._lock:
@@ -132,6 +158,8 @@ class FakeClaude:
         content = reply.content
         if content is None:
             content = audited(body) if node == "audit" else DEFAULT_REPLIES[node]
+        if node == "propose" and isinstance(content, dict) and "proposals" in content:
+            content = grounded(body, content)
         text = content if isinstance(content, str) else json.dumps(content)
         return {
             "id": f"msg_{len(self.requests)}",

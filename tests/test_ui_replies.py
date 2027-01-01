@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import Engine
 
 import made_up
-from made_up import NAME, NEW
+from made_up import NAME, NEW, OLD
 from ui_client import get
 
 REPLIES = Path(__file__).parents[1] / "frontend" / "src" / "test" / "replies"
@@ -42,6 +42,7 @@ PATHS = {
     "try-refused": f"/runs/{NEW}/tries/P2",
     "try-bare": f"/runs/{NEW}/tries/P3",
     "try-failed": f"/runs/{NEW}/tries/P4",
+    "try-older": f"/runs/{OLD}/tries/P4",
     "try-baseline": f"/runs/{NEW}/tries/baseline",
     "code": f"/runs/{NEW}/tries/P1/code",
     "code-none": f"/runs/{NEW}/tries/P2/code",

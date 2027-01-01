@@ -6,8 +6,10 @@ from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, event, select
+from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import ConnectionPoolEntry
 
 from agentic_ml_team import approvals
 from agentic_ml_team.cli import _backend, _gpu
@@ -29,7 +31,15 @@ _TABLES = (".csv", ".parquet")
 
 @lru_cache(maxsize=4)
 def _engine(url: str) -> Engine:
-    return connect(url, read_only=True)
+    engine = connect(url, read_only=True)
+    event.listen(engine, "connect", _in_utc)
+    return engine
+
+
+def _in_utc(connection: DBAPIConnection, _: ConnectionPoolEntry) -> None:
+    """Have Postgres give times in UTC wherever it runs. The browser shows them in its own zone."""
+    connection.cursor().execute("SET TIME ZONE 'UTC'")
+    connection.commit()
 
 
 def database(settings: Settings) -> Engine:
@@ -55,12 +65,7 @@ def router(commands: Commands) -> APIRouter:
 
     def rows_of(name: str, version: str | None = None) -> tuple[Engine, list[queries.RunRow]]:
         engine = database(load_settings())
-        rows = [
-            row
-            for row in queries.list_runs(engine)
-            if row.dataset == f"{name}@{version}"
-            or (version is None and row.dataset.partition("@")[0] == name)
-        ]
+        rows = history.on_dataset(queries.list_runs(engine), name, version)
         if not rows:
             raise missing("dataset")
         return engine, rows
@@ -97,8 +102,7 @@ def router(commands: Commands) -> APIRouter:
     @api.get("/datasets/{name}")
     def dataset(name: str) -> Json:
         engine, rows = rows_of(name)
-        [found] = history.datasets(engine, rows)
-        return found
+        return history.dataset(engine, rows, name)
 
     @api.get("/datasets/{name}/history")
     def dataset_history(name: str) -> Json:
@@ -117,7 +121,7 @@ def router(commands: Commands) -> APIRouter:
 
     @api.get("/datasets/{name}/versions/{version}")
     def dataset_version(name: str, version: str) -> Json:
-        return history.version(*rows_of(name, version))
+        return history.version(*rows_of(name, version), name)
 
     # One run.
 

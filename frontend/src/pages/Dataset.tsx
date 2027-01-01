@@ -34,6 +34,9 @@ export function DatasetPage() {
           </Stats>
         )}
       </Head>
+      {dataset.data && dataset.data.also.length > 0 && (
+        <p className="quiet small">The same data was also recorded as {dataset.data.also.join(", ")}.</p>
+      )}
       <Loading of={dataset}>
         {(data) => (
           <Card title="Versions" flush>
@@ -77,11 +80,11 @@ const GROUPS: { status: string | null; title: string; says: string }[] = [
   {
     status: "confounded",
     title: "Lost for another reason, open to retest",
-    says: "The idea was not what failed. It can be tried again.",
+    says: "Nothing shows that the idea itself failed. It can be tried again.",
   },
-  { status: "untested", title: "Untested", says: "It never had a fair test." },
+  { status: "untested", title: "Untested", says: "No rule has judged it yet, or it never had a fair test." },
   { status: "refuted", title: "Refuted", says: "It was tested, and it did not help." },
-  { status: null, title: "Status not recorded", says: "From before mlteam kept one." },
+  { status: null, title: "No status recorded", says: "Most were refused as repeats or never picked, so there is nothing to judge." },
 ];
 
 function ByStatus({ tries }: { tries: HistoryTry[] }) {
@@ -163,8 +166,8 @@ function IdeaLine({ one }: { one: HistoryTry }) {
       <p className="idea-text">{one.hypothesis}</p>
       {one.assessment && (
         <p className="small quiet">
-          {one.assessment.guess ? "Likely cause, a guess" : "Cause"}:{" "}
-          {cause(one.assessment)}
+          {one.assessment.guess ? "Likely cause, a guess" : "Cause"}: {cause(one.assessment)}
+          {!one.assessment.recorded && " (worked out now, not recorded)"}
         </p>
       )}
     </li>

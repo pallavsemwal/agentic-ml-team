@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlalchemy import Engine, ScalarSelect, func, select, text, true
 from sqlalchemy.orm import Session, defer
 
-from agentic_ml_team import approvals, notebook, reuse
+from agentic_ml_team import approvals, campaigns, notebook, reuse
 from agentic_ml_team.cross_validation import Report, loss_table, report
 from agentic_ml_team.engineer import diff
 from agentic_ml_team.noise import Noise, measure
@@ -29,6 +29,7 @@ from agentic_ml_team.store import (
     JobSplit,
     LlmCall,
     LogicalJob,
+    NotebookEntry,
     Outcome,
     ProposalRecord,
     Result,
@@ -142,6 +143,7 @@ class RunView:
     entries: list[notebook.Found]  # Newest first.
     waiting: Sequence[Decision]  # What the user is asked, oldest first.
     loop: rounds.Records
+    judged: Mapping[UUID, campaigns.Judged]  # What became of each try's idea, by experiment.
     rounds: list[rounds.RoundView]  # Newest first.
     current: live.Live | None  # None if no command is running it.
     jobs: list[live.RunningJob]  # Those that have not ended, oldest first.
@@ -152,6 +154,25 @@ def list_runs(engine: Engine) -> list[RunRow]:
     """Every run, newest first."""
     with Session(engine) as session:
         return _rows(session, None)
+
+
+def judged_in(session: Session, rows: Sequence[RunRow]) -> dict[UUID, campaigns.Judged]:
+    """What became of every idea that the runs tried, by experiment. ``rows`` are on the same data,
+    newest first. It goes by how the newest of them with a campaign measures, as the next one would.
+    """
+    ids = [row.run.id for row in rows]
+    begun = set(
+        session.scalars(
+            select(Experiment.run_id)
+            .join(NotebookEntry, NotebookEntry.experiment_id == Experiment.id)
+            .where(Experiment.run_id.in_(ids), NotebookEntry.step == "begin")
+        )
+    )
+    newest = next((row.run for row in rows if row.run.id in begun), None)
+    if newest is None:
+        return {}
+    tries = campaigns.tries(session, newest, until=newest.created_at)
+    return {past.experiment.id: past.judged for past in tries if past.run.id in ids}
 
 
 def load_run(engine: Engine, run_id: UUID) -> RunView | None:
@@ -223,6 +244,7 @@ def load_run(engine: Engine, run_id: UUID) -> RunView | None:
             entries=entries,
             waiting=waiting,
             loop=loop,
+            judged=judged_in(session, [row]),
             rounds=timeline,
             current=current,
             jobs=jobs,

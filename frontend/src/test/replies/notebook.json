@@ -1,8 +1,8 @@
 {
  "entries": [
   {
-   "id": 14,
-   "at": "2026-03-04T16:11:00+05:30",
+   "id": 16,
+   "at": "2026-03-04T10:43:00Z",
    "attempt": 1,
    "kind": "hypothesis",
    "step": "reflect",
@@ -16,8 +16,8 @@
    "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
   },
   {
-   "id": 13,
-   "at": "2026-03-04T16:10:00+05:30",
+   "id": 15,
+   "at": "2026-03-04T10:42:00Z",
    "attempt": 1,
    "kind": "result",
    "step": "diff_check",
@@ -31,8 +31,8 @@
    "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
   },
   {
-   "id": 12,
-   "at": "2026-03-04T16:07:00+05:30",
+   "id": 14,
+   "at": "2026-03-04T10:39:00Z",
    "attempt": 1,
    "kind": "hypothesis",
    "step": "reflect",
@@ -46,8 +46,8 @@
    "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
   },
   {
-   "id": 11,
-   "at": "2026-03-04T16:06:00+05:30",
+   "id": 13,
+   "at": "2026-03-04T10:38:00Z",
    "attempt": 1,
    "kind": "result",
    "step": "critique",
@@ -61,8 +61,8 @@
    "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
   },
   {
-   "id": 10,
-   "at": "2026-03-04T16:02:00+05:30",
+   "id": 12,
+   "at": "2026-03-04T10:34:00Z",
    "attempt": 1,
    "kind": "result",
    "step": "prediction",
@@ -76,8 +76,8 @@
    "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
   },
   {
-   "id": 9,
-   "at": "2026-03-04T16:01:00+05:30",
+   "id": 11,
+   "at": "2026-03-04T10:33:00Z",
    "attempt": 1,
    "kind": "decision",
    "step": "decide",
@@ -91,8 +91,8 @@
    "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
   },
   {
-   "id": 8,
-   "at": "2026-03-04T15:33:00+05:30",
+   "id": 10,
+   "at": "2026-03-04T10:05:00Z",
    "attempt": 1,
    "kind": "result",
    "step": "diff_check",
@@ -106,8 +106,8 @@
    "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
   },
   {
-   "id": 7,
-   "at": "2026-03-04T15:16:00+05:30",
+   "id": 9,
+   "at": "2026-03-04T09:48:00Z",
    "attempt": 1,
    "kind": "decision",
    "step": "lead",
@@ -121,8 +121,8 @@
    "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
   },
   {
-   "id": 6,
-   "at": "2026-03-04T15:12:00+05:30",
+   "id": 8,
+   "at": "2026-03-04T09:44:00Z",
    "attempt": 1,
    "kind": "hypothesis",
    "step": "prediction",
@@ -132,12 +132,12 @@
    "details": "{\n  \"cites\": [\n    \"F1\"\n  ],\n  \"slice\": \"long questions\",\n  \"proposal\": \"P1\",\n  \"direction\": \"up\"\n}",
    "guess": false,
    "judgement": false,
-   "experiment": 2,
+   "experiment": 1,
    "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
   },
   {
-   "id": 5,
-   "at": "2026-03-04T15:11:00+05:30",
+   "id": 7,
+   "at": "2026-03-04T09:43:00Z",
    "attempt": 1,
    "kind": "result",
    "step": "duplicate_check",
@@ -147,12 +147,12 @@
    "details": "{\n  \"flagged\": false,\n  \"matches\": [],\n  \"proposal\": \"P1\"\n}",
    "guess": false,
    "judgement": false,
-   "experiment": 2,
+   "experiment": 1,
    "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
   },
   {
-   "id": 4,
-   "at": "2026-03-04T15:10:00+05:30",
+   "id": 6,
+   "at": "2026-03-04T09:42:00Z",
    "attempt": 1,
    "kind": "decision",
    "step": "propose",
@@ -166,8 +166,38 @@
    "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
   },
   {
+   "id": 5,
+   "at": "2026-03-04T09:39:00Z",
+   "attempt": 1,
+   "kind": "result",
+   "step": "look_back",
+   "status": null,
+   "summary": "Why earlier tries on this dataset lost: P2, compute.",
+   "private_note": null,
+   "details": null,
+   "guess": false,
+   "judgement": true,
+   "experiment": 1,
+   "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
+  },
+  {
+   "id": 4,
+   "at": "2026-03-04T09:38:00Z",
+   "attempt": 1,
+   "kind": "decision",
+   "step": "propose",
+   "status": null,
+   "summary": "P3 may go on, though it is like an earlier idea.",
+   "private_note": null,
+   "details": "{\n  \"round\": 1,\n  \"different\": \"The loss is another one.\",\n  \"let_through\": \"P3\",\n  \"nearly_because\": null,\n  \"earlier_campaign\": {\n    \"result\": \"It was worse on every fold.\",\n    \"run_id\": \"d0ade5e4-6026-5a03-99f2-a2ca23ba001d\",\n    \"run_key\": \"recipes@c0c0c0c0/ft-old/s42/full\",\n    \"proposal\": \"P1\"\n  }\n}",
+   "guess": false,
+   "judgement": false,
+   "experiment": 1,
+   "run_key": "recipes@c0c0c0c0/ft-new/s42/full"
+  },
+  {
    "id": 3,
-   "at": "2026-03-04T15:07:00+05:30",
+   "at": "2026-03-04T09:37:00Z",
    "attempt": 1,
    "kind": "result",
    "step": "duplicate_check",
@@ -182,14 +212,14 @@
   },
   {
    "id": 2,
-   "at": "2026-03-04T15:06:00+05:30",
+   "at": "2026-03-04T09:36:00Z",
    "attempt": 1,
    "kind": "decision",
    "step": "propose",
    "status": null,
    "summary": "P2 repeats an idea of an earlier campaign.",
    "private_note": null,
-   "details": "{\n  \"type\": \"neural\",\n  \"round\": 1,\n  \"repeats\": \"P1\",\n  \"proposal\": \"P2\",\n  \"refusals\": 1,\n  \"earlier_gain\": -0.02,\n  \"nearly_because\": \"Both make the texts longer.\"\n}",
+   "details": "{\n  \"type\": \"neural\",\n  \"round\": 1,\n  \"repeats\": \"P1 of campaign d0ade5e4\",\n  \"proposal\": \"P2\",\n  \"refusals\": {\n    \"total\": 1,\n    \"in_a_row\": 1\n  },\n  \"earlier_gain\": -0.02,\n  \"nearly_because\": \"Both make the texts longer.\",\n  \"earlier_campaign\": {\n    \"result\": \"It was worse on every fold.\",\n    \"run_id\": \"d0ade5e4-6026-5a03-99f2-a2ca23ba001d\",\n    \"run_key\": \"recipes@c0c0c0c0/ft-old/s42/full\",\n    \"proposal\": \"P1\"\n  }\n}",
    "guess": false,
    "judgement": false,
    "experiment": 1,
@@ -197,7 +227,7 @@
   },
   {
    "id": 1,
-   "at": "2026-03-04T14:41:00+05:30",
+   "at": "2026-03-04T09:11:00Z",
    "attempt": 1,
    "kind": "decision",
    "step": "begin",

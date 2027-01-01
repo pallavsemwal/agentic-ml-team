@@ -96,6 +96,7 @@ function Shown({ page }: { page: TryPage }) {
         )}
       </Head>
       {proposal?.refusal && <RefusalCard of={proposal.refusal} />}
+      {proposal?.let_through && <LetThroughCard of={proposal.let_through} />}
       <div className="try-top">
         <div className="stack">
           {proposal ? <ProposalCard run={run.id} of={proposal} /> : <BaselineCard page={page} />}
@@ -111,7 +112,7 @@ function Shown({ page }: { page: TryPage }) {
         </div>
         {proposal && (
           <div className="stack">
-            <AssessmentCard of={proposal.assessment} lost={lost} />
+            <AssessmentCard of={proposal.assessment} lost={lost} run={run.id} />
             <PredictionCard of={proposal.prediction} />
             <DuplicatesCard of={proposal.duplicates} />
           </div>
@@ -271,6 +272,26 @@ function RefusalCard({ of }: { of: Refusal }) {
       {Object.keys(of.more).length > 0 && (
         <Facts facts={Object.entries(of.more).map(([name, value]) => [capital(name), value])} />
       )}
+    </Card>
+  );
+}
+
+function LetThroughCard({ of }: { of: NonNullable<Proposal["let_through"]> }) {
+  return (
+    <Card title="Tried before, and let through">
+      <p>
+        It repeats an idea that did not help in an earlier campaign
+        {of.run_id && of.proposal && (
+          <>
+            : <TryLink run={of.run_id} name={of.proposal} /> of{" "}
+            <Link to={paths.run(of.run_id)}>run {of.run_id.slice(0, 8)}</Link>
+          </>
+        )}
+        .
+      </p>
+      {of.result && <Said>{`How that ended: ${of.result}`}</Said>}
+      {of.because && <Said>{`Why it counts as the same: ${of.because}`}</Said>}
+      <Said>{`What it says is different: ${of.different ?? "not recorded"}`}</Said>
     </Card>
   );
 }

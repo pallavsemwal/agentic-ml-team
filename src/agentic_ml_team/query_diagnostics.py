@@ -106,6 +106,14 @@ def load(engine: Engine, run: Run, data: Path, evaluation_dir: Path) -> QueryEvi
         losses = {}
         for metric in losses_by(Unit.QUERY):
             rows, losses[metric] = loss_table(session, experiment_id, metric)
+    texts, relevant = texts_of(engine, run, data, evaluation_dir, rows)
+    return QueryEvidence(number, experiment_id, describe(texts, relevant), losses)
+
+
+def texts_of(
+    engine: Engine, run: Run, data: Path, evaluation_dir: Path, rows: np.ndarray
+) -> tuple[list[str], list[list[str]]]:
+    """These development queries and their relevant passages. Never for an agent."""
     frozen = Frozen.read(engine, evaluation_dir, run, data)
     # Only development queries are there, so none is of the test set.
     queries = frozen.development
@@ -116,8 +124,7 @@ def load(engine: Engine, run: Run, data: Path, evaluation_dir: Path) -> QueryEvi
         [text_of[passage] for passage, label in marked.items() if label > 0]
         for marked in labels(queries).relevance
     ]
-    features = describe(queries.column("text").to_pylist(), relevant)
-    return QueryEvidence(number, experiment_id, features, losses)
+    return list(queries.column("text").to_pylist()), relevant
 
 
 def describe(queries: Sequence[str], relevant: Sequence[Sequence[str]]) -> pa.Table:

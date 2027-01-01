@@ -97,14 +97,16 @@ class Llm:
         access: LlmAccess,
         before_call: Callable[[], None],
         save: Callable[[LlmCall], None] = lambda _: None,
+        charge: Callable[[UUID, Decimal], None] | None = None,
     ) -> None:
         """``before_call`` runs before every call, to stop at a spend cap. ``save`` keeps a record
         of each call: it gets the call when it is sent, and again each time more is known.
+        ``charge`` gets the cost of each call. Without one, it goes on the run's books.
         """
-        self._engine = engine
         self._access = access
         self._before_call = before_call
         self._save = save
+        self._record_cost = charge or (lambda run_id, usd: record_llm_cost(engine, run_id, usd))
 
     def ask(
         self,
@@ -117,15 +119,17 @@ class Llm:
         *,
         max_tokens: int = MAX_TOKENS,
         partial: Callable[[str], T | None] = lambda _: None,
+        attempts: int = ATTEMPTS,
     ) -> T:
         """Ask for a reply that fits the schema and passes ``check``, which raises ValueError.
 
         ``partial`` gets the text of a reply that was cut off at ``max_tokens``. It returns what
-        can be used of it, already checked, or None to ask again.
+        can be used of it, already checked, or None to ask again. ``attempts`` is how often it is
+        asked at most.
         """
         chat, price = self._access.connect(model, schema, max_tokens)
         problem = ""
-        for number in range(1, ATTEMPTS + 1):
+        for number in range(1, attempts + 1):
             self._before_call()
             request = prompt
             if problem:
@@ -174,7 +178,8 @@ class Llm:
                 problem = str(error)
             call.problem = problem
             self._save(call)
-        raise InvalidOutput(f"the {node} gave no valid reply in {ATTEMPTS} tries: {problem}")
+        tries = "1 try" if attempts == 1 else f"{attempts} tries"
+        raise InvalidOutput(f"the {node} gave no valid reply in {tries}: {problem}")
 
     def _charge(self, run_id: UUID, chat: Chat, price: Price, reply: AIMessage) -> Decimal:
         usage = reply.usage_metadata
@@ -182,5 +187,5 @@ class Llm:
             raise LlmError(f"{chat.label} did not report the call's tokens, so it has no cost")
         cache_writes = usage.get("input_token_details", {}).get("cache_creation") or 0
         cost = price.cost(usage["input_tokens"], usage["output_tokens"], cache_writes)
-        record_llm_cost(self._engine, run_id, cost)
+        self._record_cost(run_id, cost)
         return cost

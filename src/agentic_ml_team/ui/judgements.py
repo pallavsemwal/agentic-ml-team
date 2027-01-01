@@ -2,19 +2,23 @@
 what its proposal predicted, and which earlier idea it may repeat.
 
 The notebook has each as an entry, in the format of #204. Older runs have none, which is None here
-and "not recorded" in the app. An entry that cannot be read counts as not recorded. Nothing here
+and "not recorded" in the app. An entry that cannot be read counts as not recorded. The status of an
+older try is worked out by ``campaigns`` from the other records, which is said too. Nothing here
 reads the database or decides anything.
 """
 
 from collections.abc import Iterable
 from typing import Any
 
+from agentic_ml_team.campaigns import Judged
 from agentic_ml_team.notebook import EntryKind
 from agentic_ml_team.store import NotebookEntry
 
 Json = dict[str, Any]
 
 REFLECT, PREDICTION, DUPLICATES = "reflect", "prediction", "duplicate_check"
+# What a campaign found out about the losses of earlier ones, before its first proposals.
+LOOKED_BACK = "look_back"
 
 CAUSES = {
     "idea": "the idea itself",
@@ -29,13 +33,15 @@ STATUSES = {
     "supported": "the result supports it",
     "refuted": "tested, and it did not help",
     "confounded": "lost for another reason, open to retest",
-    "untested": "never given a fair test",
+    "untested": "not judged yet, or never given a fair test",
 }
+# Said of a confounded idea whose loss has no known cause.
+_UNEXPLAINED = "lost, and it is not known why: open to retest"
 
 
 def is_judgement(entry: NotebookEntry) -> bool:
     """Whether the entry is a guess or a prediction, to be kept apart from the facts."""
-    return entry.step == REFLECT or entry.details.get("guess") is True
+    return entry.step in (REFLECT, LOOKED_BACK) or entry.details.get("guess") is True
 
 
 def assessment(entries: Iterable[NotebookEntry]) -> Json | None:
@@ -50,15 +56,45 @@ def assessment(entries: Iterable[NotebookEntry]) -> Json | None:
     cause, status = details.get("cause"), details.get("idea_status")
     evidence = details.get("evidence")
     return {
+        "recorded": True,
         "summary": entry.summary,
         "at": entry.created_at,
         "guess": details.get("guess") is not False,  # Unless it says so, it is a guess.
         "written_by_run": details.get("written_by_run"),
+        **_said(status, cause),
+        "evidence": [str(one) for one in evidence] if isinstance(evidence, list) else [],
+    }
+
+
+def judged(entries: Iterable[NotebookEntry], now: Judged | None) -> Json | None:
+    """The same, as the next campaign goes by it: ``now`` is what ``campaigns`` says of the try,
+    from its entry or, without one that counts, from the other records. Then ``recorded`` is
+    false.
+    """
+    found = assessment(entries)
+    if now is None:
+        return found
+    if found is not None and (found["status"], found["cause"]) == (now.status, now.cause):
+        return found
+    return {
+        "recorded": False,
+        "summary": now.why,
+        "at": None,
+        "guess": now.guess,
+        "written_by_run": None,
+        **_said(now.status, now.cause),
+        "evidence": list(now.evidence),
+    }
+
+
+def _said(status: Any, cause: Any) -> Json:
+    """Both, and each in words."""
+    said = None if status is None else STATUSES.get(status, str(status))
+    return {
         "cause": cause,
         "cause_said": None if cause is None else CAUSES.get(cause, str(cause)),
         "status": status,
-        "status_said": None if status is None else STATUSES.get(status, str(status)),
-        "evidence": [str(one) for one in evidence] if isinstance(evidence, list) else [],
+        "status_said": _UNEXPLAINED if (status, cause) == ("confounded", "unknown") else said,
     }
 
 
