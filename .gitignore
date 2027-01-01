@@ -6,6 +6,9 @@ build/
 dist/
 .venv/
 
+# The dashboard, whose build goes to frontend/dist/
+node_modules/
+
 # Tool caches
 .pytest_cache/
 .ruff_cache/

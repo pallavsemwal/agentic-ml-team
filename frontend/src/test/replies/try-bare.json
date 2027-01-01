@@ -1,0 +1,91 @@
+{
+ "run": {
+  "id": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
+  "run_key": "recipes@c0c0c0c0/ft-new/s42/full",
+  "dataset": "recipes",
+  "version": "c0c0c0c0",
+  "status": "succeeded",
+  "state": "succeeded",
+  "driven": false,
+  "problem": null,
+  "brief": "Find the recipe for a question.",
+  "score": {
+   "metric": "ndcg_at_10",
+   "label": "nDCG@10",
+   "value": 0.71
+  },
+  "cost_usd": 3.5,
+  "budget_usd": 20.0,
+  "attempt": 1,
+  "started": "2026-03-04T09:01:00Z",
+  "trains_on": "local"
+ },
+ "name": "P3",
+ "previous": "P2",
+ "next": "P4",
+ "proposal": {
+  "name": "P3",
+  "type": "neural",
+  "round": 1,
+  "hypothesis": "Another loss",
+  "max_cost_usd": 1.5,
+  "gated_actions": [],
+  "refused": false,
+  "state": "not tested",
+  "assessment": null,
+  "prediction": null,
+  "duplicates": null,
+  "reason": "It is cheap.",
+  "competing_explanation": "The data is noisy.",
+  "explanation_kind": null,
+  "disproof": "The score falls on every fold.",
+  "finding_ids": [
+   "F1"
+  ],
+  "change": {
+   "method": "Method 3: change it."
+  },
+  "builds_on": "baseline",
+  "settings": [],
+  "refusal": null,
+  "let_through": {
+   "because": null,
+   "different": "The loss is another one.",
+   "run_id": "d0ade5e4-6026-5a03-99f2-a2ca23ba001d",
+   "proposal": "P1",
+   "result": "It was worse on every fold."
+  }
+ },
+ "experiment": null,
+ "stages": [],
+ "metric": {
+  "name": "ndcg_at_10",
+  "label": "nDCG@10"
+ },
+ "scores": [],
+ "rulings": [],
+ "picks": [],
+ "notebook": [],
+ "diff_check": {
+  "recorded": false,
+  "checked": false,
+  "problem": null,
+  "flagged": 0
+ },
+ "builds": [],
+ "review": null,
+ "jobs": [],
+ "errors": [],
+ "spread": null,
+ "totals": {
+  "compute_usd": 0,
+  "agents_usd": 0.0,
+  "gpu_s": null,
+  "jobs_s": 0,
+  "jobs": 0,
+  "retries": 0,
+  "repairs": 0,
+  "where": []
+ },
+ "calls": []
+}

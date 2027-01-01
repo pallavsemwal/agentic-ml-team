@@ -19,7 +19,7 @@ uv run alembic upgrade head     # create or update the tables
 ```
 
 After pulling new changes, run `uv sync` and `uv run alembic upgrade head` again. Every command that
-uses the database, and the debug page, first checks that it is at the newest migration, and stops
+uses the database, and the dashboard, first checks that it is at the newest migration, and stops
 with a message if it is not. If the database is newer than the code, update the code instead.
 
 ### Without Docker
@@ -195,7 +195,7 @@ primary metric, and to check the measured `min_gain`. "Reseed gain" is how far t
 gain much smaller than that says nothing. With only 2 seeds, both it and seed noise are rough guesses.
 
 The time limit is a safety cap: a normal fit ends well before it. One that reaches it is cut off, and
-its score depends on how busy the machine was. `mlteam run`, `status`, `noise` and the debug page flag
+its score depends on how busy the machine was. `mlteam run`, `status`, `noise` and the dashboard flag
 such fits, and their scores are never compared as complete: `mlteam improve` does not start from a
 baseline that has any, and a proposal ends as untested at its first one. If your baseline has some,
 raise `MLTEAM_BASELINE_TIME_LIMIT_S`. mlteam times each fit from outside the training code, and a
@@ -206,7 +206,7 @@ are missing, and so does repeating it after a fold failed. Hand-built packages, 
 data frozen with `mae` or `rmse` are not cross-validated.
 
 Only the current attempt at a fold can record a result. One that was replaced, or whose settings have
-changed since, is refused if it finishes late, with an error that names the attempt; the debug page
+changed since, is refused if it finishes late, with an error that names the attempt; the dashboard
 keeps that error with the step.
 
 ### Lab notebook
@@ -293,7 +293,7 @@ are kept. It pauses, with exit code 1, when:
 | --- | --- |
 | Waiting for your approval | Answer it (see [Approvals](#approvals)), then repeat the command. Columns flagged by the audit are asked about one by one |
 | A fault of the infrastructure | Fix it, for example start Docker, then repeat the command |
-| Undetermined: scoring failed and the cause is not known | Look at the logs in `mlteam ui --debug`, then repeat the command with `--reviewed` |
+| Undetermined: scoring failed and the cause is not known | Look at the logs in `mlteam ui`, then repeat the command with `--reviewed` |
 
 `mlteam status` lists what was tried and which experiment is the champion; `mlteam notebook show` has
 the reasons.
@@ -363,33 +363,38 @@ column has your answer, and the champion was scored again without the ones you a
 uv run mlteam ui                # http://127.0.0.1:8501; --port picks another
 ```
 
-One page, with what waits for your approval and what is running now: the step, the fit, the last ruling
-and the last result. Each request says what it would do and has an Approve and a Reject button. A click
-does the same as `mlteam approve` or `mlteam reject`. To open the sealed test set you confirm a second
-time. A paused run goes on when you repeat its command.
+It is built with [Node.js](https://nodejs.org) 22 or later. The first start and the first one after an
+update install what it needs and build it, which takes about a minute. Nothing on its pages is loaded from
+elsewhere.
 
-Below that, each run shows where it stands in a sentence, then a round's steps as a graph with the
-running one filled in, then its experiments in order: the baseline and every try and nomination, with
-its score, how much better it is and what became of it. The details stay closed until you pick one:
+It goes from the datasets down to one line of code, and every page has its own address:
 
-- **What a step did:** also what its agent was asked and said.
-- **Logs:** the latest activity, and the log of the job that runs.
-- **Notebook:** the lab notebook of the run.
+1. **Datasets** and their versions, with what waits for you and what runs now.
+2. **One dataset:** its versions, and its ideas from every campaign by status. An idea that lost for another
+   reason is listed as open to retest. The notebook of all its runs can be searched here. A version has its
+   evaluation rules, thresholds, sealed test set and runs.
+3. **One run:** each round as a graph of its agents, which follows the run as it goes. Click a step to read
+   what its agent was asked, said and left. Below it are the tries, the scores and their noise, the folds, the
+   error groups, the champions, every agent call, the logs and every problem.
+4. **One try:** the proposed method, the decision, what it predicted, why it lost, whether it repeats an
+   earlier idea, its code next to the code that it started from, where it ran and for how long, its errors and
+   retries, its scores and its cost. Changes that the diff check found outside the idea are coloured, each with
+   its reason.
 
-The first load takes a while, as the page says. Another run can be picked from a list.
+![One try, with its code next to the baseline's](docs/guide/images/dashboard-code.png)
+
+What an agent guessed is marked as a guess. What a run did not record, as older runs did not, is shown as
+"not recorded".
+
+The buttons start a run or a campaign, retry, cancel, publish, run the final test, and approve or reject a
+request. Each does the same as its command, with the same checks. What costs money, uses the GPU or cannot be
+undone asks first, and the final test and opening the sealed test set need the run's name typed in. A command that
+you start goes on when you close the page or stop `mlteam ui`. **Commands**, at the top, shows its output and
+can stop it. Its files are in `.ui` in `MLTEAM_RUNS_DIR`.
 
 The page listens on this computer only and needs the key in the link that `mlteam ui` opens in your
-browser. Each start makes a new key, so an old link stops working.
-
-### Debug page
-
-```sh
-uv run mlteam ui --debug
-```
-
-It lists every run, newest first. Select one to see its steps and their timing, the training
-settings and why they were chosen, how far cross-validation is and its noise, each agent call, and
-every problem: failed attempts, refused replies, errors and job logs. It refreshes every 3 seconds.
+browser. Each start makes a new key, so an old link stops working. It refuses an order that comes from another
+site. To change how often it asks for news, see `MLTEAM_UI_REFRESH_S` in `.env.example`.
 
 While a command runs the run, a panel at the top shows the current step, for how long it has run, what
 it waits for, the latest events, and the job's log as it grows.
@@ -939,7 +944,8 @@ fresh UUID, and the tests that use MLflow share one worker, so a run starts MLfl
 | `src/agentic_ml_team/store.py` | Postgres persistence |
 | `src/agentic_ml_team/schema.py` | Check that the database is at the newest migration |
 | `src/agentic_ml_team/records.py` | Recording steps and LLM calls |
-| `src/agentic_ml_team/ui/` | The dashboard, `mlteam ui`, and the debug page, `mlteam ui --debug` |
+| `src/agentic_ml_team/ui/` | The API of the dashboard, `mlteam ui` |
+| `frontend/` | The dashboard itself, a React app. `npm run check`, `npm test` and `npm run build` there check and build it |
 | `migrations/` | Database migrations (Alembic) |
 | `examples/titanic-hand-built/` | A hand-built Titanic model package, used by the phase 0 gate |
 | `docs/` | Design doc, glossary and ADRs |

@@ -1,6 +1,6 @@
-"""The debug page (``mlteam ui``), and the records of steps and LLM calls that it shows."""
+"""``mlteam ui``, and the records of steps and LLM calls that the dashboard shows."""
 
-import subprocess
+import socket
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -17,19 +17,19 @@ from langchain_core.messages import AIMessage
 from pydantic import SecretStr
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import InternalError
-from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
-from agentic_ml_team import baseline, llm
-from agentic_ml_team.cli import UI_KEY, app
+from agentic_ml_team import baseline, cli, llm
+from agentic_ml_team.cli import app
 from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
 from agentic_ml_team.models import Price
 from agentic_ml_team.providers import Claude, LlmError
 from agentic_ml_team.spec import BaselineResult
 from agentic_ml_team.store import LlmCall, Step, connect
-from agentic_ml_team.ui import page, queries
+from agentic_ml_team.ui import build, launcher, queries, server
 from fake_claude import FakeClaude, Reply
 from fake_openai import FakeOpenAi, OpenAiReply
+from ui_client import client, get, tab, texts
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 GOOD = {"strategy": "most_frequent", "reason": "x"}
@@ -167,32 +167,50 @@ def test_failed_call_is_saved_with_its_error(
 # The command.
 
 
-def test_page_is_on_localhost_only_and_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    commands: list[list[str]] = []
-    keys: list[str] = []
+def test_page_is_on_localhost_only_and_reports_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    served: list[tuple[str, int]] = []
+    made: list[dict[str, Any]] = []
+    links: list[str] = []
+    opened = threading.Event()
 
-    def call(command: list[str], *, env: dict[str, str]) -> int:
-        commands.append(command)
-        keys.append(env[UI_KEY])
-        return 0
+    def serve(_: Any, sock: socket.socket) -> None:
+        served.append(sock.getsockname())
+        assert opened.wait(30)
+        opened.clear()
+
+    def create_app(**given: Any) -> str:
+        made.append(given)
+        return "the app"
+
+    def open_browser(_: int, link: str, __: threading.Event) -> None:
+        links.append(link)
+        opened.set()
 
     monkeypatch.setenv("MLTEAM_DATABASE_URL", "postgresql+psycopg://unused")
-    monkeypatch.setattr(subprocess, "call", call)
+    monkeypatch.setattr(build, "ready", lambda *_: tmp_path)
+    monkeypatch.setattr(server, "serve", serve)
+    monkeypatch.setattr(server, "create_app", create_app)
+    monkeypatch.setattr(cli, "_open_browser", open_browser)
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
 
-    result = CliRunner().invoke(app, ["ui", "--port", "8600"])
+    result = CliRunner().invoke(app, ["ui", "--port", str(port)])
 
     assert result.exit_code == 0, result.output
-    assert "http://127.0.0.1:8600" in result.output
-    [command] = commands
-    assert "--server.address=127.0.0.1" in command
-    assert "--server.port=8600" in command
-    assert "--browser.gatherUsageStats=false" in command
-    assert command[4].endswith("dashboard.py")
-    # The key is new at each start, and is neither on the command line nor in the terminal.
-    debug = CliRunner().invoke(app, ["ui", "--debug"])
-    assert commands[1][4].endswith("page.py")
+    assert f"http://127.0.0.1:{port}" in result.output
+    assert served == [("127.0.0.1", port)]
+    [given] = made
+    assert (given["port"], given["app_dir"]) == (port, tmp_path)
+    assert isinstance(given["commands"], launcher.Processes)
+    # The key is new at each start. It is in the link after the #, which no server is sent, and
+    # not in the terminal.
+    again = CliRunner().invoke(app, ["ui", "--port", str(port)])
+    keys = [given["key"] for given in made]
+    assert links == [f"http://127.0.0.1:{port}/#key={key}" for key in keys]
     assert keys[0] != keys[1] and len(keys[0]) >= 32
-    assert keys[0] not in " ".join(command) + result.output + debug.output
+    assert keys[0] not in result.output + again.output and keys[1] not in again.output
 
 
 # The page, over real runs.
@@ -202,19 +220,16 @@ def mlteam(*args: str) -> Result:
     return CliRunner().invoke(app, args)
 
 
-def open_page(run_id: UUID | None = None) -> AppTest:
-    test = AppTest.from_file(str(Path(page.__file__)), default_timeout=30)
-    if run_id is not None:
-        test.query_params["run"] = str(run_id)
-    test.run()
-    assert not test.exception
-    return test
-
-
-def shown(test: AppTest) -> str:
-    """All the text on the page."""
-    kinds = (test.title, test.subheader, test.text, test.code, test.markdown, test.error, test.info)
-    return "\n".join(str(element.value) for kind in kinds for element in kind)
+def shown(run_id: UUID) -> str:
+    """All the text that the page of a run can show."""
+    page = get(f"/runs/{run_id}")
+    calls = [call for attempt in tab(run_id, "agents")["attempts"] for call in attempt["calls"]]
+    said = [f"{call['agent']}, try {call['number']}: {call['status']}" for call in calls]
+    said += [texts(get(f"/runs/{run_id}/calls/{call['id']}")) for call in calls]
+    for attempt in page["attempts"]:
+        said.append(get(f"/runs/{run_id}/attempts/{attempt['number']}/log")["text"])
+    said += [texts(tab(run_id, name)) for name in ("steps", "problems", "notebook")]
+    return "\n".join([texts(page), *said])
 
 
 @pytest.fixture
@@ -270,7 +285,7 @@ def test_page_follows_a_run_and_explains_its_failure(
             [row] = queries.list_runs(db)
             run_id = row.run.id
             live = queries.load_run(db, run_id)
-            text_then = shown(open_page(run_id))
+            text_then = shown(run_id)
         finally:
             looked.set()
         result = running.result()
@@ -292,7 +307,7 @@ def test_page_follows_a_run_and_explains_its_failure(
     assert [s.status for s in attempt.steps] == ["done", "done", "failed", "not run", "not run"]
     assert all(s.started and s.ended and s.started <= s.ended for s in attempt.steps[:3])
     assert queries.total_cost(attempt.calls) == ended.row.run.cost_usd > 0
-    text_now = shown(open_page(run_id))
+    text_now = shown(run_id)
     assert "baseline builder, try 1: accepted" in text_now
     assert "few rows, so a fast preset is enough" in text_now
     assert "exited with code 1" in text_now
@@ -300,14 +315,15 @@ def test_page_follows_a_run_and_explains_its_failure(
 
     # After a retry, which fails too, both attempts and their logs are there.
     assert mlteam(*args, "--retry").exit_code == 1
-    text_retried = shown(open_page(run_id))
-    assert "Attempt 2 (a retry), failed: exited with code 1" in text_retried
-    assert "Attempt 1, failed: exited with code 1" in text_retried
+    text_retried = shown(run_id)
+    assert tab(run_id, "problems")["attempts"] == [
+        {"number": 2, "state": "failed", "reason": "exited with code 1", "retry": True},
+        {"number": 1, "state": "failed", "reason": "exited with code 1", "retry": False},
+    ]
     assert text_retried.count("No module named") == 2
 
-    listed = open_page().dataframe[0].value
-    assert listed["Status"].tolist() == ["failed"]
-    assert listed["Problem"].tolist() == ["exited with code 1"]
+    listed = get("/home")["latest"]
+    assert (listed["status"], listed["problem"]) == ("failed", "exited with code 1")
 
 
 def test_error_that_leaves_the_run_active_is_shown(
@@ -343,5 +359,6 @@ def test_page_cannot_write(db: Engine, migrated_url: str) -> None:
 
 
 def test_page_without_runs_or_with_an_unknown_one(db: Engine, runs_root: Path) -> None:
-    assert "No runs yet" in shown(open_page())
-    assert "There is no such run" in shown(open_page(uuid4()))
+    assert (get("/home")["latest"], get("/home")["datasets"]) == (None, [])
+    reply = client().get(f"/api/runs/{uuid4()}")
+    assert (reply.status_code, reply.json()) == (404, {"error": "There is no such run."})

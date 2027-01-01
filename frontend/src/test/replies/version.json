@@ -1,0 +1,80 @@
+{
+ "name": "recipes",
+ "also": [],
+ "version": "c0c0c0c0",
+ "data_hash": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+ "rules": {
+  "target": "relevance",
+  "metric": "ndcg_at_10",
+  "label": "nDCG@10",
+  "n_folds": 2,
+  "n_seeds": 5,
+  "group_column": null,
+  "frozen": "2026-03-01T09:00:00Z"
+ },
+ "thresholds": [
+  {
+   "metric": "ndcg_at_10",
+   "label": "nDCG@10",
+   "value": 0.009,
+   "seed_noise": 0.003,
+   "seeds": 5
+  }
+ ],
+ "test_set": {
+  "opened": null,
+  "scores": []
+ },
+ "runs": [
+  {
+   "id": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
+   "run_key": "recipes@c0c0c0c0/ft-new/s42/full",
+   "dataset": "recipes",
+   "version": "c0c0c0c0",
+   "status": "succeeded",
+   "state": "succeeded",
+   "driven": false,
+   "problem": null,
+   "brief": "Find the recipe for a question.",
+   "score": {
+    "metric": "ndcg_at_10",
+    "label": "nDCG@10",
+    "value": 0.71
+   },
+   "cost_usd": 3.5,
+   "budget_usd": 20.0,
+   "attempt": 1,
+   "started": "2026-03-04T09:01:00Z",
+   "trains_on": "local",
+   "tries": 2,
+   "ideas": 4,
+   "rounds": 1,
+   "champion": 1
+  },
+  {
+   "id": "d0ade5e4-6026-5a03-99f2-a2ca23ba001d",
+   "run_key": "recipes@c0c0c0c0/ft-old/s42/full",
+   "dataset": "recipes",
+   "version": "c0c0c0c0",
+   "status": "succeeded",
+   "state": "succeeded",
+   "driven": false,
+   "problem": null,
+   "brief": "Find the recipe for a question.",
+   "score": {
+    "metric": "ndcg_at_10",
+    "label": "nDCG@10",
+    "value": 0.71
+   },
+   "cost_usd": 3.5,
+   "budget_usd": 20.0,
+   "attempt": 1,
+   "started": "2026-03-01T09:01:00Z",
+   "trains_on": "local",
+   "tries": 4,
+   "ideas": 4,
+   "rounds": 0,
+   "champion": 1
+  }
+ ]
+}

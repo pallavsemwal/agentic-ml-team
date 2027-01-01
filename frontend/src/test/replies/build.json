@@ -1,0 +1,55 @@
+{
+ "name": "build",
+ "title": "Write the code",
+ "who": "ML engineer",
+ "status": "done",
+ "note": "1 repair",
+ "times": 1,
+ "seconds": 120.0,
+ "cost_usd": 0.55,
+ "errors": [],
+ "entries": [],
+ "calls": [
+  {
+   "id": "ad5541a1-9133-5b02-bdf4-9e4b13309010",
+   "agent": "ML engineer",
+   "number": 1,
+   "status": "accepted",
+   "model": "a-model",
+   "cost_usd": 0.05,
+   "input_tokens": 1200,
+   "output_tokens": 300,
+   "started": "2026-03-04T09:49:00Z",
+   "seconds": 120.0,
+   "problem": null
+  }
+ ],
+ "proposals": null,
+ "picks": null,
+ "policy": null,
+ "requests": null,
+ "builds": [
+  {
+   "attempt_id": "693da109-ad76-5480-8acc-f6e3a044de12",
+   "number": 1,
+   "status": "did not work",
+   "summary": "Version 1 of the code",
+   "problem": "NameError: slow",
+   "diff": "--- a/train.py\n+++ b/train.py\n@@ -1,5 +1,5 @@\n def rate():\n-    return 1e-5\n+    return slow\n \n \n def epochs():",
+   "fix": null,
+   "after_a_failure": false
+  },
+  {
+   "attempt_id": "44202e6a-eab9-5da3-96fa-b11dcb027ed2",
+   "number": 2,
+   "status": "worked",
+   "summary": "Version 2 of the code",
+   "problem": null,
+   "diff": "--- a/encode.py\n+++ b/encode.py\n@@ -1 +1 @@\n-LENGTH = 256\n+LENGTH = 128\n--- a/train.py\n+++ b/train.py\n@@ -1,8 +1,8 @@\n def rate():\n-    return 1e-5\n+    return 3e-6\n \n \n def epochs():\n-    return 1\n+    return 4\n \n print(rate())",
+   "fix": "--- a/encode.py\n+++ b/encode.py\n@@ -1 +1 @@\n-LENGTH = 256\n+LENGTH = 128\n--- a/train.py\n+++ b/train.py\n@@ -1,8 +1,8 @@\n def rate():\n-    return slow\n+    return 3e-6\n \n \n def epochs():\n-    return 1\n+    return 4\n \n print(rate())",
+   "after_a_failure": true
+  }
+ ],
+ "decision": null,
+ "review": null
+}

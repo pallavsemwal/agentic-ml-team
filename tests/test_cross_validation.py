@@ -18,7 +18,6 @@ import pyarrow.parquet as pq
 import pytest
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
-from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
 from agentic_ml_team import baseline, cross_validation, graph, jobs
@@ -29,9 +28,10 @@ from agentic_ml_team.execution import Executor
 from agentic_ml_team.local import LocalPackages, LocalWorker
 from agentic_ml_team.store import Run
 from agentic_ml_team.thresholds import NoiseRule
-from agentic_ml_team.ui import page, queries
+from agentic_ml_team.ui import queries
 from agentic_ml_team.worker import Job, JobState, JobStatus
 from fake_claude import FakeClaude, Reply
+from ui_client import get, tab
 
 pytestmark = pytest.mark.slow  # uses Postgres
 
@@ -246,17 +246,14 @@ def test_baseline_is_scored_on_every_fold_and_seed(
 
 
 def page_shows_the_folds(run_id: UUID) -> None:
-    test = AppTest.from_file(str(Path(page.__file__)), default_timeout=30)
-    test.query_params["run"] = str(run_id)
-    test.run()
-    assert not test.exception
-    assert "This baseline is champion 1 of the run." in [element.value for element in test.text]
-    tables = [table.value for table in test.dataframe]
-    [noise] = [table for table in tables if "Seed noise" in table.columns]
-    assert noise["Metric"].tolist() == ["Log loss", "Brier", "Accuracy"]
-    [fits] = [table for table in tables if "Fold" in table.columns]
-    assert list(zip(fits["Seed"], fits["Fold"], strict=True)) == [(0, 1), (0, 2), (1, 1), (1, 2)]
-    assert all(0 < float(loss) < 1 for loss in fits["Log loss"])
+    page = tab(run_id, "folds")
+    assert page["summary"]["champion"] == 1  # This baseline is champion 1 of the run.
+    noise = page["summary"]["noise"]
+    assert [one["label"] for one in noise] == ["Log loss", "Brier", "Accuracy"]
+    assert all(one["seed_noise"] is not None for one in noise)
+    fits = page["fits"]
+    assert [(fit["seed"], fit["fold"]) for fit in fits] == [(0, 1), (0, 2), (1, 1), (1, 2)]
+    assert all(0 < fit["scores"]["log_loss"] < 1 for fit in fits)
 
 
 def check_experiment_links_back_to_the_raw_data(db: Engine, data: Path) -> None:
@@ -854,11 +851,8 @@ def test_fits_cut_off_by_the_time_limit_are_flagged(db: Engine, data: Path, tmp_
     view = queries.load_run(db, found["id"])
     assert view is not None
     assert [fit.cut_off for fit in view.fits] == [False, False, True, True]
-    test = AppTest.from_file(str(Path(page.__file__)), default_timeout=30)
-    test.query_params["run"] = str(found["id"])
-    test.run()
-    assert not test.exception
-    assert any("cut off 2 of 4 fits" in shown.value for shown in test.warning)
+    assert "cut off 2 of 4 fits" in get(f"/runs/{found['id']}")["cut_off"]
+    assert "cut off 2 of 4 fits" in tab(found["id"], "folds")["summary"]["cut_off"]
 
 
 def test_run_whose_own_model_was_cut_off_says_so(db: Engine, data: Path, tmp_path: Path) -> None:

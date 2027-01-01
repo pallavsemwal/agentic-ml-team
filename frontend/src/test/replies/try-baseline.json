@@ -1,0 +1,287 @@
+{
+ "run": {
+  "id": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
+  "run_key": "recipes@c0c0c0c0/ft-new/s42/full",
+  "dataset": "recipes",
+  "version": "c0c0c0c0",
+  "status": "succeeded",
+  "state": "succeeded",
+  "driven": false,
+  "problem": null,
+  "brief": "Find the recipe for a question.",
+  "score": {
+   "metric": "ndcg_at_10",
+   "label": "nDCG@10",
+   "value": 0.71
+  },
+  "cost_usd": 3.5,
+  "budget_usd": 20.0,
+  "attempt": 1,
+  "started": "2026-03-04T09:01:00Z",
+  "trains_on": "local"
+ },
+ "name": "baseline",
+ "previous": null,
+ "next": "P1",
+ "proposal": null,
+ "experiment": {
+  "id": "6940f29d-20ff-5b3a-a016-82dda6d92471",
+  "number": 1,
+  "status": "evaluated",
+  "meaning": "scored, not judged",
+  "reason": null,
+  "hypothesis": "The fine-tuned baseline",
+  "code_commit": "0000000000000000000000000000000000000000",
+  "config_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "package": "sha256:x"
+ },
+ "stages": [
+  {
+   "round": null,
+   "name": "Baseline",
+   "what": "baseline",
+   "state": "champion",
+   "score": 0.7,
+   "gain": null,
+   "fits": 2,
+   "planned": 2,
+   "builds_on": "",
+   "idea": ""
+  }
+ ],
+ "metric": {
+  "name": "ndcg_at_10",
+  "label": "nDCG@10"
+ },
+ "scores": [
+  {
+   "metric": "ndcg_at_10",
+   "label": "nDCG@10",
+   "direction": "higher",
+   "value": 0.7,
+   "champion": null,
+   "seeds": [
+    0
+   ]
+  },
+  {
+   "metric": "recall_at_100",
+   "label": "recall@100",
+   "direction": "higher",
+   "value": 0.9,
+   "champion": null,
+   "seeds": [
+    0
+   ]
+  }
+ ],
+ "rulings": [],
+ "picks": [],
+ "notebook": [
+  {
+   "id": 1,
+   "at": "2026-03-04T09:11:00Z",
+   "attempt": 1,
+   "kind": "decision",
+   "step": "begin",
+   "status": null,
+   "summary": "The criteria are fixed.",
+   "private_note": null,
+   "details": "{\n  \"criteria\": {\n    \"seeds\": [\n      0,\n      1\n    ],\n    \"explore\": true,\n    \"min_gain\": 0.01,\n    \"screen_seeds\": 1,\n    \"accept_policy\": \"statistical\",\n    \"explore_margin\": 0.01,\n    \"primary_metric\": \"ndcg_at_10\"\n  }\n}",
+   "guess": false,
+   "judgement": false
+  },
+  {
+   "id": 2,
+   "at": "2026-03-04T09:36:00Z",
+   "attempt": 1,
+   "kind": "decision",
+   "step": "propose",
+   "status": null,
+   "summary": "P2 repeats an idea of an earlier campaign.",
+   "private_note": null,
+   "details": "{\n  \"type\": \"neural\",\n  \"round\": 1,\n  \"repeats\": \"P1 of campaign d0ade5e4\",\n  \"proposal\": \"P2\",\n  \"refusals\": {\n    \"total\": 1,\n    \"in_a_row\": 1\n  },\n  \"earlier_gain\": -0.02,\n  \"nearly_because\": \"Both make the texts longer.\",\n  \"earlier_campaign\": {\n    \"result\": \"It was worse on every fold.\",\n    \"run_id\": \"d0ade5e4-6026-5a03-99f2-a2ca23ba001d\",\n    \"run_key\": \"recipes@c0c0c0c0/ft-old/s42/full\",\n    \"proposal\": \"P1\"\n  }\n}",
+   "guess": false,
+   "judgement": false
+  },
+  {
+   "id": 3,
+   "at": "2026-03-04T09:37:00Z",
+   "attempt": 1,
+   "kind": "result",
+   "step": "duplicate_check",
+   "status": null,
+   "summary": "P2 is close to an earlier idea.",
+   "private_note": null,
+   "details": "{\n  \"flagged\": true,\n  \"matches\": [\n    {\n      \"run\": \"d0ade5e4-6026-5a03-99f2-a2ca23ba001d\",\n      \"proposal\": \"P1\",\n      \"similarity\": 0.91,\n      \"idea_status\": \"refuted\"\n    }\n  ],\n  \"proposal\": \"P2\"\n}",
+   "guess": false,
+   "judgement": false
+  },
+  {
+   "id": 4,
+   "at": "2026-03-04T09:38:00Z",
+   "attempt": 1,
+   "kind": "decision",
+   "step": "propose",
+   "status": null,
+   "summary": "P3 may go on, though it is like an earlier idea.",
+   "private_note": null,
+   "details": "{\n  \"round\": 1,\n  \"different\": \"The loss is another one.\",\n  \"let_through\": \"P3\",\n  \"nearly_because\": null,\n  \"earlier_campaign\": {\n    \"result\": \"It was worse on every fold.\",\n    \"run_id\": \"d0ade5e4-6026-5a03-99f2-a2ca23ba001d\",\n    \"run_key\": \"recipes@c0c0c0c0/ft-old/s42/full\",\n    \"proposal\": \"P1\"\n  }\n}",
+   "guess": false,
+   "judgement": false
+  },
+  {
+   "id": 5,
+   "at": "2026-03-04T09:39:00Z",
+   "attempt": 1,
+   "kind": "result",
+   "step": "look_back",
+   "status": null,
+   "summary": "Why earlier tries on this dataset lost: P2, compute.",
+   "private_note": null,
+   "details": null,
+   "guess": false,
+   "judgement": true
+  },
+  {
+   "id": 6,
+   "at": "2026-03-04T09:42:00Z",
+   "attempt": 1,
+   "kind": "decision",
+   "step": "propose",
+   "status": null,
+   "summary": "Three ideas.",
+   "private_note": null,
+   "details": "{\n  \"round\": 1,\n  \"reasons\": {\n    \"P1\": \"The loss jumps.\",\n    \"P3\": \"It is cheap.\"\n  }\n}",
+   "guess": false,
+   "judgement": false
+  },
+  {
+   "id": 7,
+   "at": "2026-03-04T09:43:00Z",
+   "attempt": 1,
+   "kind": "result",
+   "step": "duplicate_check",
+   "status": null,
+   "summary": "P1 is new.",
+   "private_note": null,
+   "details": "{\n  \"flagged\": false,\n  \"matches\": [],\n  \"proposal\": \"P1\"\n}",
+   "guess": false,
+   "judgement": false
+  },
+  {
+   "id": 8,
+   "at": "2026-03-04T09:44:00Z",
+   "attempt": 1,
+   "kind": "hypothesis",
+   "step": "prediction",
+   "status": null,
+   "summary": "Long questions should gain.",
+   "private_note": null,
+   "details": "{\n  \"cites\": [\n    \"F1\"\n  ],\n  \"slice\": \"long questions\",\n  \"proposal\": \"P1\",\n  \"direction\": \"up\"\n}",
+   "guess": false,
+   "judgement": false
+  },
+  {
+   "id": 9,
+   "at": "2026-03-04T09:48:00Z",
+   "attempt": 1,
+   "kind": "decision",
+   "step": "lead",
+   "status": null,
+   "summary": "The lead picked P1.",
+   "private_note": null,
+   "details": "{\n  \"lead\": {\n    \"action\": \"run\",\n    \"reason\": \"It is the clearest test.\",\n    \"proposal_id\": \"P1\"\n  },\n  \"round\": 1,\n  \"shadow\": {\n    \"reason\": \"it is the cheapest\",\n    \"proposal_id\": \"P1\"\n  },\n  \"allowed\": [\n    \"P1\",\n    \"P3\"\n  ],\n  \"blocked\": {}\n}",
+   "guess": false,
+   "judgement": false
+  }
+ ],
+ "diff_check": {
+  "recorded": false,
+  "checked": false,
+  "problem": null,
+  "flagged": 0
+ },
+ "builds": [],
+ "review": null,
+ "jobs": [
+  {
+   "attempt_id": "156aec39-7ae5-5b56-aed3-a635bcc54ffb",
+   "what": "training",
+   "number": 1,
+   "state": "finished",
+   "where": "Modal",
+   "started": "2026-03-04T09:04:00Z",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": null,
+   "experiment": 1,
+   "seed": null,
+   "fold": null,
+   "train_s": null,
+   "cut_off": false,
+   "counts": false,
+   "scores": {}
+  },
+  {
+   "attempt_id": "8a79cefb-c63a-5d33-92c2-e184f3825a6c",
+   "what": "fold",
+   "number": 1,
+   "state": "finished",
+   "where": "Modal",
+   "started": "2026-03-04T09:13:00Z",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": null,
+   "experiment": 1,
+   "seed": 0,
+   "fold": 1,
+   "train_s": 180.0,
+   "cut_off": false,
+   "counts": true,
+   "scores": {
+    "ndcg_at_10": 0.71,
+    "recall_at_100": 0.9
+   }
+  },
+  {
+   "attempt_id": "0b877c75-7912-501c-a773-c642a27b8a67",
+   "what": "fold",
+   "number": 1,
+   "state": "finished",
+   "where": "Modal",
+   "started": "2026-03-04T09:21:00Z",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": null,
+   "experiment": 1,
+   "seed": 0,
+   "fold": 2,
+   "train_s": 180.0,
+   "cut_off": false,
+   "counts": true,
+   "scores": {
+    "ndcg_at_10": 0.69,
+    "recall_at_100": 0.9
+   }
+  }
+ ],
+ "errors": [],
+ "spread": null,
+ "totals": {
+  "compute_usd": 0.75,
+  "agents_usd": 0.0,
+  "gpu_s": 600.0,
+  "jobs_s": 720.0,
+  "jobs": 3,
+  "retries": 0,
+  "repairs": 0,
+  "where": [
+   "Modal"
+  ]
+ },
+ "calls": []
+}

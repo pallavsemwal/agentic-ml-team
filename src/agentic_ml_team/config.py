@@ -81,6 +81,15 @@ class Settings(BaseSettings):
 
     # The most entries `mlteam notebook search` shows.
     notebook_limit: int = Field(default=50, ge=1)
+    # The dashboard (`ui`): how often a page asks again while something runs and while nothing does,
+    # how much of a log it shows, how much of one that is still being written, and after how long
+    # without a sign of life a command that it started counts as lost.
+    ui_refresh_s: float = Field(default=3, ge=1, allow_inf_nan=False)
+    ui_idle_refresh_s: float = Field(default=20, ge=1, allow_inf_nan=False)
+    ui_log_chars: int = Field(default=100_000, ge=1)
+    ui_live_log_chars: int = Field(default=8_000, ge=1)
+    ui_lost_after_s: float = Field(default=60, ge=5, allow_inf_nan=False)
+
     # What a campaign learns from (`digest`; ADR 0008): the notebook of its dataset, with every
     # earlier campaign on the same data, or only that of its own run. Fixed when it begins.
     notebook_scope: Literal["dataset", "run"] = "dataset"

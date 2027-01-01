@@ -1,0 +1,534 @@
+{
+ "run": {
+  "id": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
+  "run_key": "recipes@c0c0c0c0/ft-new/s42/full",
+  "dataset": "recipes",
+  "version": "c0c0c0c0",
+  "status": "succeeded",
+  "state": "succeeded",
+  "driven": false,
+  "problem": null,
+  "brief": "Find the recipe for a question.",
+  "score": {
+   "metric": "ndcg_at_10",
+   "label": "nDCG@10",
+   "value": 0.71
+  },
+  "cost_usd": 3.5,
+  "budget_usd": 20.0,
+  "attempt": 1,
+  "started": "2026-03-04T09:01:00Z",
+  "trains_on": "local"
+ },
+ "name": "P1",
+ "previous": "baseline",
+ "next": "P2",
+ "proposal": {
+  "name": "P1",
+  "type": "neural",
+  "round": 1,
+  "hypothesis": "A slower learning rate",
+  "max_cost_usd": 1.5,
+  "gated_actions": [],
+  "refused": false,
+  "state": "rejected",
+  "assessment": {
+   "recorded": true,
+   "summary": "Training may have stopped too early.",
+   "at": "2026-03-04T10:39:00Z",
+   "guess": true,
+   "written_by_run": "ba9d9eca-3c3d-5889-b3d2-244d99ae2085",
+   "cause": "recipe",
+   "cause_said": "the training recipe",
+   "status": "confounded",
+   "status_said": "lost for another reason, open to retest",
+   "evidence": [
+    "The loss was still falling.",
+    "The epochs changed too."
+   ]
+  },
+  "prediction": {
+   "slice": "long questions",
+   "direction": "up",
+   "cites": [
+    "F1"
+   ],
+   "change": -0.01,
+   "held": false
+  },
+  "duplicates": {
+   "flagged": false,
+   "matches": []
+  },
+  "reason": "The loss jumps.",
+  "competing_explanation": "The data is noisy.",
+  "explanation_kind": null,
+  "disproof": "The score falls on every fold.",
+  "finding_ids": [
+   "F1"
+  ],
+  "change": {
+   "method": "Method 1: change it."
+  },
+  "builds_on": "baseline",
+  "settings": [],
+  "refusal": null,
+  "let_through": null
+ },
+ "experiment": {
+  "id": "94f740a8-4bfe-53fc-82a5-57888c4afc52",
+  "number": 2,
+  "status": "rejected",
+  "meaning": "tested: it did not beat the champion",
+  "reason": null,
+  "hypothesis": "A slower learning rate",
+  "code_commit": "0000000000000000000000000000000000000000",
+  "config_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "package": "sha256:x"
+ },
+ "stages": [
+  {
+   "round": 1,
+   "name": "P1",
+   "what": "try",
+   "state": "dropped",
+   "score": 0.675,
+   "gain": -0.02,
+   "fits": 2,
+   "planned": 2,
+   "builds_on": "champion",
+   "idea": "A slower learning rate"
+  }
+ ],
+ "metric": {
+  "name": "ndcg_at_10",
+  "label": "nDCG@10"
+ },
+ "scores": [
+  {
+   "metric": "ndcg_at_10",
+   "label": "nDCG@10",
+   "direction": "higher",
+   "value": 0.675,
+   "champion": 0.7,
+   "seeds": [
+    0
+   ]
+  },
+  {
+   "metric": "recall_at_100",
+   "label": "recall@100",
+   "direction": "higher",
+   "value": 0.885,
+   "champion": 0.9,
+   "seeds": [
+    0
+   ]
+  }
+ ],
+ "rulings": [
+  {
+   "round": 1,
+   "nomination": false,
+   "outcome": "rejected",
+   "explained": {
+    "headline": "Dropped early: nDCG@10 loss rose by 0.02 on the first seed.",
+    "checks": [
+     {
+      "name": "nDCG@10 loss is not clearly worse on the first seed",
+      "passed": false,
+      "measured": "worse by 0.02",
+      "needed": "worse by 0.01 at most"
+     }
+    ]
+   },
+   "summary": "Dropped: nDCG@10 fell by 0.02.",
+   "gains": [
+    {
+     "metric": "ndcg_at_10",
+     "label": "nDCG@10",
+     "mean": -0.02,
+     "se": 0.004,
+     "t": -5.0
+    },
+    {
+     "metric": "recall_at_100",
+     "label": "recall@100",
+     "mean": -0.01,
+     "se": 0.003,
+     "t": -3.333333333
+    }
+   ]
+  }
+ ],
+ "picks": [
+  {
+   "round": 1,
+   "picks": [
+    {
+     "who": "The lead",
+     "proposal": "P1",
+     "nominates": false,
+     "reason": "It is the clearest test."
+    },
+    {
+     "who": "The shadow rule, which runs nothing",
+     "proposal": "P1",
+     "nominates": false,
+     "reason": "it is the cheapest"
+    }
+   ]
+  }
+ ],
+ "notebook": [
+  {
+   "id": 1,
+   "at": "2026-03-04T10:05:00Z",
+   "attempt": 1,
+   "kind": "result",
+   "step": "diff_check",
+   "status": null,
+   "summary": "Two places are outside the idea.",
+   "private_note": null,
+   "details": "{\n  \"against\": \"6940f29d-20ff-5b3a-a016-82dda6d92471\",\n  \"checked\": true,\n  \"flagged\": [\n    {\n      \"file\": \"train.py\",\n      \"reason\": \"The idea changes the learning rate, and not the epochs. <b>x</b>\",\n      \"end_line\": 6,\n      \"start_line\": 6\n    },\n    {\n      \"file\": \"encode.py\",\n      \"reason\": \"Encoding is no part of it.\",\n      \"end_line\": 1,\n      \"start_line\": 1\n    }\n  ]\n}",
+   "guess": false,
+   "judgement": false
+  },
+  {
+   "id": 2,
+   "at": "2026-03-04T10:33:00Z",
+   "attempt": 1,
+   "kind": "decision",
+   "step": "decide",
+   "status": "rejected",
+   "summary": "Dropped: nDCG@10 fell by 0.02.",
+   "private_note": null,
+   "details": "{\n  \"flag\": \"below\",\n  \"gains\": {\n    \"ndcg_at_10\": {\n      \"t\": -5.0,\n      \"se\": 0.004,\n      \"mean\": -0.02\n    },\n    \"recall_at_100\": {\n      \"t\": -3.3333333333333335,\n      \"se\": 0.003,\n      \"mean\": -0.01\n    }\n  },\n  \"round\": 1,\n  \"seeds\": [\n    0\n  ],\n  \"margin\": 0.01,\n  \"decision\": \"drop\",\n  \"proposal\": \"P1\"\n}",
+   "guess": false,
+   "judgement": false
+  },
+  {
+   "id": 3,
+   "at": "2026-03-04T10:34:00Z",
+   "attempt": 1,
+   "kind": "result",
+   "step": "prediction",
+   "status": null,
+   "summary": "Long questions fell.",
+   "private_note": null,
+   "details": "{\n  \"held\": false,\n  \"slice\": \"long questions\",\n  \"change\": -0.01,\n  \"proposal\": \"P1\",\n  \"direction\": \"up\"\n}",
+   "guess": false,
+   "judgement": false
+  },
+  {
+   "id": 4,
+   "at": "2026-03-04T10:38:00Z",
+   "attempt": 1,
+   "kind": "result",
+   "step": "critique",
+   "status": null,
+   "summary": "Nothing stands out.",
+   "private_note": null,
+   "details": "{\n  \"leakage\": [\n    {\n      \"check\": \"target_leakage\",\n      \"answer\": \"clear\",\n      \"reason\": \"The code shows no sign of it.\"\n    },\n    {\n      \"check\": \"held_out_fit\",\n      \"answer\": \"clear\",\n      \"reason\": \"The code shows no sign of it.\"\n    },\n    {\n      \"check\": \"inconsistent_prediction\",\n      \"answer\": \"clear\",\n      \"reason\": \"The code shows no sign of it.\"\n    },\n    {\n      \"check\": \"fold_shortcut\",\n      \"answer\": \"clear\",\n      \"reason\": \"The code shows no sign of it.\"\n    },\n    {\n      \"check\": \"evaluation_changed\",\n      \"answer\": \"clear\",\n      \"reason\": \"The code shows no sign of it.\"\n    }\n  ],\n  \"concerns\": []\n}",
+   "guess": false,
+   "judgement": false
+  }
+ ],
+ "diff_check": {
+  "recorded": true,
+  "checked": true,
+  "problem": null,
+  "flagged": 2
+ },
+ "builds": [
+  {
+   "attempt_id": "693da109-ad76-5480-8acc-f6e3a044de12",
+   "number": 1,
+   "status": "did not work",
+   "summary": "Version 1 of the code",
+   "problem": "NameError: slow",
+   "diff": "--- a/train.py\n+++ b/train.py\n@@ -1,5 +1,5 @@\n def rate():\n-    return 1e-5\n+    return slow\n \n \n def epochs():",
+   "fix": null,
+   "after_a_failure": false
+  },
+  {
+   "attempt_id": "44202e6a-eab9-5da3-96fa-b11dcb027ed2",
+   "number": 2,
+   "status": "worked",
+   "summary": "Version 2 of the code",
+   "problem": null,
+   "diff": "--- a/encode.py\n+++ b/encode.py\n@@ -1 +1 @@\n-LENGTH = 256\n+LENGTH = 128\n--- a/train.py\n+++ b/train.py\n@@ -1,8 +1,8 @@\n def rate():\n-    return 1e-5\n+    return 3e-6\n \n \n def epochs():\n-    return 1\n+    return 4\n \n print(rate())",
+   "fix": "--- a/encode.py\n+++ b/encode.py\n@@ -1 +1 @@\n-LENGTH = 256\n+LENGTH = 128\n--- a/train.py\n+++ b/train.py\n@@ -1,8 +1,8 @@\n def rate():\n-    return slow\n+    return 3e-6\n \n \n def epochs():\n-    return 1\n+    return 4\n \n print(rate())",
+   "after_a_failure": true
+  }
+ ],
+ "review": null,
+ "jobs": [
+  {
+   "attempt_id": "693da109-ad76-5480-8acc-f6e3a044de12",
+   "what": "code on a sample",
+   "number": 1,
+   "state": "failed",
+   "where": "Modal",
+   "started": "2026-03-04T09:53:00Z",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": "NameError: slow",
+   "experiment": 2,
+   "seed": null,
+   "fold": null,
+   "train_s": null,
+   "cut_off": false,
+   "counts": false,
+   "scores": {}
+  },
+  {
+   "attempt_id": "44202e6a-eab9-5da3-96fa-b11dcb027ed2",
+   "what": "code on a sample",
+   "number": 2,
+   "state": "finished",
+   "where": "Modal",
+   "started": "2026-03-04T09:59:00Z",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": null,
+   "experiment": 2,
+   "seed": null,
+   "fold": null,
+   "train_s": null,
+   "cut_off": false,
+   "counts": false,
+   "scores": {}
+  },
+  {
+   "attempt_id": "604a4c93-8863-5eb4-acaf-c5609f16b5a2",
+   "what": "fold",
+   "number": 1,
+   "state": "finished",
+   "where": "Modal",
+   "started": "2026-03-04T10:10:00Z",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": null,
+   "experiment": 2,
+   "seed": 0,
+   "fold": 1,
+   "train_s": 180.0,
+   "cut_off": false,
+   "counts": true,
+   "scores": {
+    "ndcg_at_10": 0.68,
+    "recall_at_100": 0.89
+   }
+  },
+  {
+   "attempt_id": "0a4988da-d8ea-5095-904b-6f060d7e736b",
+   "what": "fold",
+   "number": 1,
+   "state": "failed",
+   "where": "Modal",
+   "started": "2026-03-04T10:18:00Z",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": "The container was lost",
+   "experiment": 2,
+   "seed": 0,
+   "fold": 2,
+   "train_s": null,
+   "cut_off": false,
+   "counts": false,
+   "scores": {}
+  },
+  {
+   "attempt_id": "4a2e0568-8e52-5c2e-95ee-67570c57dfba",
+   "what": "fold",
+   "number": 2,
+   "state": "finished",
+   "where": "Modal",
+   "started": "2026-03-04T10:23:00Z",
+   "seconds": 240.0,
+   "gpu_s": 200.0,
+   "cost_usd": 0.25,
+   "reason": null,
+   "experiment": 2,
+   "seed": 0,
+   "fold": 2,
+   "train_s": 180.0,
+   "cut_off": false,
+   "counts": true,
+   "scores": {
+    "ndcg_at_10": 0.67,
+    "recall_at_100": 0.88
+   }
+  }
+ ],
+ "errors": [
+  {
+   "what": "Code on a sample, try 1",
+   "detail": "NameError: slow"
+  },
+  {
+   "what": "Fold 2, seed 0, try 1: failed",
+   "detail": "The container was lost"
+  }
+ ],
+ "spread": {
+  "experiment": 2,
+  "name": "P1",
+  "status": "rejected",
+  "hypothesis": "A slower learning rate",
+  "champion": 1,
+  "ruling": "Dropped: nDCG@10 fell by 0.02.",
+  "note": "Error bars are one standard error to each side. With one seed they leave out the noise of seeds, so the real ones are longer. The gain is -0.02000, with standard error 0.00400 and t -5.00. To be accepted it must reach min_gain, 0.01, and be clear of the noise.",
+  "cut_off": false,
+  "spread": {
+   "kind": "dots",
+   "title": "nDCG@10 loss (lower is better)",
+   "rows": [
+    {
+     "label": "Champion mean",
+     "who": "Champion",
+     "value": 0.3,
+     "low": 0.292928932,
+     "high": 0.307071068,
+     "se": 0.007071068
+    },
+    {
+     "label": "Candidate mean",
+     "who": "Candidate",
+     "value": 0.325,
+     "low": 0.318732168,
+     "high": 0.331267832,
+     "se": 0.006267832
+    },
+    {
+     "label": "Fold 1, seed 0",
+     "who": "Champion",
+     "value": 0.29
+    },
+    {
+     "label": "Fold 1, seed 0",
+     "who": "Candidate",
+     "value": 0.32
+    },
+    {
+     "label": "Fold 2, seed 0",
+     "who": "Champion",
+     "value": 0.31
+    },
+    {
+     "label": "Fold 2, seed 0",
+     "who": "Candidate",
+     "value": 0.33
+    }
+   ],
+   "spans": [
+    {
+     "label": "Fold 1, seed 0",
+     "low": 0.29,
+     "high": 0.32
+    },
+    {
+     "label": "Fold 2, seed 0",
+     "low": 0.31,
+     "high": 0.33
+    }
+   ],
+   "lines": []
+  },
+  "gains": {
+   "kind": "dots",
+   "title": "Gain in nDCG@10 loss (above 0: the candidate is better)",
+   "rows": [
+    {
+     "label": "Mean gain",
+     "who": "Candidate",
+     "value": -0.02,
+     "low": -0.024,
+     "high": -0.016,
+     "se": 0.004
+    },
+    {
+     "label": "Fold 1, seed 0",
+     "who": "Candidate",
+     "value": -0.03
+    },
+    {
+     "label": "Fold 2, seed 0",
+     "who": "Candidate",
+     "value": -0.02
+    }
+   ],
+   "spans": [],
+   "lines": [
+    {
+     "at": 0
+    },
+    {
+     "at": 0.01,
+     "name": "min_gain 0.01"
+    }
+   ]
+  },
+  "pairs": [
+   {
+    "seed": 0,
+    "fold": 1,
+    "champion": 0.29,
+    "candidate": 0.32,
+    "gain": -0.03
+   },
+   {
+    "seed": 0,
+    "fold": 2,
+    "champion": 0.31,
+    "candidate": 0.33,
+    "gain": -0.02
+   }
+  ]
+ },
+ "totals": {
+  "compute_usd": 1.25,
+  "agents_usd": 0.1,
+  "gpu_s": 1000.0,
+  "jobs_s": 1200.0,
+  "jobs": 5,
+  "retries": 1,
+  "repairs": 1,
+  "where": [
+   "Modal"
+  ]
+ },
+ "calls": [
+  {
+   "id": "ad5541a1-9133-5b02-bdf4-9e4b13309010",
+   "agent": "ML engineer",
+   "number": 1,
+   "status": "accepted",
+   "model": "a-model",
+   "cost_usd": 0.05,
+   "input_tokens": 1200,
+   "output_tokens": 300,
+   "started": "2026-03-04T09:49:00Z",
+   "seconds": 120.0,
+   "problem": null
+  },
+  {
+   "id": "21e787f7-ce6f-5eba-ad10-0d93322dc371",
+   "agent": "critic",
+   "number": 1,
+   "status": "accepted",
+   "model": "a-model",
+   "cost_usd": 0.05,
+   "input_tokens": 1200,
+   "output_tokens": 300,
+   "started": "2026-03-04T10:35:00Z",
+   "seconds": 120.0,
+   "problem": null
+  }
+ ]
+}

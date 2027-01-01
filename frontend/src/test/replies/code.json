@@ -1,0 +1,44 @@
+{
+ "problem": null,
+ "against": "6940f29d-20ff-5b3a-a016-82dda6d92471",
+ "options": [
+  {
+   "id": "6940f29d-20ff-5b3a-a016-82dda6d92471",
+   "name": "the baseline"
+  }
+ ],
+ "files": [
+  {
+   "name": "encode.py",
+   "before": "LENGTH = 256\n",
+   "after": "LENGTH = 128\n",
+   "changed": true,
+   "flags": [
+    {
+     "start_line": 1,
+     "end_line": 1,
+     "reason": "Encoding is no part of it."
+    }
+   ]
+  },
+  {
+   "name": "train.py",
+   "before": "def rate():\n    return 1e-5\n\n\ndef epochs():\n    return 1\n\nprint(rate())\n",
+   "after": "def rate():\n    return 3e-6\n\n\ndef epochs():\n    return 4\n\nprint(rate())\n",
+   "changed": true,
+   "flags": [
+    {
+     "start_line": 6,
+     "end_line": 6,
+     "reason": "The idea changes the learning rate, and not the epochs. <b>x</b>"
+    }
+   ]
+  }
+ ],
+ "check": {
+  "recorded": true,
+  "checked": true,
+  "problem": null,
+  "flagged": 2
+ }
+}

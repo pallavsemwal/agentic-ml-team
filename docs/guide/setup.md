@@ -4,6 +4,7 @@
 
 You need Git, [Docker](https://docs.docker.com/get-docker/) (running) and
 [uv](https://docs.astral.sh/uv/). uv installs Python 3.12 for you.
+The dashboard (`mlteam ui`) also needs [Node.js](https://nodejs.org) 22 or later.
 
 ```sh
 uv sync
@@ -86,4 +87,5 @@ uv run mlteam run --data data/titanic/train.csv --brief "Predict survival" --pac
 | `Could not resolve authentication method` | No Claude key was found. Set `ANTHROPIC_API_KEY` or sign in with `ant auth login` |
 | `this data is not frozen yet` | Run `mlteam freeze` on the same file |
 | `Run already exists; nothing was created` | Normal: same data and seed means the same run. If it failed, add `--retry` |
+| `the dashboard is built with Node.js, which is not installed` | Install it, open a new terminal and repeat `mlteam ui` |
 | `cannot reach MLflow` | The run is still saved. Start MLflow, then `uv run mlteam publish <run>` |

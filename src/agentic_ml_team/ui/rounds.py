@@ -1,4 +1,4 @@
-"""What the debug page's views of the proposal loop show, worked out from the records.
+"""What the dashboard's views of the proposal loop show, worked out from the records.
 
 Nothing here reads the database: ``queries`` does, and ``charts`` and ``page`` draw the result.
 

@@ -1,0 +1,61 @@
+{
+ "name": "lead",
+ "title": "Pick an idea",
+ "who": "Lead",
+ "status": "done",
+ "note": "P1; shadow rule: P1, agrees",
+ "times": 1,
+ "seconds": 120.0,
+ "cost_usd": 0.05,
+ "errors": [],
+ "entries": [
+  {
+   "id": 1,
+   "at": "2026-03-04T09:48:00Z",
+   "attempt": 1,
+   "kind": "decision",
+   "step": "lead",
+   "status": null,
+   "summary": "The lead picked P1.",
+   "private_note": null,
+   "details": "{\n  \"lead\": {\n    \"action\": \"run\",\n    \"reason\": \"It is the clearest test.\",\n    \"proposal_id\": \"P1\"\n  },\n  \"round\": 1,\n  \"shadow\": {\n    \"reason\": \"it is the cheapest\",\n    \"proposal_id\": \"P1\"\n  },\n  \"allowed\": [\n    \"P1\",\n    \"P3\"\n  ],\n  \"blocked\": {}\n}",
+   "guess": false,
+   "judgement": false
+  }
+ ],
+ "calls": [
+  {
+   "id": "097b9360-1af5-58aa-9fa3-44095616cd83",
+   "agent": "lead",
+   "number": 1,
+   "status": "accepted",
+   "model": "a-model",
+   "cost_usd": 0.05,
+   "input_tokens": 1200,
+   "output_tokens": 300,
+   "started": "2026-03-04T09:45:00Z",
+   "seconds": 120.0,
+   "problem": null
+  }
+ ],
+ "proposals": null,
+ "picks": [
+  {
+   "who": "The lead",
+   "proposal": "P1",
+   "nominates": false,
+   "reason": "It is the clearest test."
+  },
+  {
+   "who": "The shadow rule, which runs nothing",
+   "proposal": "P1",
+   "nominates": false,
+   "reason": "it is the cheapest"
+  }
+ ],
+ "policy": null,
+ "requests": null,
+ "builds": null,
+ "decision": null,
+ "review": null
+}

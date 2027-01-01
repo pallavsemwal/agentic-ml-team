@@ -14,7 +14,6 @@ import pyarrow.parquet as pq
 import pytest
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
-from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner, Result
 
 from agentic_ml_team import cli, encoding_setup, model_cache, neural, retrieval_cv
@@ -24,8 +23,8 @@ from agentic_ml_team.encoders import Encoder
 from agentic_ml_team.neural import NeuralSettings
 from agentic_ml_team.retrieval_metrics import ndcg_at_10_losses, recall_at_100_losses
 from agentic_ml_team.store import Run
-from agentic_ml_team.ui import page
 from agentic_ml_team.worker import Job, JobState, JobStatus, Limits
+from ui_client import tab
 
 FOLDS, FROZEN_SEEDS = 2, 3
 SIZES = {"train": 12, "dev": 4, "test": 5}
@@ -472,18 +471,13 @@ def test_the_debug_page_shows_a_retrieval_run(db: Engine, worker: Jobs, data: Pa
     assert run(data).exit_code == 0
     [record] = query(db, "SELECT id FROM runs")
 
-    shown = AppTest.from_file(str(Path(page.__file__)), default_timeout=60)
-    shown.query_params["run"] = str(record["id"])
-    shown.run()
-
-    assert not shown.exception
-    tables = [table.value for table in shown.dataframe]
-    [noise] = [table for table in tables if "Seed noise" in table.columns]
-    assert noise["Metric"].tolist() == ["nDCG@10", "Recall@100"]
-    [fits] = [table for table in tables if "Fold" in table.columns]
-    assert "Log loss" not in fits.columns
-    mean = np.mean([float(score) for score in fits["nDCG@10"]])
-    assert mean == pytest.approx(float(noise["Mean"][0]), abs=1e-3)
+    page = tab(record["id"], "folds")
+    noise = page["summary"]["noise"]
+    assert [one["label"] for one in noise] == ["nDCG@10", "Recall@100"]
+    assert [metric["name"] for metric in page["metrics"]] == ["ndcg_at_10", "recall_at_100"]
+    assert all("log_loss" not in fit["scores"] for fit in page["fits"])
+    mean = np.mean([fit["scores"]["ndcg_at_10"] for fit in page["fits"]])
+    assert mean == pytest.approx(noise[0]["mean"], abs=1e-3)
 
 
 @pytest.mark.slow
