@@ -37,14 +37,14 @@ uv run mypy
 3. Change the code and its tests. Run only the tests for what you changed.
 4. Push, and open a pull request that says `Closes #<number>`.
 5. A separate review session checks it once. Fix everything in one push.
-6. Pallav merges when CI is green.
+6. Merge it when CI is green and the findings are fixed. No need to wait for Pallav.
 
 A new worktree has no `.env` or installed packages. Copy your `.env` into it and run `uv sync`.
 Remove the worktree after the merge: `git worktree remove .claude/worktrees/<number>-<slug>`.
 
 ## Rules that matter most
 
-- Never push to `main`, or merge your own pull request.
+- Never push to `main`, or merge a pull request whose CI is not green.
 - Never delete, skip or weaken a test to make it pass. If a test is wrong, say so in the pull
   request.
 - If behaviour changes on purpose, update its tests and list them in the pull request.
