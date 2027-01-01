@@ -5,7 +5,6 @@ The models are fakes and the worker is a stand-in, as in ``test_loop`` and ``tes
 
 import json
 import re
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -349,11 +348,12 @@ def test_a_replay_stops_at_its_own_limit(campaign: Lab, monkeypatch: pytest.Monk
     costly = proposed_neural(MINED, LONGER)
     costly.input_tokens = 300_000  # About a dollar.
     campaign.claude.script("propose", costly)
+    spent = query(campaign.db, "SELECT cost_usd FROM runs")
 
     result = replay(campaign, "--yes")
 
     assert result.exit_code == 0, result.output
     assert campaign.claude.nodes() == ["propose"]
     assert "Stopped before digest + recipe card: " in result.output
-    [spent] = query(campaign.db, "SELECT cost_usd FROM runs")
-    assert spent["cost_usd"] == Decimal(spent["cost_usd"])
+    # It is on no run's books.
+    assert query(campaign.db, "SELECT cost_usd FROM runs") == spent
