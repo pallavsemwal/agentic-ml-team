@@ -240,7 +240,7 @@ def test_another_number_for_code_that_reads_it_needs_no_agent(tmp_path: Path) ->
     def needed(made: NeuralChange, script: str) -> bool:
         draft = {
             "hypothesis": "h", "change": made.model_dump(), "competing_explanation": "c",
-            "explanation_kind": "luck", "disproof": "d", "finding_ids": ["F1"], "reason": "r",
+            "explanation_kind": "luck", "disproof": "d", "finding_ids": ["F1"],
         }  # fmt: skip
         record = ProposalRecord(draft=draft, config=apply(made, parent).model_dump())
         files = {"train.py": script, "settings.json": json.dumps(parent.settings)}
