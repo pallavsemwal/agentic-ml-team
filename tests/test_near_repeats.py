@@ -4,7 +4,17 @@ from itertools import combinations
 
 import pytest
 
-from agentic_ml_team.near_repeats import why_features, why_settings, why_words
+from agentic_ml_team.near_repeats import new_method, why_features, why_settings, why_words
+
+
+def test_concise_replacements() -> None:
+    assert new_method("Use float32", ["Use float64"])
+    assert new_method("Batch the encoding", ["Encode all rows at once"])
+    for empty in ("", "Try again", "Use a different approach", "Do something else", "retry 3"):
+        assert not new_method(empty, ["Use float64"])
+    assert not new_method("Use float32 instead", ["Use float64", "Use float32"])
+    assert not new_method("Batch the encoding", ["Batch the encoding again"])
+
 
 BANK = {
     "P1": "Fit a regularized sigmoid calibrator on out-of-fold champion predictions from each "

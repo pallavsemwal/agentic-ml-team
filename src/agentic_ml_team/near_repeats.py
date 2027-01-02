@@ -149,11 +149,13 @@ def new_method(replacement: str, previous: list[str]) -> bool:
     generic = {
         "try", "again", "different", "another", "new", "strategy", "approach", "retry",
         "method", "instead", "use", "implementation", "fix", "better", "code", "it",
+        "change", "do", "something", "else", "solution", "alternative", "improve",
+        "please", "just", "modify", "attempt", "rework", "reimplement", "rewrite",
     }  # fmt: skip
     words = set(_words(replacement)) - _FILLER - generic
     terms = {word for word in words if not word.isdigit()}
-    return len(terms) >= 3 and all(
-        not _same_words(replacement, old) and len(terms.difference(_words(old))) >= 2
+    return bool(terms) and all(
+        not _same_words(replacement, old) and bool(terms.difference(_words(old)))
         for old in previous
     )
 
