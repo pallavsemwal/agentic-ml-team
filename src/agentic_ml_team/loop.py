@@ -113,7 +113,7 @@ from agentic_ml_team.errors import MlteamError
 from agentic_ml_team.evaluator import EvaluationError, Evaluator
 from agentic_ml_team.execution import Executor, FitError
 from agentic_ml_team.frozen import development_folds, require_rules
-from agentic_ml_team.llm import Llm, LlmAccess
+from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
 from agentic_ml_team.metrics import LABELS, is_of_queries, mean_score
 from agentic_ml_team.neural import NeuralTraining
 from agentic_ml_team.neural_changes import NeuralConfig
@@ -694,7 +694,7 @@ def _build(team: Team, saver: PostgresSaver) -> Any:
         "rescore": ["begin", "end"],
         "begin": ["diagnose", "lead", "wait", "end"],
         "diagnose": ["propose", "end"],
-        "propose": ["lead", "end"],
+        "propose": ["lead", "begin", "end"],
         "lead": ["build", "score", "propose", "begin", "wait", "end"],
         "build": ["score", "lead", "begin", "hold", "end"],
         "score": ["decide", "begin", "hold", "end"],
@@ -1019,24 +1019,27 @@ def _propose(team: Team, state: State) -> State:
         _look_back(team)
     with Session(team.engine) as session:
         tries = team.tries(session)
-    made = proposer.run_node(
-        team.engine,
-        team.ask(),
-        team.models.propose,
-        run_id=team.run_id,
-        round=state["round"],
-        turn=state["turn"],
-        diagnosis=Diagnosis.model_validate(state["diagnosis"]),
-        columns=team.spec.data.columns,
-        options=team.options,
-        size=proposer.Size.from_settings(team.settings),
-        price=team.price,
-        tries=tries,
-        memory=team.memory,
-        new_method=team.new_method,
-        slices=team.where_it_fails,
-        implementation=lambda: team.implementation(summarize=True),
-    )
+    try:
+        made = proposer.run_node(
+            team.engine,
+            team.ask(),
+            team.models.propose,
+            run_id=team.run_id,
+            round=state["round"],
+            turn=state["turn"],
+            diagnosis=Diagnosis.model_validate(state["diagnosis"]),
+            columns=team.spec.data.columns,
+            options=team.options,
+            size=proposer.Size.from_settings(team.settings),
+            price=team.price,
+            tries=tries,
+            memory=team.memory,
+            new_method=team.new_method,
+            slices=team.where_it_fails,
+            implementation=lambda: team.implementation(summarize=True),
+        )
+    except InvalidOutput as error:  # Every retry is used up. The next round may do better.
+        return _end_round(team, state, str(error))
     lines = []
     with Session(team.engine) as session:
         for proposal in made:
@@ -1115,14 +1118,19 @@ def _lead(team: Team, state: State) -> State:
             team.say(f"  {step.reason}: asking for others")
             return after | {"next": "propose", "turn": state["turn"] + 1}
         case Action.END_ROUND:
-            text = f"Round {state['round']} ended without an experiment: {step.reason}"
-            _note(team, notebook.EntryKind.DECISION, _ROUND_ENDED, text)
-            team.say(f"  {text}")
-            return after | {"next": "begin"}
+            return after | _end_round(team, state, step.reason)
         case Action.PAUSE:
             return after | {"next": "wait"}
         case Action.STOP:
             return after | {"next": "end"}
+
+
+def _end_round(team: Team, state: State, why: str) -> State:
+    """Go on to the next round. This one made no progress, and ``counters`` counts the entry."""
+    text = f"Round {state['round']} ended without an experiment: {why}"
+    _note(team, notebook.EntryKind.DECISION, _ROUND_ENDED, text)
+    team.say(f"  {text}")
+    return {"next": "begin"}
 
 
 def _offered(session: Session, run_id: UUID, round: int, turn: int) -> list[Proposal]:

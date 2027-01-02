@@ -226,8 +226,9 @@ def after_try(campaign: Campaign, proposal: Proposal) -> Campaign:
 
 
 def after_refused_round(campaign: Campaign) -> Campaign:
-    """The counters once repeats have ended a round (``END_ROUND``): it made no progress, and used
-    no slot. The next round counts its refusals in a row afresh.
+    """The counters once repeats (``END_ROUND``) or a proposer without a valid reply have ended a
+    round: it made no progress, and used no slot. The next round counts its refusals in a row
+    afresh.
     """
     idle = campaign.rounds_without_progress + 1
     return replace(campaign, rounds_without_progress=idle, refusals_in_a_row=0)
