@@ -1169,6 +1169,31 @@ def test_a_proposer_without_a_valid_reply_skips_the_round(
     assert bench.claude.nodes().count("propose") == 4
 
 
+def test_a_skipped_round_counts_once_if_the_command_stops_right_after_it(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MLTEAM_NO_PROGRESS_LIMIT", "2")
+    bench.claude.script("propose", *[Reply("not JSON")] * 3)
+    bench.claude.script("engineer", BETTER)
+    end_round = loop._end_round
+
+    def stop(*args: Any) -> Any:
+        end_round(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, "_end_round", stop)
+        assert bench.improve().exit_code != 0
+    assert len(bench.notes("end_round")) == 1
+
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    assert len(bench.notes("end_round")) == 1
+    assert bench.query("SELECT DISTINCT round FROM proposals WHERE round >= 1") == [{"round": 2}]
+    assert bench.claude.nodes().count("propose") == 4
+
+
 def test_rounds_without_a_valid_proposal_end_the_campaign_at_its_limit(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:

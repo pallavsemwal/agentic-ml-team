@@ -1015,6 +1015,8 @@ def _diagnose(team: Team, state: State) -> State:
 
 
 def _propose(team: Team, state: State) -> State:
+    if _has_ended(team, state["round"]):  # The command stopped right after it.
+        return {"next": "begin"}
     if (state["round"], state["turn"]) == (1, 1):
         _look_back(team)
     with Session(team.engine) as session:
@@ -1125,9 +1127,28 @@ def _lead(team: Team, state: State) -> State:
             return after | {"next": "end"}
 
 
+def _ended(round: int) -> str:
+    return f"Round {round} ended without an experiment: "
+
+
+def _has_ended(team: Team, round: int) -> bool:
+    with Session(team.engine) as session:
+        found = session.scalar(
+            select(NotebookEntry.id)
+            .join(Experiment, Experiment.id == NotebookEntry.experiment_id)
+            .where(
+                Experiment.run_id == team.run_id,
+                NotebookEntry.step == _ROUND_ENDED,
+                NotebookEntry.summary.startswith(_ended(round)),
+            )
+            .limit(1)
+        )
+    return found is not None
+
+
 def _end_round(team: Team, state: State, why: str) -> State:
     """Go on to the next round. This one made no progress, and ``counters`` counts the entry."""
-    text = f"Round {state['round']} ended without an experiment: {why}"
+    text = f"{_ended(state['round'])}{why}"
     _note(team, notebook.EntryKind.DECISION, _ROUND_ENDED, text)
     team.say(f"  {text}")
     return {"next": "begin"}
