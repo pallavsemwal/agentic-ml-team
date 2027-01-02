@@ -191,6 +191,36 @@ def test_failed_interpretation_is_local_and_does_not_loop(db: Engine, problem: E
     assert llm.ask.call_count == 2
 
 
+@pytest.mark.parametrize("error", [InvalidOutput("bad"), LlmError("down")])
+@pytest.mark.parametrize("recover", [False, True])
+def test_summary_retry_window(
+    db: Engine, monkeypatch: pytest.MonkeyPatch, error: Exception, recover: bool
+) -> None:
+    run = champion(Notebook(db))
+    llm = Mock(spec=Llm)
+    llm.ask.side_effect = error
+    clock = Mock()
+    monkeypatch.setattr(impl, "time", clock)
+    clock.time.return_value = 1000
+    first = describe(db, run, llm)
+    assert "calls fillna" in first
+    clock.time.return_value += impl.SUMMARY_COOLDOWN - 1
+    assert describe(db, run, llm) == first
+    assert llm.ask.call_count == 1
+    clock.time.return_value += 1
+    llm.ask.side_effect = CapError("stop")
+    with pytest.raises(CapError):
+        describe(db, run, llm)
+    llm.ask.reset_mock()
+    llm.ask.side_effect = None if recover else error
+    llm.ask.return_value = SUMMARY
+    for _ in range(4):
+        result = describe(db, run, llm)
+        assert (CLAIM.behavior in result) == recover
+        clock.time.return_value += impl.SUMMARY_COOLDOWN
+    assert llm.ask.call_count == (1 if recover else impl.SUMMARY_LIMIT - 1)
+
+
 def test_missing_source_invalid_citation_and_caps(db: Engine) -> None:
     book = Notebook(db)
     run = champion(book)

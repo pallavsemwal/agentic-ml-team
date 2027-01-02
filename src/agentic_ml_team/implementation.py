@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import re
+import time
 import tokenize
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -31,6 +32,8 @@ from agentic_ml_team.store import Experiment, NotebookEntry, Run
 
 STEP = "implementation_manifest"
 VERSION = 1
+SUMMARY_LIMIT = 3
+SUMMARY_COOLDOWN = 300
 SOURCE_LIMIT = 18_000
 CONTEXT_LIMIT = 3_500
 GUIDANCE = (
@@ -71,6 +74,8 @@ class Manifest(Strict):
     interpretations: list[Evidence]
     status: Literal["static", "summarized", "unavailable", "invalid"]
     partial: bool
+    summary_attempts: int = 0
+    retry_after: float = 0
 
     def context(self) -> str:
         """Drop whole entries to keep every displayed citation intact."""
@@ -373,6 +378,18 @@ def describe(
             return "Champion source unavailable or different from the recorded package."
         identity = _hash(json.dumps([VERSION, model, package, config], sort_keys=True))
         cached = _cached(session, run, experiment, identity, shared, llm is not None)
+    # Failed interpretations are local to this champion. Cache reads never
+    # extend the deadline, and older failures count as one previous attempt.
+    attempts = 0
+    if cached is not None and cached.status in ("invalid", "unavailable"):
+        attempts = max(1, cached.summary_attempts)
+        if (
+            llm is not None
+            and files
+            and attempts < SUMMARY_LIMIT
+            and time.time() >= cached.retry_after
+        ):
+            cached = None
     if cached is None:
         if not files:
             return "Champion source unavailable. Settings alone do not establish behavior."
@@ -391,6 +408,9 @@ def describe(
         )
         if llm is not None and source.lines:
             _summarize(cached, llm, run_id, source)
+            cached.summary_attempts = attempts + 1
+            if cached.status != "summarized":
+                cached.retry_after = time.time() + SUMMARY_COOLDOWN
     with Session(engine) as session, session.begin():
         notebook.record(
             session,
