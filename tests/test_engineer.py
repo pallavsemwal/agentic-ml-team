@@ -828,12 +828,13 @@ def test_docker_build_of_the_real_baseline(
 def test_execution_stop_is_not_scientific_evidence(
     bench: Bench, claude: FakeClaude, response: dict[str, Any], execution: str
 ) -> None:
-    claude.script("engineer", Reply(response))
+    attempts = 1 if execution == "already_implemented" else 3
+    claude.script("engineer", *[Reply(response) for _ in range(attempts)])
     first = bench.propose(OTHER)
     made = bench.build(first)
     assert made.status == Outcome.IMPLEMENTATION_FAILED and made.package is None
     assert bench.build(first) == made
-    assert len(claude.requests) == 1
+    assert len(claude.requests) == attempts
     assert bench.query("SELECT * FROM builds") == []
     [entry] = bench.query("SELECT * FROM notebook_entries WHERE status IS NOT NULL")
     assert entry["details"]["execution"] == execution
@@ -846,7 +847,15 @@ def test_execution_stop_is_not_scientific_evidence(
         "failed_method": "Convert names to floats",
         "replacement": "Calculate row sums from numeric columns",
     }
-    assert bench.propose(OTHER, turn=2, retry=retry).repeats == "P1"
+    expected = "P1" if execution == "already_implemented" else None
+    assert bench.propose(OTHER, turn=2, retry=retry).repeats == expected
+
+
+def test_correct_unchanged(bench: Bench, claude: FakeClaude) -> None:
+    same = reply({"name": "train.py", "content": TRAIN})
+    claude.script("engineer", Reply(same), Reply(WORKS))
+    assert bench.build(bench.propose(OTHER)).package
+    assert len(claude.requests) == 2
 
 
 def test_existing_behavior_requires_source_and_missing_is_not_lost() -> None:

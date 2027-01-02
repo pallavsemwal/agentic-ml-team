@@ -130,6 +130,7 @@ class Llm:
         chat, price = self._access.connect(model, schema, max_tokens)
         problem = ""
         for number in range(1, attempts + 1):
+            last_error: ValueError | None = None
             self._before_call()
             request = prompt
             if problem:
@@ -175,11 +176,12 @@ class Llm:
                     f"{'.'.join(map(str, e['loc'])) or 'reply'}: {e['msg']}" for e in error.errors()
                 )
             except ValueError as error:
+                last_error = error
                 problem = str(error)
             call.problem = problem
             self._save(call)
         tries = "1 try" if attempts == 1 else f"{attempts} tries"
-        raise InvalidOutput(f"the {node} gave no valid reply in {tries}: {problem}")
+        raise InvalidOutput(f"the {node} gave no valid reply in {tries}: {problem}") from last_error
 
     def _charge(self, run_id: UUID, chat: Chat, price: Price, reply: AIMessage) -> Decimal:
         usage = reply.usage_metadata

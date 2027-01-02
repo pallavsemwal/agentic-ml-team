@@ -843,19 +843,27 @@ def _write(
     validate = task.check_reply(work, code)
     failed = _failed_files(engine, work) if work.draft.retry else []
 
+    unchanged: list[EngineerReply] = []
+
     def check(reply: EngineerReply) -> None:
+        unchanged.clear()
         try:
             validate(reply)
-        except NoChange:
-            # A repair that repeats broken code says nothing about the starting code.
-            if last is not None:
-                raise
+        except NoChange as error:
+            if last is None:
+                unchanged.append(reply)
+            raise NoChange(f"{error}. {reply.reason} Submit an effective change.") from error
         if failed and reply.already_implemented is None:
             after = code | {file.name: file.content for file in reply.files}
             if any(_same(previous, after) for previous in failed):
                 raise ValueError("this repeats a failed implementation; use the replacement method")
 
-    reply = llm.ask(work.run.id, "ML engineer", model, request, EngineerReply, check)
+    try:
+        reply = llm.ask(work.run.id, "ML engineer", model, request, EngineerReply, check)
+    except InvalidOutput as error:
+        if not unchanged or not isinstance(error.__cause__, NoChange):
+            raise
+        reply = unchanged[0]
     files = code | {file.name: file.content for file in reply.files}
     if reply.already_implemented is not None or (last is None and _same(code, files)):
         if reply.already_implemented is not None:
