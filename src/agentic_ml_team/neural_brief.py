@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from agentic_ml_team.neural_changes import LOSSES, MOST_NEGATIVES, NEGATIVES
-from agentic_ml_team.proposals import RETRY_RULE
+from agentic_ml_team.proposals import RETRY_RULE, UNTESTED_RULE
 
 TASK = """The task:
 - Search over FiQA: people ask questions about money, and the model must find the forum posts that
@@ -73,7 +73,14 @@ def _lines(options: Mapping[Any, str]) -> str:
 
 
 def propose_prompt(
-    facts: dict[str, Any], history: str, ideas: str, least: int, most: int, learned: str = ""
+    facts: dict[str, Any],
+    history: str,
+    ideas: str,
+    least: int,
+    most: int,
+    learned: str = "",
+    *,
+    new_method: bool = False,
 ) -> str:
     """The proposer's. The arguments are those of ``proposer.prompt``."""
     builds_on = "- builds_on: null, as every change is to the champion.\n"
@@ -117,9 +124,9 @@ def propose_prompt(
         "How to choose:\n"
         "- Prefer the failures that the diagnostician named. Its causes are guesses: a good "
         "proposal tests one.\n"
-        + RETRY_RULE
-        + "- Avoid the listed ideas, including rewordings and small numerical changes. "
-        "Such a proposal is refused.\n"
+        + (RETRY_RULE if new_method else UNTESTED_RULE)
+        + "- Propose no idea of the list at the end again, not in other words and not with a "
+        "number close to it. Such a proposal is refused.\n"
         "- Make the proposals differ in the idea, not only in a number.\n"
         "- A fit has champion.configuration.time_limit_s seconds in all, mining included. Hard "
         "negatives and many epochs take most of it.\n\n"

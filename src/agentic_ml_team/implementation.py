@@ -136,22 +136,24 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]{0,39}")
 _PRIVATE = re.compile(r"secret|password|credential|api_key|access_token|[0-9]{5}", re.I)
 
 
-def _safe(name: str) -> bool:
+def safe(name: str) -> bool:
     return bool(_NAME.fullmatch(name) and not _PRIVATE.search(name) and records.clean(name) == name)
 
 
-def _project(code: str, settings: Mapping[str, Any]) -> dict[int, str]:
-    """Show syntax and names, withholding literal values, comments and f-string text."""
+def _project(code: str, settings: Mapping[str, Any], values: bool = False) -> dict[int, str]:
+    """Show syntax and names, withholding literal values, comments and f-string text. With
+    ``values``, numbers are shown as they are.
+    """
     rows: dict[int, list[str]] = {}
     for token in tokenize.generate_tokens(io.StringIO(code).readline):
         value = token.string
         if token.type == tokenize.NAME:
-            value = value if _safe(value) else "_hidden"
+            value = value if safe(value) else "_hidden"
         elif token.type == tokenize.STRING:
             if value[1:-1] not in settings or value[0] not in "'\"":
                 value = "..."
         elif token.type == tokenize.NUMBER:
-            value = value if value in ("0", "1") else "..."
+            value = value if values or value in ("0", "1") else "..."
         elif token.type != tokenize.OP:
             continue
         rows.setdefault(token.start[0], []).append(value)
@@ -186,7 +188,7 @@ def _operations(
             name, action = node.name, "defines"
         else:
             continue
-        if node.lineno in visible and _safe(name):
+        if node.lineno in visible and safe(name):
             found.setdefault(node.lineno, f"{action} {name}")
     # A long sequence of repeated calls must not crowd out functions nested in a class
     # or loop: ast.walk visits shallow nodes first, regardless of line number.
@@ -216,7 +218,7 @@ _ROUTINE = frozenset(
 )
 
 
-def inspect(files: Mapping[str, str], settings: Mapping[str, Any]) -> Source:
+def inspect(files: Mapping[str, str], settings: Mapping[str, Any], values: bool = False) -> Source:
     source = Source({}, {}, [])
     names = sorted((n for n in files if n.endswith(".py")), key=lambda n: (n != "train.py", n))
     room = SOURCE_LIMIT
@@ -225,12 +227,12 @@ def inspect(files: Mapping[str, str], settings: Mapping[str, Any]) -> Source:
             source.partial = True
             break
         code = files[name]
-        if not _safe(name[:-3]) or len(code) > 120_000:
+        if not safe(name[:-3]) or len(code) > 120_000:
             source.partial = True
             continue
         try:
             tree = ast.parse(code)
-            projected = _project(code, settings)
+            projected = _project(code, settings, values)
         except (SyntaxError, ValueError, RecursionError, tokenize.TokenError):
             source.partial = True
             continue
@@ -272,13 +274,13 @@ def settings_of(config: Mapping[str, Any]) -> dict[str, int | float | str | bool
     scalars = {
         key: value
         for key, value in config.items()
-        if _safe(key)
+        if safe(key)
         and (
             isinstance(value, int | float)
             or (
                 key in {"task", "loss", "shape", "negatives", "preset"}
                 and isinstance(value, str)
-                and _safe(value)
+                and safe(value)
             )
         )
     }

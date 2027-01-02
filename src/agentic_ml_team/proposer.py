@@ -218,9 +218,18 @@ def render_ideas(ideas: Sequence[Idea], refuted: Sequence[PastTry] = ()) -> str:
     return "\n".join(parts)
 
 
-def prompt(facts: dict[str, Any], history: str, ideas: str, size: Size, learned: str = "") -> str:
+def prompt(
+    facts: dict[str, Any],
+    history: str,
+    ideas: str,
+    size: Size,
+    learned: str = "",
+    *,
+    new_method: bool = False,
+) -> str:
     """``facts`` come from ``_facts``, ``history`` is the run's whole compact notebook, ``ideas``
-    comes from ``render_ideas`` and ``learned`` from ``digest.for_proposer``.
+    comes from ``render_ideas`` and ``learned`` from ``digest.for_proposer``. ``new_method`` is
+    the campaign's rule for failed builds.
     """
     return (
         "You are the proposer of an ML team that improves a champion model one change at a time. "
@@ -262,7 +271,7 @@ def prompt(facts: dict[str, Any], history: str, ideas: str, size: Size, learned:
         "may simply be hard.\n"
         "- AutoGluon already handles missing values, text and categories, and combines columns. "
         "Propose what it would not find by itself.\n"
-        + proposals.RETRY_RULE
+        + (proposals.RETRY_RULE if new_method else proposals.UNTESTED_RULE)
         + "- The list at the end has the ideas that were already tried or are already queued. "
         "Propose none of them again, and none twice in your reply: not in other words, not with "
         "another number, and not as another variant of the same technique, such as isotonic "
@@ -309,6 +318,7 @@ def prepare(
     refuted: Sequence[PastTry] = (),
     again: Collection[UUID] = (),
     implementation: str = "",
+    new_method: bool = False,
 ) -> Request:
     """Put together what the proposer gets. ``refuted`` and ``again`` are of the dataset's notebook:
     what other campaigns refuted, and the experiments of this one whose ideas are open once more.
@@ -342,7 +352,7 @@ def prepare(
         return Request(
             guidance
             + neural_brief.propose_prompt(
-                facts, history, ideas, size.least, size.most, learned.text
+                facts, history, ideas, size.least, size.most, learned.text, new_method=new_method
             ),
             NeuralProposerReply,
             check,
@@ -351,7 +361,7 @@ def prepare(
             learned,
         )
     return Request(
-        guidance + prompt(facts, history, ideas, size, learned.text),
+        guidance + prompt(facts, history, ideas, size, learned.text, new_method=new_method),
         ProposerReply,
         check,
         _complete_part(parent, rules, size, ReasonedDraft, ProposerReply, learned),
@@ -377,6 +387,7 @@ def run_node(
     memory: Memory | None = None,
     slices: Callable[[], Report | None] = lambda: None,
     implementation: Callable[[], str] = lambda: "",
+    new_method: bool = False,
 ) -> list[Proposal]:
     """Propose changes to the run's champion and record them; repeats come back as refused.
 
@@ -385,7 +396,8 @@ def run_node(
     is proposed. A step that is resumed gets what it recorded. A proposal for an embedding model may
     build on one of ``tries``, which are alive. ``memory`` is how much of the dataset's notebook it
     gets, and ``slices`` works out where the model fails, which takes a while. Without ``memory``,
-    the campaign goes by its own run alone.
+    the campaign goes by its own run alone. ``new_method`` is its rule for failed builds, as in
+    ``proposals.record``.
     """
     with Session(engine) as session:
         if earlier := proposals.recorded(session, run_id, round=round, turn=turn):
@@ -404,6 +416,7 @@ def run_node(
                 recipe.card_for(proposals.load_parent(session, run).config.model_dump()),
                 slices(),
                 recipe_characters=memory.recipe_characters,
+                new_method=new_method,
             )
             refuted = proposals.refuted_before(session, run)
             again = proposals.reopened(session, run)
@@ -419,6 +432,7 @@ def run_node(
             refuted=refuted,
             again=again,
             implementation=context,
+            new_method=new_method,
         )
     reply = llm.ask(
         run_id,
@@ -440,6 +454,7 @@ def run_node(
             rules=request.rules,
             price=price,
             close_at=None if memory is None else memory.close_at,
+            new_method=new_method,
         )
 
 

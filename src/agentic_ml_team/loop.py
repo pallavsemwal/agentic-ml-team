@@ -46,6 +46,10 @@ proposal's prediction, and with the cause of a loss (``reflection``). That is so
 began with MLTEAM_NOTEBOOK_SCOPE at ``dataset``. It is fixed with the criteria, and a campaign from
 before it goes on with its own run's notebook.
 
+**Failed builds.** In a new campaign, an idea whose build failed may return only with a new method
+(``proposals``). That is fixed with the criteria too: a campaign from before the rule lets the idea
+return as it was.
+
 **Counters.** The policy's counters are worked out from Postgres each time (``counters``). The graph
 keeps only where the round is, so a resumed command cannot count anything twice.
 
@@ -152,6 +156,10 @@ _MEASURING = ("threshold_multiplier", "threshold_floor", "threshold_min_seeds")
 # How a retrieval campaign explores, which is fixed with the criteria.
 _EXPLORING = ("explore", "explore_margin")
 
+# What a failed build needs before its idea may return. Campaigns from before this rule have no
+# word on it, and keep theirs: the idea may return as it was.
+_FAILED_BUILDS = {"failed_builds": "new_method"}
+
 # The notebook step of a round that repeats ended. ``counters`` counts these entries.
 _ROUND_ENDED = "end_round"
 
@@ -244,6 +252,8 @@ class Team:
     n_folds: int = field(init=False)
     # The campaign goes by the whole notebook of its dataset. Set with the criteria.
     remembers: bool = field(init=False, default=False)
+    # An idea whose build failed returns only with a new method. Set with the criteria.
+    new_method: bool = field(init=False, default=False)
     # The command began at a pause after a fault: repeating it is what lets it go on.
     repeated: bool = field(init=False, default=False)
 
@@ -551,7 +561,7 @@ def _chosen(team: Team, n_seeds: int) -> dict[str, Any]:
     """What the user decides of the criteria, with what they leave to the measured noise unset."""
     names = {*_FIXED, *_MEASURING, *(() if team.fine_tune is None else _EXPLORING)}
     values = team.settings.model_dump(mode="json", include=names)
-    return values | {"seeds": list(range(n_seeds))}
+    return values | {"seeds": list(range(n_seeds))} | _FAILED_BUILDS
 
 
 def _require_same(state: dict[str, Any], now: dict[str, Any]) -> None:
@@ -593,6 +603,7 @@ def _go_by(team: Team, criteria: dict[str, Any]) -> None:
     if criteria.get("explore"):
         team.judge = team.judge.exploring(criteria["explore_margin"])
     team.remembers = criteria.get("notebook_scope") == "dataset"
+    team.new_method = criteria.items() >= _FAILED_BUILDS.items()
 
 
 def _go_by_measured(team: Team, run: Run, found: cross_validation.Report) -> None:
@@ -640,6 +651,8 @@ def _fix_criteria(team: Team, state: State) -> dict[str, Any]:
             criteria |= {"seeds": list(team.judge.seeds)}
             if "notebook_scope" not in state.get("chosen", {}):
                 criteria["notebook_scope"] = "run"  # It began before there was a choice.
+            if "failed_builds" in state.get("chosen", {}):
+                criteria |= _FAILED_BUILDS
             if team.fine_tune is not None:
                 margin = settings.explore_margin
                 margin = settings.min_gain if margin is None else margin
@@ -1020,6 +1033,7 @@ def _propose(team: Team, state: State) -> State:
         price=team.price,
         tries=tries,
         memory=team.memory,
+        new_method=team.new_method,
         slices=team.where_it_fails,
         implementation=lambda: team.implementation(summarize=True),
     )

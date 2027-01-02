@@ -1582,6 +1582,43 @@ def test_limits_cannot_be_set_while_the_audit_waits(
     assert len(leaky.claude.requests) == asked and leaky.stub.trained == []
 
 
+@pytest.mark.parametrize("begun_before", [True, False])
+def test_only_a_new_campaign_asks_for_a_new_method_after_a_failed_build(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, begun_before: bool
+) -> None:
+    monkeypatch.setenv("MLTEAM_MAX_PROPOSALS", "3")
+    monkeypatch.setenv("MLTEAM_NO_PROGRESS_LIMIT", "3")
+    monkeypatch.setenv("MLTEAM_BUILD_REPAIRS", "0")
+    bench.claude.script(
+        "propose", proposed(drop("z"), drop("x")), *[proposed(other("a"), other("b"))] * 2
+    )
+    last = picks("P5" if begun_before else None)
+    bench.claude.script("lead", picks("P1"), picks("P3"), last)
+    bench.claude.script("engineer", code('raise ValueError("no")'))
+    chosen = loop._chosen
+
+    def then(*args: Any) -> dict[str, Any]:
+        return {n: v for n, v in chosen(*args).items() if n != "failed_builds"}
+
+    with monkeypatch.context() as patch:
+        if begun_before:
+            patch.setattr(loop, "_chosen", then)
+        assert bench.improve().exit_code == 1  # It waits for an answer.
+    request = bench.query("SELECT id FROM decisions ORDER BY id")[0]["id"]
+    assert mlteam("approve", bench.key, "--request", str(request)).exit_code == 0
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+
+    assert bench.outcomes()[:2] == ["rejected", "implementation_failed"]
+    [begun] = bench.notes("begin")
+    assert ("failed_builds" in begun["details"]["criteria"]) != begun_before
+    again = bench.query("SELECT repeats_id FROM proposals WHERE number = 5")[0]
+    assert (again["repeats_id"] is None) == begun_before
+    told = bench.prompts("propose")
+    assert all(("so you may propose it again" in text) == begun_before for text in told)
+    assert all(("- retry: null unless" in text) != begun_before for text in told)
+
+
 @pytest.fixture
 def started_before_135(monkeypatch: pytest.MonkeyPatch) -> None:
     """Campaigns start with the state that they had then: criteria with every limit, and no word on

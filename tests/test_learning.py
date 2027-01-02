@@ -89,6 +89,14 @@ def test_without_slices_or_a_notebook_nothing_is_asked() -> None:
     assert "no slices" in str(learned.problem("long_queries", "up", []))
 
 
+def test_the_rule_for_untested_ideas_is_the_campaigns() -> None:
+    before, now = (
+        digest.for_proposer(Digest("", ()), new_method=new).text for new in (False, True)
+    )
+    assert "A confounded or untested idea may come back as it was." in before
+    assert "unless the rule for retry says otherwise" in now
+
+
 # Slices.
 
 LIMITS = Limits("ndcg_at_10", min_queries=10, share=0.25)

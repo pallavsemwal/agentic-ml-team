@@ -422,6 +422,10 @@ def test_existing_training_behavior_needs_no_patch_or_job(lab: Lab) -> None:
         ]
         assert behavior in prompt and "train.py:82-85" in prompt
     assert lab.worker.jobs == [] and lab.builds() == []
+    [check] = [
+        json.dumps(body["messages"]) for node, body in lab.claude.requests if node == "verify"
+    ]
+    assert re.search(r"learning_rate\W+: [\d.e-]+", check)
 
     with Session(lab.db) as session, session.begin():
         run_id = candidate["run_id"]
@@ -448,6 +452,7 @@ def test_existing_training_behavior_needs_no_patch_or_job(lab: Lab) -> None:
             rules=proposals.NeuralRules(frozenset({"F1"})),
             price=lambda _: Decimal(0),
             close_at=0.36,
+            new_method=True,
         )
         assert [item.repeats for item in again] == ["P1", "P1"]
         assert proposals.refusals(session, run_id, 2).total == 2

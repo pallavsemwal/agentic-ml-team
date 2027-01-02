@@ -391,7 +391,12 @@ def run(db: Engine) -> Run:
 
 
 def propose(
-    db: Engine, run: Run, *changes: dict[str, Any], round: int = 1, turn: int = 1
+    db: Engine,
+    run: Run,
+    *changes: dict[str, Any],
+    round: int = 1,
+    turn: int = 1,
+    new_method: bool = False,
 ) -> list[proposals.Proposal]:
     with Session(db) as session, session.begin():
         return proposals.record(
@@ -402,6 +407,7 @@ def propose(
             turn=turn,
             rules=RULES,
             price=lambda config: Decimal(config.time_limit_s) / 60,
+            new_method=new_method,
         )
 
 
@@ -485,8 +491,9 @@ def test_refusals_are_counted_in_a_row_within_a_round_and_in_all(db: Engine, run
 
 
 @pytest.mark.parametrize("outcome", list(Outcome))
+@pytest.mark.parametrize("new_method", [False, True])
 def test_only_an_idea_that_was_never_tested_may_be_proposed_again(
-    db: Engine, run: Run, outcome: Outcome
+    db: Engine, run: Run, outcome: Outcome, new_method: bool
 ) -> None:
     propose(db, run, FAMILY)
     with Session(db) as session, session.begin():
@@ -499,14 +506,13 @@ def test_only_an_idea_that_was_never_tested_may_be_proposed_again(
         session.add(experiment)
         session.flush()
         record.experiment_id = experiment.id
-    [again] = propose(db, run, FAMILY, turn=2)
-    retryable = (
-        notebook.MEANING[outcome].startswith("untested")
-        and outcome != Outcome.IMPLEMENTATION_FAILED
+    [again] = propose(db, run, FAMILY, turn=2, new_method=new_method)
+    retryable = notebook.MEANING[outcome].startswith("untested") and not (
+        new_method and outcome == Outcome.IMPLEMENTATION_FAILED
     )
     assert again.repeats == (None if retryable else "P1")
     # A third repeats the second, which is still open, whatever came of the first.
-    [third] = propose(db, run, FAMILY, turn=3)
+    [third] = propose(db, run, FAMILY, turn=3, new_method=new_method)
     assert third.repeats == ("P2" if retryable else "P1")
     with Session(db) as session:
         _, compact = notebook.compact_view(session, run.id)
@@ -609,17 +615,20 @@ def finish(db: Engine, run: Run, status: Outcome, *, champion: bool = False) -> 
 
 
 @pytest.mark.parametrize("outcome", list(Outcome))
-def test_retry_policy_for_near_repeats(db: Engine, run: Run, outcome: Outcome) -> None:
+@pytest.mark.parametrize("new_method", [False, True])
+def test_retry_policy_for_near_repeats(
+    db: Engine, run: Run, outcome: Outcome, new_method: bool
+) -> None:
     propose(db, run, SIGMOID)
     finish(db, run, outcome)
-    retryable = (
-        notebook.MEANING[outcome].startswith("untested")
-        and outcome != Outcome.IMPLEMENTATION_FAILED
+    retryable = notebook.MEANING[outcome].startswith("untested") and not (
+        new_method and outcome == Outcome.IMPLEMENTATION_FAILED
     )
-    assert propose(db, run, ISOTONIC, turn=2)[0].repeats == (None if retryable else "P1")
+    [again] = propose(db, run, ISOTONIC, turn=2, new_method=new_method)
+    assert again.repeats == (None if retryable else "P1")
     with Session(db) as session:
         listed = [idea.id for idea in proposals.ideas(session, run.id)]
-    if outcome == Outcome.IMPLEMENTATION_FAILED:
+    if new_method and outcome == Outcome.IMPLEMENTATION_FAILED:
         assert listed == []  # No scientific finding. Retry guidance is in earlier_proposals.
     else:
         assert listed == (["P2"] if retryable else ["P1"])
@@ -696,8 +705,8 @@ def test_legacy_no_change_blocks_near_repeats_only_on_the_same_base(db: Engine, 
             "the code is the same as before"
         )
         assert notebook.execution(session, experiment) == notebook.Execution.NO_EFFECTIVE_CHANGE
-    assert propose(db, run, ISOTONIC, turn=2)[0].repeats == "P1"
+    assert propose(db, run, ISOTONIC, turn=2, new_method=True)[0].repeats == "P1"
     assert refusals(db, run) == (1, 1)
-    propose(db, run, FAMILY, turn=3)
+    propose(db, run, FAMILY, turn=3, new_method=True)
     finish(db, run, Outcome.ACCEPTED, champion=True)
-    assert propose(db, run, ISOTONIC, round=2)[0].repeats is None
+    assert propose(db, run, ISOTONIC, round=2, new_method=True)[0].repeats is None
