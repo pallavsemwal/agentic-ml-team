@@ -298,7 +298,8 @@ RETRY_RULE = (
     "- retry: null unless retrying an implementation_failed change on the same base. "
     "Then name the latest failed proposal (proposal, e.g. P2), describe its failed_method "
     "and give a concrete replacement algorithm or code approach. A rewording is refused. "
-    "Never retry already_implemented. A no-op needs a new strategy. Infrastructure "
+    "Never retry a verified exact match. Unverified claims and no-ops need a new strategy. "
+    "Infrastructure "
     "failures can be retried unchanged. Change the settings for a fixed recipe.\n"
 )
 
@@ -948,7 +949,11 @@ def _execution_repeat(
         ):
             continue
         execution = notebook.execution(session, experiment)
-        if execution == notebook.Execution.ALREADY_IMPLEMENTED:
+        if (
+            execution == notebook.Execution.ALREADY_IMPLEMENTED
+            and key is not None
+            and key == row.fingerprint
+        ):
             return row, f"{execution} on the same base", None
         previous.append(row)
     if not previous:

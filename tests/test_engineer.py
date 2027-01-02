@@ -820,7 +820,6 @@ def test_docker_build_of_the_real_baseline(
 @pytest.mark.parametrize(
     ("response", "execution"),
     [
-        (reply() | {"already_implemented": 'key = table["x"]'}, "already_implemented"),
         (reply({"name": "train.py", "content": TRAIN}), "no_effective_change"),
         (reply({"name": "train.py", "content": "# comment only\n" + TRAIN}), "no_effective_change"),
     ],
@@ -828,7 +827,7 @@ def test_docker_build_of_the_real_baseline(
 def test_execution_stop_is_not_scientific_evidence(
     bench: Bench, claude: FakeClaude, response: dict[str, Any], execution: str
 ) -> None:
-    attempts = 1 if execution == "already_implemented" else 3
+    attempts = 3
     claude.script("engineer", *[Reply(response) for _ in range(attempts)])
     first = bench.propose(OTHER)
     made = bench.build(first)
@@ -847,8 +846,16 @@ def test_execution_stop_is_not_scientific_evidence(
         "failed_method": "Convert names to floats",
         "replacement": "Calculate row sums from numeric columns",
     }
-    expected = "P1" if execution == "already_implemented" else None
-    assert bench.propose(OTHER, turn=2, retry=retry).repeats == expected
+    assert bench.propose(OTHER, turn=2, retry=retry).repeats is None
+
+
+def test_unrelated_operation_gets_corrected(bench: Bench, claude: FakeClaude) -> None:
+    claim = reply() | {"already_implemented": "table = pd.read_parquet(data)"}
+    claude.script("engineer", Reply(claim), Reply(WORKS))
+    claude.script("verify", Reply({"complete_evidence": None}))
+    assert bench.build(bench.propose(OTHER)).package
+    [request] = [body for node, body in claude.requests if node == "verify"]
+    assert str(OTHER["description"]) in str(request)
 
 
 def test_correct_unchanged(bench: Bench, claude: FakeClaude) -> None:
@@ -860,6 +867,11 @@ def test_correct_unchanged(bench: Bench, claude: FakeClaude) -> None:
 
 def test_existing_behavior_requires_source_and_missing_is_not_lost() -> None:
     check = check_reply(CODE)
+    for line in ("import json", "unrelated = 1", 'key = table["x"]'):
+        with pytest.raises(ValueError, match="unique executable"):
+            check_reply({"train.py": line})(
+                EngineerReply.model_validate(reply() | {"already_implemented": line})
+            )
     with pytest.raises(ValueError, match="exact code line"):
         check(EngineerReply.model_validate(reply() | {"already_implemented": "invented()"}))
     with pytest.raises(ValueError, match="empty files"):
@@ -867,6 +879,15 @@ def test_existing_behavior_requires_source_and_missing_is_not_lost() -> None:
     for response in (reply(), reply({"name": "train.py", "content": TRAIN})):
         with pytest.raises(ValueError, match="Needs a second input"):
             check(EngineerReply.model_validate(response | {"missing": "Needs a second input"}))
+
+
+def test_legacy_claim_allows_new_strategy() -> None:
+    from unittest.mock import Mock
+
+    session = Mock()
+    session.scalar.return_value = {"execution": "already_implemented"}
+    experiment = Experiment(status=Outcome.IMPLEMENTATION_FAILED)
+    assert notebook.execution(session, experiment) == notebook.Execution.IMPLEMENTATION_FAILED
 
 
 def test_retry_text_cannot_change_an_identical_fixed_recipe(bench: Bench) -> None:

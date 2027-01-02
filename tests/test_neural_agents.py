@@ -397,6 +397,20 @@ def test_existing_training_behavior_needs_no_patch_or_job(lab: Lab) -> None:
             "fold from the in-batch contrastive denominator; keep its selected target unchanged."
         ),
     }
+    lab.claude.script(
+        "verify",
+        Reply(
+            {
+                "complete_evidence": {
+                    "file": "train.py",
+                    "start_line": 82,
+                    "end_line": 85,
+                    "behavior": behavior,
+                    "assumption": None,
+                }
+            }
+        ),
+    )
     result = lab.improve(change, LONGER, code=(response,))
     [candidate] = lab.candidates()
     assert candidate["status"] == "implementation_failed", result.output

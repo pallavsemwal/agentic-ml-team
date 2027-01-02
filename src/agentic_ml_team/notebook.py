@@ -104,7 +104,10 @@ def execution(session: Session, experiment: Experiment) -> Execution | None:
         .limit(1)
     )
     if details and details.get("execution") in Execution:
-        return Execution(details["execution"])
+        kind = Execution(details["execution"])
+        if kind == Execution.ALREADY_IMPLEMENTED and details.get("verified") is not True:
+            return Execution.IMPLEMENTATION_FAILED
+        return kind
     # Only recognize the old validator's exact messages on an initial submission.
     # An unchanged repair could instead have repeated a broken candidate.
     if re.fullmatch(

@@ -156,6 +156,8 @@ class FakeClaude:
             node = "critique"
         elif "files" in properties:
             node = "engineer"
+        elif "complete_evidence" in properties:
+            node = "verify"
         elif "behaviors" in properties:
             node = "manifest"
         elif "outside" in properties:
