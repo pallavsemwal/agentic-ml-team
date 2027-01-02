@@ -467,6 +467,27 @@ def test_a_proposal_must_cite_what_is_there(book: Notebook, claude: FakeClaude) 
         assert proposals.find(session, run.id, "P1").draft["cites"] == [name]
 
 
+def test_without_slices_a_proposal_may_cite_the_whole_set(
+    book: Notebook, claude: FakeClaude
+) -> None:
+    book.tried(book.run(), SIGMOID, judged=("refuted", "idea"))
+    run = book.run()
+
+    def reply(**said: str) -> Reply:
+        one = draft(other(STACK)).model_dump(mode="json")
+        one |= {"reason": "r", "finding_ids": ["F1"], "cites": ["whole_set"], **said}
+        return Reply({"proposals": [one]})
+
+    claude.script("propose", reply(), reply(whole_set_reason="It helps every row."))
+    ask(book, run)
+
+    assert len(claude.requests) == 2
+    assert "whole_set_reason must say in one line" in asked(claude.requests[1][1])
+    with Session(book.db) as session:
+        kept = proposals.find(session, run.id, "P1").draft
+    assert (kept["cites"], kept["whole_set_reason"]) == (["whole_set"], "It helps every row.")
+
+
 # Why a try lost.
 
 Judge = Callable[..., campaigns.Judged | None]

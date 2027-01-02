@@ -476,31 +476,50 @@ def _end(
 
 # What agents are told with it.
 
+# What a proposal cites in place of a slice if there are none.
+WHOLE_SET = "whole_set"
+
 
 @dataclass(frozen=True)
 class Learned:
     """What the proposer gets besides its own run, and what a proposal can take from it."""
 
     text: str
-    # What a proposal can cite: lines of the recipe card, tries and slices. If there is nothing, it
-    # need not cite anything.
+    # What a proposal can cite: lines of the recipe card, tries and slices. Without slices, it can
+    # also cite the whole set and say why. If there is nothing, it need not cite anything.
     recipe: tuple[str, ...] = ()
     tries: tuple[str, ...] = ()
     # Also what it can predict. Without slices, it need not predict anything.
     slices: tuple[str, ...] = ()
 
-    def problem(self, slice: str | None, direction: str | None, cites: Sequence[str]) -> str | None:
+    def problem(
+        self,
+        slice: str | None,
+        direction: str | None,
+        cites: Sequence[str],
+        whole_set_reason: str | None = None,
+    ) -> str | None:
         """What a proposal lacks, or None."""
         if self.slices and (slice not in self.slices or direction is None):
             return f"slice must be one of: {', '.join(self.slices)}; and direction up or down"
         if not self.slices and (slice is not None or direction is not None):
             return "slice and direction must be null: this task has no slices"
-        citable = (*self.recipe, *self.slices, *self.tries)
+        there = (*self.recipe, *self.slices, *self.tries)
+        citable = there if self.slices else (WHOLE_SET, *there)
         if unknown := [name for name in cites if name not in citable]:
             return f"cites names what is not there: {', '.join(unknown)}"
-        if citable and not cites:
-            return "cites must name at least one line of the recipe card, slice or try, such as "
-            f"{citable[0]}"
+        if there and not cites:
+            if self.slices:
+                return (
+                    "cites must name at least one line of the recipe card, slice or try, such as "
+                    f"{self.slices[0]}"
+                )
+            return (
+                "cites must name at least one thing that is there. This task has no slices, so "
+                f'cite the whole set: cites ["{WHOLE_SET}"], with one line in whole_set_reason'
+            )
+        if WHOLE_SET in cites and whole_set_reason is None:
+            return f"whole_set_reason must say in one line why it cites {WHOLE_SET}"
         return None
 
 
@@ -540,14 +559,31 @@ def for_proposer(
         )
     else:
         asked.append("- slice and direction: null.")
-    if lines or names or digest.tries:
+    kinds = [
+        *([f"a line of the recipe card, such as {lines[0]}"] if lines else []),
+        *(["a slice, by its name"] if names else []),
+        *(
+            [f"a try of the notebook, by its name, such as {digest.tries[0]}"]
+            if digest.tries
+            else []
+        ),
+    ]
+    if names:
         asked.append(
-            "- cites: what the proposal goes by, at least one of: a line of the recipe card, such "
-            "as R1; a slice, by its name; a try of the notebook, by its name. Cite only what led "
-            "you to it."
+            f"- cites: what the proposal goes by, at least one of: {'; '.join(kinds)}. Cite only "
+            "what led you to it.\n"
+            "- whole_set_reason: null."
+        )
+    elif kinds:
+        asked.append(
+            f'- cites: this task has no slices, so cite the whole set: "{WHOLE_SET}". Add what '
+            f"else led you to the proposal, if anything did: {'; '.join(kinds)}.\n"
+            "- whole_set_reason: one line on why the change should help on the whole set."
         )
     else:
-        asked.append("- cites: an empty list, as there is nothing to cite yet.")
+        asked.append(
+            "- cites: an empty list, as there is nothing to cite yet.\n- whole_set_reason: null."
+        )
     parts = [
         general.rstrip(),
         "You are also the researcher of this dataset. Read what follows before you choose: what "

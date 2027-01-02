@@ -336,7 +336,9 @@ class Draft(Strict):
     slice: str | None = None
     direction: Literal["up", "down"] | None = None
     # What it goes by: lines of the recipe card, slices and tries of the dataset's notebook.
+    # Without slices, the whole set (``digest.WHOLE_SET``), and why in one line.
     cites: list[str] = Field(default_factory=list)
+    whole_set_reason: Reason | None = None
 
     def retry_facts(self) -> dict[str, Any]:
         return {} if self.retry is None else {"retry": self.retry.model_dump()}
@@ -841,7 +843,7 @@ def stored_form(draft: Draft) -> dict[str, Any]:
     what only a campaign with its dataset's notebook has is left out if it is empty.
     """
     kept = draft.model_dump(mode="json", include=set(Draft.model_fields))
-    optional = ("retry", "different", "slice", "direction", "cites")
+    optional = ("retry", "different", "slice", "direction", "cites", "whole_set_reason")
     return {name: value for name, value in kept.items() if name not in optional or value}
 
 

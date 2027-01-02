@@ -89,6 +89,36 @@ def test_without_slices_or_a_notebook_nothing_is_asked() -> None:
     assert "no slices" in str(learned.problem("long_queries", "up", []))
 
 
+def test_the_error_for_no_citation_has_an_example_that_is_accepted() -> None:
+    learned = digest.for_proposer(
+        Digest("The digest", ("aaaaaaaa/P1",)),
+        slices=Report({"slices": [{"name": "long_queries"}]}),
+    )
+    said = str(learned.problem("long_queries", "up", []))
+    example = said.split("such as ")[1]
+    assert learned.problem("long_queries", "up", [example]) is None
+    # With slices, the whole set is no way around naming one.
+    for name, direction in ((None, None), ("long_queries", "up")):
+        assert (
+            learned.problem(name, direction, [digest.WHOLE_SET], "It helps everywhere") is not None
+        )
+
+
+@pytest.mark.parametrize("found", [None, Report({"slices": []})], ids=["table", "all too small"])
+def test_without_slices_a_proposal_cites_the_whole_set_and_says_why(found: Report | None) -> None:
+    learned = digest.for_proposer(Digest("The digest", ("aaaaaaaa/P1",)), slices=found)
+
+    assert learned.problem(None, None, ["whole_set"], "It helps everywhere") is None
+    assert learned.problem(None, None, ["whole_set", "aaaaaaaa/P1"], "It helps") is None
+    assert "whole_set_reason must say" in str(learned.problem(None, None, ["whole_set"]))
+    assert 'cites ["whole_set"], with one line' in str(learned.problem(None, None, []))
+    assert "not there: R1" in str(learned.problem(None, None, ["R1"]))
+    # It is told of nothing that is not there.
+    asked = learned.text[learned.text.index("- cites: ") :]
+    assert '"whole_set"' in asked and "aaaaaaaa/P1" in asked
+    assert "R1" not in asked and "a slice, by its name" not in asked
+
+
 def test_the_rule_for_untested_ideas_is_the_campaigns() -> None:
     before, now = (
         digest.for_proposer(Digest("", ()), new_method=new).text for new in (False, True)

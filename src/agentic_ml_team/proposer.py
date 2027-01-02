@@ -113,7 +113,9 @@ def _problem(
         proposals.apply(draft, proposals.base_of(draft, parent, rules), rules)
     except ValueError as error:
         return str(error)
-    return None if learned is None else learned.problem(draft.slice, draft.direction, draft.cites)
+    if learned is None:
+        return None
+    return learned.problem(draft.slice, draft.direction, draft.cites, draft.whole_set_reason)
 
 
 def check_reply(

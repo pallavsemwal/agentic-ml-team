@@ -325,8 +325,8 @@ uv run mlteam replay-proposer <run> --data data/fiqa
 
 It asks for 20 ideas with the digest alone, then for 20 more each time it adds the recipe card, the
 slices, and the causes of past losses. It counts how many ideas are close to an earlier one and what
-they cite. It costs money, so it shows an estimate and asks first, and it stops at
-`MLTEAM_REPLAY_CAP_USD`. It trains nothing, only reads the database, and writes to `runs/replays/`,
+they cite. A reply that is refused is asked for again, as in a campaign. It costs money, so it shows
+an estimate and asks first, and it stops at `MLTEAM_REPLAY_CAP_USD`. It trains nothing, only reads the database, and writes to `runs/replays/`,
 which Git ignores.
 
 #### The leakage audit

@@ -411,3 +411,49 @@ def test_a_replay_stops_at_its_own_limit(campaign: Lab, monkeypatch: pytest.Monk
     assert "Stopped before call 1 of digest + recipe card: " in result.output
     # It is on no run's books.
     assert query(campaign.db, "SELECT cost_usd FROM runs") == spent
+
+
+def test_a_replay_asks_again_as_a_campaign_does(
+    campaign: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    improve(campaign, "up", BAD)
+    campaign.claude.reset()
+    monkeypatch.setenv("MLTEAM_REPLAY_IDEAS", "2")
+    uncited = proposed_neural(MINED, LONGER)
+    for one in uncited.content["proposals"]:
+        one["cites"] = []
+    good = proposed_neural(MINED, LONGER)
+    # The first call is refused once, the second every time.
+    campaign.claude.script("propose", uncited, good, *[uncited] * 3, good, good)
+
+    result = replay(campaign, "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert campaign.claude.nodes() == ["propose"] * 7
+    assert "cites must name at least one" in asked(campaign.claude.requests[1][1])
+    assert "digest + recipe card, call 1: the proposer replay gave no valid reply in 3 tries" in (
+        result.output
+    )
+    [path] = (tmp_path / "runs" / "replays").iterdir()
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert [one["variant"] for one in written["batches"]] == [
+        "digest",
+        "digest + recipe card + slices",
+        "digest + recipe card + slices + causes",
+    ]
+
+
+def test_a_replay_checks_its_limit_before_a_retry(
+    campaign: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    improve(campaign, "up", BAD)
+    campaign.claude.reset()
+    monkeypatch.setenv("MLTEAM_REPLAY_IDEAS", "2")
+    monkeypatch.setenv("MLTEAM_REPLAY_CAP_USD", "1")
+    campaign.claude.script("propose", Reply("not JSON", input_tokens=450_000))
+
+    result = replay(campaign, "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert campaign.claude.nodes() == ["propose"]
+    assert "Stopped before a retry of call 1 of digest: " in result.output

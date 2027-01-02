@@ -10,8 +10,9 @@ earlier proposal, how many would be refused, and how many cite a recipe line, a 
 
 **It changes nothing.** The database is opened read-only, nothing trains, and no proposal is
 recorded. So a call's cost is not on the run's books either: the replay has its own limit
-(``MLTEAM_REPLAY_CAP_USD``), and no call is made that could go over it. The result is a file that
-Git ignores, as it holds ideas about one dataset.
+(``MLTEAM_REPLAY_CAP_USD``), and no call is made that could go over it. As in a campaign, a reply
+that is refused is asked for again, and each such retry is checked against the limit too. The result
+is a file that Git ignores, as it holds ideas about one dataset.
 
 It costs money, so the command shows an estimate and asks first.
 """
@@ -32,7 +33,7 @@ from sqlalchemy.orm import Session
 from agentic_ml_team import baseline, digest, exploring, proposals, proposer, recipe, slices
 from agentic_ml_team.diagnostician import Diagnosis
 from agentic_ml_team.errors import MlteamError
-from agentic_ml_team.llm import InvalidOutput, Llm, LlmAccess
+from agentic_ml_team.llm import ATTEMPTS, InvalidOutput, Llm, LlmAccess
 from agentic_ml_team.models import find_price
 from agentic_ml_team.neural_changes import NeuralConfig
 from agentic_ml_team.store import NotebookEntry, ProposalRecord, Run
@@ -66,8 +67,8 @@ class Planned:
     variant: Variant
     requests: list[proposer.Request]
     usual_usd: Decimal  # Of all its calls.
-    most_usd: Decimal
-    most_usd_per_call: Decimal
+    most_usd: Decimal  # The same, if each needs every retry.
+    most_usd_per_try: Decimal
 
 
 @dataclass(frozen=True)
@@ -162,7 +163,7 @@ def plan(
                 for reply in (_USUAL_REPLY, proposer.MAX_TOKENS)
             )
             calls = len(requests)
-            planned.append(Planned(variant, requests, usual * calls, most * calls, most))
+            planned.append(Planned(variant, requests, usual * calls, most * calls * ATTEMPTS, most))
     return planned
 
 
@@ -182,6 +183,10 @@ def _diagnosis(session: Session, run: Run) -> Diagnosis:
     return Diagnosis.model_validate(details)
 
 
+class _Full(Exception):
+    """The next try could go over the limit."""
+
+
 def replay(
     engine: Engine,
     run_id: UUID,
@@ -193,27 +198,26 @@ def replay(
     close_at: float,
     say: Callable[[str], None],
 ) -> list[Batch]:
-    """Ask for each variant's ideas and count. Stops before a call that could go over ``cap_usd``,
+    """Ask for each variant's ideas and count. Stops before a try that could go over ``cap_usd``,
     with what it has.
     """
     spent = [Decimal(0)]
+    most = Decimal(0)  # That the next try may cost.
 
     def charge(_: UUID, usd: Decimal) -> None:
         spent[0] += usd
 
-    llm = Llm(engine, access, lambda: None, charge=charge)
+    def check_limit() -> None:
+        if spent[0] + most > cap_usd:
+            raise _Full
+
+    llm = Llm(engine, access, check_limit, charge=charge)
     batches = []
     full = False
     for one in planned:
-        before, replies = spent[0], []
+        before, replies, most = spent[0], [], one.most_usd_per_try
         for number, request in enumerate(one.requests, 1):
-            if full := spent[0] + one.most_usd_per_call > cap_usd:
-                say(
-                    f"Stopped before call {number} of {one.variant.name}: it may cost "
-                    f"${one.most_usd_per_call:.2f}, and ${cap_usd - spent[0]:.2f} of "
-                    "MLTEAM_REPLAY_CAP_USD is left"
-                )
-                break
+            at = spent[0]
             try:
                 reply = llm.ask(
                     run_id,
@@ -224,8 +228,16 @@ def replay(
                     request.check,
                     max_tokens=proposer.MAX_TOKENS,
                     partial=request.partial,
-                    attempts=1,
                 )
+            except _Full:
+                full = True
+                # Each try costs something, so what was spent on this call says if it is a retry.
+                which = "call" if spent[0] == at else "a retry of call"
+                say(
+                    f"Stopped before {which} {number} of {one.variant.name}: it may cost "
+                    f"${most:.2f}, and ${cap_usd - spent[0]:.2f} of MLTEAM_REPLAY_CAP_USD is left"
+                )
+                break
             except InvalidOutput as error:  # It was paid for, and the others still count.
                 say(f"{one.variant.name}, call {number}: {error}")
                 continue

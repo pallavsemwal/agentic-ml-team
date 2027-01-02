@@ -1153,6 +1153,60 @@ def test_repeats_are_refused_until_they_end_the_round(
     assert "The campaign has ended: 3 rounds without progress" in result.output
 
 
+def test_a_proposer_without_a_valid_reply_skips_the_round(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MLTEAM_NO_PROGRESS_LIMIT", "2")
+    bench.claude.script("propose", *[Reply("not JSON")] * 3)  # The call and its 2 retries.
+    bench.claude.script("engineer", BETTER)
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    [ended] = bench.notes("end_round")
+    assert ended["summary"].startswith("Round 1 ended without an experiment: the proposer gave no")
+    assert bench.query("SELECT DISTINCT round FROM proposals WHERE round >= 1") == [{"round": 2}]
+    assert bench.outcomes() == ["accepted"]
+    assert bench.claude.nodes().count("propose") == 4
+
+
+def test_a_skipped_round_counts_once_if_the_command_stops_right_after_it(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MLTEAM_NO_PROGRESS_LIMIT", "2")
+    bench.claude.script("propose", *[Reply("not JSON")] * 3)
+    bench.claude.script("engineer", BETTER)
+    end_round = loop._end_round
+
+    def stop(*args: Any) -> Any:
+        end_round(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, "_end_round", stop)
+        assert bench.improve().exit_code != 0
+    assert len(bench.notes("end_round")) == 1
+
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    assert len(bench.notes("end_round")) == 1
+    assert bench.query("SELECT DISTINCT round FROM proposals WHERE round >= 1") == [{"round": 2}]
+    assert bench.claude.nodes().count("propose") == 4
+
+
+def test_rounds_without_a_valid_proposal_end_the_campaign_at_its_limit(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MLTEAM_NO_PROGRESS_LIMIT", "2")
+    bench.claude.script("propose", *[Reply("not JSON")] * 6)
+    result = bench.improve()
+
+    assert result.exit_code == 0, result.output
+    assert "The campaign has ended: 2 rounds without progress" in result.output
+    assert len(bench.notes("end_round")) == 2 and bench.outcomes() == []
+    assert bench.claude.nodes().count("propose") == 6
+
+
 def test_approval_pauses_the_campaign_until_the_user_answers(bench: Bench) -> None:
     bench.claude.script("propose", proposed(drop("z"), drop("x")))
     paused = bench.improve()
