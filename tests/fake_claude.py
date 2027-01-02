@@ -55,6 +55,17 @@ DEFAULT_REPLIES: dict[str, dict[str, Any]] = {
         "missing": None,
         "files": [{"name": "note.py", "content": "NOTE = 1\n"}],
     },
+    "manifest": {
+        "behaviors": [
+            {
+                "file": "train.py",
+                "start_line": 1,
+                "end_line": 2,
+                "behavior": "Selects columns conditionally",
+                "assumption": "The function is called.",
+            }
+        ]
+    },
     "diff_check": {"outside": []},
     "reflect": {"cause": "idea", "why": "The idea does not help.", "evidence_ids": ["E1"]},
 }
@@ -145,6 +156,10 @@ class FakeClaude:
             node = "critique"
         elif "files" in properties:
             node = "engineer"
+        elif "complete_evidence" in properties:
+            node = "verify"
+        elif "behaviors" in properties:
+            node = "manifest"
         elif "outside" in properties:
             node = "diff_check"
         elif "evidence_ids" in properties:

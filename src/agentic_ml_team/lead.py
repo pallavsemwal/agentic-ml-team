@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 from agentic_ml_team import digest, notebook, policy, proposals
 from agentic_ml_team.diagnostician import Diagnosis
 from agentic_ml_team.exploring import Nomination, Try, base_name
+from agentic_ml_team.implementation import GUIDANCE
 from agentic_ml_team.llm import Llm
 from agentic_ml_team.policy import Action, Campaign, Limits, Review, Step
 from agentic_ml_team.proposals import Draft, Proposal, Reason, read_config, read_draft
@@ -267,6 +268,7 @@ def run_node(
     ruled_out: AbstractSet[str] = frozenset(),
     exploration: Exploration | None = None,
     memory: digest.Memory | None = None,
+    implementation: Callable[[], str] = lambda: "",
 ) -> Choice:
     """Choose what happens next, and put the choice in the lab notebook.
 
@@ -302,12 +304,14 @@ def run_node(
             None if memory is None else digest.build(session, run, memory.size)
         )
 
+    if context := implementation():
+        facts["champion"]["implementation"] = context
     reply_type: type[AnyReply] = LeadReply if exploration is None else NominatingReply
     reply: AnyReply = llm.ask(
         run_id,
         "lead",
         model,
-        prompt(facts, history, learned),
+        (GUIDANCE if context else "") + prompt(facts, history, learned),
         reply_type,
         check_reply(reviewed, tries),
     )

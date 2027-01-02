@@ -12,6 +12,11 @@ things that have no order make no difference; anything else does. A change given
 (``OtherChange``) has no fingerprint. An idea whose experiment failed for technical reasons was
 never tested, so it may be proposed again (8.3).
 
+**Failed builds.** With ``new_method``, which campaigns have from their start or never, an idea
+whose build failed on the same base returns only with another method than the recorded one. What a
+second check confirmed the base to do already does not return at all. Infrastructure failures
+may still be retried unchanged.
+
 **Near-repeats** (#126) are refused in the same way: the same idea with another number or in other
 words (``near_repeats``). Like exact ones, they are of proposals to the same champion, as an idea
 may work on another. A change in words that was accepted is the exception: every later champion has
@@ -62,6 +67,7 @@ from agentic_ml_team.replies import Text, any_of, text
 from agentic_ml_team.spec import Preset, Strict
 from agentic_ml_team.store import (
     Attempt,
+    Build,
     Champion,
     EvaluationRules,
     Experiment,
@@ -285,6 +291,30 @@ Change = Annotated[
 ]
 
 
+class Retry(Strict):
+    """A change in implementation, independent of the scientific hypothesis."""
+
+    proposal: Text
+    failed_method: Reason
+    replacement: Reason
+
+
+# For campaigns from before the rule on failed builds.
+UNTESTED_RULE = (
+    "- Learn from the notebook and from earlier_proposals. A change marked untested was never "
+    "tried, so you may propose it again.\n"
+)
+RETRY_RULE = (
+    "- Learn from the notebook and from earlier_proposals.\n"
+    "- retry: null unless retrying an implementation_failed change on the same base. "
+    "Then name the latest failed proposal (proposal, e.g. P2), describe its failed_method "
+    "and give a concrete replacement: the algorithm or code approach, and what it works on. It is "
+    "compared with the recorded failure, and a rewording or a promise of more care is refused. "
+    "Never propose again what is marked already_implemented, in any words. Any other untested "
+    "change may return unchanged. Change the settings for a fixed recipe.\n"
+)
+
+
 class Draft(Strict):
     """What an agent hands back, for any task: one claim, and the one change that tests it."""
 
@@ -300,11 +330,16 @@ class Draft(Strict):
     # What is new about it, if an earlier campaign on the data refuted the same or nearly the same
     # change. ``record`` keeps it only then.
     different: Reason | None = None
+    retry: Retry | None = None
+
     # What it predicts: the slice of ``slices`` that its change moves, and which way.
     slice: str | None = None
     direction: Literal["up", "down"] | None = None
     # What it goes by: lines of the recipe card, slices and tries of the dataset's notebook.
     cites: list[str] = Field(default_factory=list)
+
+    def retry_facts(self) -> dict[str, Any]:
+        return {} if self.retry is None else {"retry": self.retry.model_dump()}
 
     @property
     def explanation_open(self) -> bool:
@@ -712,6 +747,7 @@ def record(
     rules: AnyRules,
     price: Callable[[Any], Decimal],
     close_at: float | None = None,
+    new_method: bool = False,
 ) -> list[Proposal]:
     """Record one reply's proposals, in order, and refuse those that repeat an earlier one, exactly
     or nearly.
@@ -720,6 +756,7 @@ def record(
     in the round. A turn is recorded once: a step that is resumed after it was recorded gets what
     it recorded. ``price`` gives what evaluating a configuration costs. With ``close_at``, each is
     compared with the dataset's whole notebook, and that is how similar a close match is in words.
+    With ``new_method``, an idea whose build failed needs one to return (see above).
 
     Raises ValueError, having written nothing, if a draft does not pass ``check``.
     """
@@ -741,6 +778,9 @@ def record(
         repeated, why = None if key is None else _find_repeated(session, run_id, key, again), None
         if repeated is None:
             repeated, why = _find_nearly_repeated(session, run_id, draft, config, base, again)
+        retry = None
+        if repeated is None and new_method:
+            repeated, why, retry = _execution_repeat(session, run_id, draft, config, base, key)
         matches: list[Match] = []
         past, different = None, None
         if close_at is not None:
@@ -748,7 +788,7 @@ def record(
             if repeated is None and (found := _refuted_before(matches, run_id)) is not None:
                 past, why, different = found.known.past, found.why, draft.different
                 repeated = found.known.record if different is None else None
-        kept = draft.model_copy(update={"different": different})
+        kept = draft.model_copy(update={"different": different, "retry": retry})
         row = ProposalRecord(
             id=uuid4(),
             run_id=run_id,
@@ -801,7 +841,7 @@ def stored_form(draft: Draft) -> dict[str, Any]:
     what only a campaign with its dataset's notebook has is left out if it is empty.
     """
     kept = draft.model_dump(mode="json", include=set(Draft.model_fields))
-    optional = ("different", "slice", "direction", "cites")
+    optional = ("retry", "different", "slice", "direction", "cites")
     return {name: value for name, value in kept.items() if name not in optional or value}
 
 
@@ -891,6 +931,94 @@ def _standing(run_id: UUID) -> Select[ProposalRecord, Outcome | None]:
         )
         .order_by(ProposalRecord.number)
     )
+
+
+def _execution_repeat(
+    session: Session,
+    run_id: UUID,
+    draft: Draft,
+    config: AnyConfig,
+    base: Parent,
+    key: str | None,
+) -> tuple[ProposalRecord | None, str | None, Retry | None]:
+    """A technical stop applies to this exact base only, never as evidence against an idea."""
+    failures = session.execute(
+        select(ProposalRecord, Experiment)
+        .join(Experiment, Experiment.id == ProposalRecord.experiment_id)
+        .where(
+            ProposalRecord.run_id == run_id,
+            ProposalRecord.type == draft.change.type,
+            ProposalRecord.repeats_id.is_(None),
+            Experiment.status == Outcome.IMPLEMENTATION_FAILED,
+        )
+        .order_by(ProposalRecord.number.desc())
+    )
+    previous = []
+    for row, experiment in failures:
+        if built_on(row) != base.experiment_id:
+            continue
+        if (key is None or key != row.fingerprint) and not _why_near(
+            draft, config, base.config, row, base.config
+        ):
+            continue
+        execution = notebook.execution(session, experiment)
+        if execution == notebook.Execution.ALREADY_IMPLEMENTED and (
+            key == row.fingerprint
+            if key is not None
+            else near_repeats.same_values(
+                draft.change.model_dump()["description"], row.draft["change"]["description"]
+            )
+        ):
+            return row, f"{execution} on the same base", None
+        previous.append((row, experiment))
+    if not previous:
+        return None, None, None
+    latest = previous[0][0]
+    retry = draft.retry
+    if retry is None or retry.proposal != _name(latest):
+        return (
+            latest,
+            f"a new implementation strategy referencing {_name(latest)} is required",
+            None,
+        )
+    # A fixed recipe has no engineer to act on a written strategy.
+    if any(key is not None and row.fingerprint == key for row, _ in previous) and (
+        isinstance(draft.change, (SettingsChange, DropColumns))
+        or (
+            isinstance(base.config, NeuralConfig)
+            and not neural_changes.needs_code(draft.change, base.config)
+        )
+    ):
+        return latest, "the identical settings would run the same fixed implementation", None
+    recorded = [
+        text for row, experiment in previous for text in _recorded_methods(session, row, experiment)
+    ]
+    if not near_repeats.new_method(retry.replacement, recorded):
+        return latest, "the replacement must describe a different implementation strategy", None
+    return None, None, retry
+
+
+def _recorded_methods(session: Session, row: ProposalRecord, experiment: Experiment) -> list[str]:
+    """What the records say was tried and how it failed. What the proposer says of it does not
+    count: a made-up failure would make any method look new.
+    """
+    builds = session.scalars(
+        select(Build)
+        .join(Attempt, Attempt.id == Build.attempt_id)
+        .join(LogicalJob, LogicalJob.id == Attempt.logical_job_id)
+        .where(LogicalJob.experiment_id == experiment.id)
+    )
+    found = [experiment.status_reason]
+    for build in builds:
+        added = (
+            line[1:]
+            for line in build.diff.splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        )
+        found += [build.summary, build.problem, "\n".join(added)]
+    change = row.draft["change"]
+    found += [change.get("description"), (row.draft.get("retry") or {}).get("replacement")]
+    return [text for text in found if text]
 
 
 def _find_repeated(
@@ -1266,10 +1394,13 @@ def _note_refusal(
     near-repeat counts as one. ``past`` is set if an earlier campaign dropped the idea.
     """
     status = Outcome.PENDING
+    reason = None
     if repeated.experiment_id is not None:
-        status = session.get_one(Experiment, repeated.experiment_id).status
+        experiment = session.get_one(Experiment, repeated.experiment_id)
+        status, reason = experiment.status, experiment.status_reason
     counted = refusals(session, row.run_id, row.round)
-    name, came_of_it = name_for(session, repeated, row.run_id), notebook.MEANING[status]
+    name = name_for(session, repeated, row.run_id)
+    came_of_it = notebook.meaning(status, reason)
     earlier = None
     if past is not None:
         earlier = _earlier_result(session, past)

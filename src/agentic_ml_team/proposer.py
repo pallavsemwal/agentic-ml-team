@@ -43,6 +43,7 @@ from agentic_ml_team.config import Settings
 from agentic_ml_team.diagnostician import Diagnosis
 from agentic_ml_team.digest import Learned, Memory
 from agentic_ml_team.exploring import Try, base_name
+from agentic_ml_team.implementation import GUIDANCE
 from agentic_ml_team.llm import Llm
 from agentic_ml_team.neural_changes import NeuralConfig
 from agentic_ml_team.proposals import (
@@ -217,9 +218,18 @@ def render_ideas(ideas: Sequence[Idea], refuted: Sequence[PastTry] = ()) -> str:
     return "\n".join(parts)
 
 
-def prompt(facts: dict[str, Any], history: str, ideas: str, size: Size, learned: str = "") -> str:
+def prompt(
+    facts: dict[str, Any],
+    history: str,
+    ideas: str,
+    size: Size,
+    learned: str = "",
+    *,
+    new_method: bool = False,
+) -> str:
     """``facts`` come from ``_facts``, ``history`` is the run's whole compact notebook, ``ideas``
-    comes from ``render_ideas`` and ``learned`` from ``digest.for_proposer``.
+    comes from ``render_ideas`` and ``learned`` from ``digest.for_proposer``. ``new_method`` is
+    the campaign's rule for failed builds.
     """
     return (
         "You are the proposer of an ML team that improves a champion model one change at a time. "
@@ -261,9 +271,8 @@ def prompt(facts: dict[str, Any], history: str, ideas: str, size: Size, learned:
         "may simply be hard.\n"
         "- AutoGluon already handles missing values, text and categories, and combines columns. "
         "Propose what it would not find by itself.\n"
-        "- Learn from the notebook and from earlier_proposals. A change marked untested was never "
-        "tried, so you may propose it again.\n"
-        "- The list at the end has the ideas that were already tried or are already queued. "
+        + (proposals.RETRY_RULE if new_method else proposals.UNTESTED_RULE)
+        + "- The list at the end has the ideas that were already tried or are already queued. "
         "Propose none of them again, and none twice in your reply: not in other words, not with "
         "another number, and not as another variant of the same technique, such as isotonic "
         "after sigmoid calibration. Such a proposal is refused. If an idea failed, go to a "
@@ -308,6 +317,8 @@ def prepare(
     tries: Sequence[Try] = (),
     refuted: Sequence[PastTry] = (),
     again: Collection[UUID] = (),
+    implementation: str = "",
+    new_method: bool = False,
 ) -> Request:
     """Put together what the proposer gets. ``refuted`` and ``again`` are of the dataset's notebook:
     what other campaigns refuted, and the experiments of this one whose ideas are open once more.
@@ -328,15 +339,21 @@ def prepare(
         )
     )
     facts = _facts(session, run, parent, rules, diagnosis, columns)
+    if implementation:
+        facts["champion"]["implementation"] = implementation
     if tries:
         facts["live_tries"] = [
             {**one.facts(), "configuration": one.parent.config.model_dump(mode="json")}
             for one in tries
         ]
     check = check_reply(parent, rules, size, learned)
+    guidance = GUIDANCE if implementation else ""
     if neural:
         return Request(
-            neural_brief.propose_prompt(facts, history, ideas, size.least, size.most, learned.text),
+            guidance
+            + neural_brief.propose_prompt(
+                facts, history, ideas, size.least, size.most, learned.text, new_method=new_method
+            ),
             NeuralProposerReply,
             check,
             _complete_part(parent, rules, size, ReasonedNeuralDraft, NeuralProposerReply, learned),
@@ -344,7 +361,7 @@ def prepare(
             learned,
         )
     return Request(
-        prompt(facts, history, ideas, size, learned.text),
+        guidance + prompt(facts, history, ideas, size, learned.text, new_method=new_method),
         ProposerReply,
         check,
         _complete_part(parent, rules, size, ReasonedDraft, ProposerReply, learned),
@@ -369,6 +386,8 @@ def run_node(
     tries: Sequence[Try] = (),
     memory: Memory | None = None,
     slices: Callable[[], Report | None] = lambda: None,
+    implementation: Callable[[], str] = lambda: "",
+    new_method: bool = False,
 ) -> list[Proposal]:
     """Propose changes to the run's champion and record them; repeats come back as refused.
 
@@ -377,13 +396,16 @@ def run_node(
     is proposed. A step that is resumed gets what it recorded. A proposal for an embedding model may
     build on one of ``tries``, which are alive. ``memory`` is how much of the dataset's notebook it
     gets, and ``slices`` works out where the model fails, which takes a while. Without ``memory``,
-    the campaign goes by its own run alone.
+    the campaign goes by its own run alone. ``new_method`` is its rule for failed builds, as in
+    ``proposals.record``.
     """
     with Session(engine) as session:
         if earlier := proposals.recorded(session, run_id, round=round, turn=turn):
             return earlier
         if not diagnosis.report.findings:
             return []
+    context = implementation()
+    with Session(engine) as session:
         run = session.get_one(Run, run_id)
         learned = digest.for_proposer(None)
         refuted: list[PastTry] = []
@@ -394,6 +416,7 @@ def run_node(
                 recipe.card_for(proposals.load_parent(session, run).config.model_dump()),
                 slices(),
                 recipe_characters=memory.recipe_characters,
+                new_method=new_method,
             )
             refuted = proposals.refuted_before(session, run)
             again = proposals.reopened(session, run)
@@ -408,6 +431,8 @@ def run_node(
             tries=tries,
             refuted=refuted,
             again=again,
+            implementation=context,
+            new_method=new_method,
         )
     reply = llm.ask(
         run_id,
@@ -429,6 +454,7 @@ def run_node(
             rules=request.rules,
             price=price,
             close_at=None if memory is None else memory.close_at,
+            new_method=new_method,
         )
 
 
@@ -494,7 +520,11 @@ def _earlier(session: Session, run_id: UUID) -> list[dict[str, Any]]:
             return f"refused: it repeats {proposals.name_for(session, repeated, run_id)}"
         if row.experiment_id is None:
             return notebook.MEANING[Outcome.PENDING]
-        return notebook.MEANING[session.get_one(Experiment, row.experiment_id).status]
+        experiment = session.get_one(Experiment, row.experiment_id)
+        execution = notebook.execution(session, experiment)
+        if execution and experiment.status_reason:
+            return f"untested: {execution}. {experiment.status_reason}"
+        return notebook.MEANING[experiment.status]
 
     return [
         {
@@ -502,6 +532,7 @@ def _earlier(session: Session, run_id: UUID) -> list[dict[str, Any]]:
             "changed_experiment": session.get_one(Experiment, row.parent_id).number,
             "hypothesis": row.hypothesis,
             "change": row.draft["change"],
+            **({"retry": row.draft["retry"]} if row.draft.get("retry") else {}),
             **({} if row.base_id is None else {"builds_on": base_name(session, row)}),
             "outcome": outcome(row),
         }

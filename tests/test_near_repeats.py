@@ -4,7 +4,46 @@ from itertools import combinations
 
 import pytest
 
-from agentic_ml_team.near_repeats import why_features, why_settings, why_words
+from agentic_ml_team.near_repeats import (
+    new_method,
+    same_values,
+    why_features,
+    why_settings,
+    why_words,
+)
+
+
+def test_concise_replacements() -> None:
+    assert new_method("Use float32", ["Use float64"])
+    assert new_method("Batch the encoding", ["Encode all rows at once"])
+    for empty in ("", "Try again", "Use a different approach", "Do something else", "retry 3"):
+        assert not new_method(empty, ["Use float64"])
+    assert not new_method("Use float32 instead", ["Use float64", "Use float32"])
+    assert not new_method("Batch the encoding", ["Batch the encoding again"])
+    assert new_method("Calculate row sums from the numeric columns", ["Uses the name"])
+
+
+@pytest.mark.parametrize(
+    "empty",
+    ["Carefully", "carefully!", "Vectorize", "Be more careful this time", "Do it very carefully",
+     "Properly and robustly", "Fix the bug correctly", "Make sure the code works", "Encodings"],
+)  # fmt: skip
+def test_a_word_or_a_promise_is_no_method(empty: str) -> None:
+    assert not new_method(empty, [])
+
+
+def test_another_form_of_a_recorded_word_is_not_new() -> None:
+    failed = ["Uses the name", "ValueError: could not convert string to float"]
+    assert not new_method("Carefully converting the strings to floats", failed)
+    assert new_method("Hash the strings into buckets", failed)
+
+
+def test_same_values() -> None:
+    assert same_values("a rate of 3e-5 for 2 epochs", "2 epochs at 0.00003")
+    assert same_values("bag the model", "bag 5 models")
+    assert not same_values("a rate of 3e-5", "a rate of 1e-5")
+    assert same_values("use float32", "use float64")  # Part of a name.
+
 
 BANK = {
     "P1": "Fit a regularized sigmoid calibrator on out-of-fold champion predictions from each "

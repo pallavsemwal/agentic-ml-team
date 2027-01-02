@@ -363,8 +363,16 @@ def test_better_proposal_becomes_the_champion(bench: Bench) -> None:
 
     assert result.exit_code == 0, result.output
     assert bench.claude.nodes() == [
-        "audit", "diagnose", "propose", "lead", "engineer", "diff_check", "critique",
+        "audit", "diagnose", "manifest", "propose", "lead", "engineer", "diff_check", "critique",
     ]  # fmt: skip
+    for agent in ("propose", "lead"):
+        [prompt] = bench.prompts(agent)
+        assert "Selects columns conditionally" in prompt and "train.py:1-2" in prompt
+        assert "The function is called." in prompt
+    first_manifest, accepted_manifest = bench.notes("implementation_manifest")
+    assert first_manifest["details"]["status"] == "summarized"
+    assert accepted_manifest["details"]["status"] == "static"
+    assert first_manifest["details"]["identity"] != accepted_manifest["details"]["identity"]
     assert "The campaign has ended: evaluated all 1 proposals" in result.output
     assert "Champion 2 of this run is experiment 2" in result.output
     # On a sample first, then every fold with the first seed, then with the other.
@@ -495,7 +503,8 @@ def the_page_shows_the_views_of_the_loop(bench: Bench) -> None:
     assert one.node("lead").note == "P1; shadow rule: P1, agrees"
     asked = {node.name: [call.agent for call in node.calls] for node in one.nodes if node.calls}
     assert asked == {
-        "diagnose": ["diagnostician"], "propose": ["proposer"], "lead": ["lead"],
+        "diagnose": ["diagnostician"], "propose": ["implementation reader", "proposer"],
+        "lead": ["lead"],
         "build": ["ML engineer", "diff checker"], "critique": ["critic"],
     }  # fmt: skip
 
@@ -550,6 +559,7 @@ def test_useless_change_is_dropped_and_the_other_idea_comes_next(
     # The champion is the same, so its diagnosis still holds; the critic still looks each time.
     nodes = bench.claude.nodes()
     assert (nodes.count("diagnose"), nodes.count("propose"), nodes.count("critique")) == (1, 2, 2)
+    assert nodes.count("manifest") == 1
     assert "P2" in bench.prompts("lead")[1]  # proposed in the round before
     assert "2 rounds without progress" in result.output
 
@@ -694,6 +704,19 @@ def test_new_champion_is_diagnosed_and_built_upon(
     assert bench.outcomes() == ["accepted", "rejected"]
     _, second_row, third = bench.query("SELECT * FROM experiments ORDER BY number")
     assert third["parent_id"] == second_row["id"]
+    assert bench.claude.nodes().count("manifest") == 2
+    old, snapshot, current = bench.notes("implementation_manifest")
+    assert current["experiment_id"] == second_row["id"]
+    assert current["details"]["identity"] == snapshot["details"]["identity"]
+    # Validation retries must also see the current champion.
+    start, changed = [i for i, (node, _) in enumerate(bench.claude.requests) if node == "manifest"]
+    for calls, entry in (
+        (bench.claude.requests[start:changed], old),
+        (bench.claude.requests[changed:], current),
+    ):
+        for agent in ("propose", "lead"):
+            prompts = [json.dumps(body["messages"]) for node, body in calls if node == agent]
+            assert prompts and all(entry["details"]["identity"] in text for text in prompts)
     assert 'return [\\"x\\", \\"z\\"]' in bench.prompts("engineer")[1].replace("\\\\", "\\")
     assert bench.champions() == 2
 
@@ -985,7 +1008,7 @@ def test_flagged_column_is_dropped_only_with_approval_and_the_rounds_start_witho
     result = bench.improve()
     assert result.exit_code == 0, result.output
     assert bench.claude.nodes() == [
-        "audit", "diagnose", "propose", "lead", "engineer", "diff_check", "critique",
+        "audit", "diagnose", "manifest", "propose", "lead", "engineer", "diff_check", "critique",
     ]  # fmt: skip
     first, second, third = bench.query("SELECT * FROM experiments ORDER BY number")
     assert [row["status"] for row in (first, second, third)] == [
@@ -1136,11 +1159,11 @@ def test_approval_pauses_the_campaign_until_the_user_answers(bench: Bench) -> No
     assert paused.exit_code == 1, paused.output
     assert "Paused: every proposal is blocked" in paused.output
     assert "Waiting for your approval to" in paused.output
-    assert bench.claude.nodes() == ["audit", "diagnose", "propose"]
+    assert bench.claude.nodes() == ["audit", "diagnose", "manifest", "propose"]
 
     waiting = bench.improve()  # Nothing changed, so nothing is asked again.
     assert waiting.exit_code == 1, waiting.output
-    assert bench.claude.nodes() == ["audit", "diagnose", "propose"]
+    assert bench.claude.nodes() == ["audit", "diagnose", "manifest", "propose"]
 
     request = bench.query("SELECT id FROM decisions ORDER BY id")[0]["id"]
     approved = mlteam("approve", bench.key, "--request", str(request))
@@ -1149,7 +1172,15 @@ def test_approval_pauses_the_campaign_until_the_user_answers(bench: Bench) -> No
     assert result.exit_code == 0, result.output
     # Dropping a column needs no new code, so no engineer is asked.
     # It lost, so the diagnostician says why.
-    assert bench.claude.nodes() == ["audit", "diagnose", "propose", "lead", "critique", "reflect"]
+    assert bench.claude.nodes() == [
+        "audit",
+        "diagnose",
+        "manifest",
+        "propose",
+        "lead",
+        "critique",
+        "reflect",
+    ]
     assert bench.outcomes() == ["rejected"]
     # The request that no one answered goes with the campaign.
     assert "Waiting for your approval" not in mlteam("status", bench.key).output
@@ -1260,6 +1291,16 @@ def test_a_node_without_a_valid_reply_is_asked_again_by_the_next_command(bench: 
     assert bench.claude.nodes().count("critique") == 4
     assert bench.champions() == 2
     assert len(bench.notes("decide")) == 1
+
+
+def test_manifest_is_metered_before_asking_for_proposals(bench: Bench) -> None:
+    bench.claude.script("manifest", Reply(input_tokens=20_000_000))
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+    assert bench.claude.nodes() == ["audit", "diagnose", "manifest"]
+    [charge] = bench.query("SELECT cost_usd FROM llm_calls WHERE agent='implementation reader'")
+    assert charge["cost_usd"] > 0
+    assert bench.stub.trained == []
 
 
 def test_spend_cap_ends_the_campaign_and_the_champion_stands(bench: Bench) -> None:
@@ -1541,6 +1582,43 @@ def test_limits_cannot_be_set_while_the_audit_waits(
     assert len(leaky.claude.requests) == asked and leaky.stub.trained == []
 
 
+@pytest.mark.parametrize("begun_before", [True, False])
+def test_only_a_new_campaign_asks_for_a_new_method_after_a_failed_build(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, begun_before: bool
+) -> None:
+    monkeypatch.setenv("MLTEAM_MAX_PROPOSALS", "3")
+    monkeypatch.setenv("MLTEAM_NO_PROGRESS_LIMIT", "3")
+    monkeypatch.setenv("MLTEAM_BUILD_REPAIRS", "0")
+    bench.claude.script(
+        "propose", proposed(drop("z"), drop("x")), *[proposed(other("a"), other("b"))] * 2
+    )
+    last = picks("P5" if begun_before else None)
+    bench.claude.script("lead", picks("P1"), picks("P3"), last)
+    bench.claude.script("engineer", code('raise ValueError("no")'))
+    chosen = loop._chosen
+
+    def then(*args: Any) -> dict[str, Any]:
+        return {n: v for n, v in chosen(*args).items() if n != "failed_builds"}
+
+    with monkeypatch.context() as patch:
+        if begun_before:
+            patch.setattr(loop, "_chosen", then)
+        assert bench.improve().exit_code == 1  # It waits for an answer.
+    request = bench.query("SELECT id FROM decisions ORDER BY id")[0]["id"]
+    assert mlteam("approve", bench.key, "--request", str(request)).exit_code == 0
+    result = bench.improve()
+    assert result.exit_code == 0, result.output
+
+    assert bench.outcomes()[:2] == ["rejected", "implementation_failed"]
+    [begun] = bench.notes("begin")
+    assert ("failed_builds" in begun["details"]["criteria"]) != begun_before
+    again = bench.query("SELECT repeats_id FROM proposals WHERE number = 5")[0]
+    assert (again["repeats_id"] is None) == begun_before
+    told = bench.prompts("propose")
+    assert all(("so you may propose it again" in text) == begun_before for text in told)
+    assert all(("- retry: null unless" in text) != begun_before for text in told)
+
+
 @pytest.fixture
 def started_before_135(monkeypatch: pytest.MonkeyPatch) -> None:
     """Campaigns start with the state that they had then: criteria with every limit, and no word on
@@ -1757,7 +1835,8 @@ def test_gate_campaign_from_the_baseline_to_the_sealed_test_set(
     assert ended.exit_code == 0, ended.output
     assert "The campaign has ended: evaluated all 3 proposals" in ended.output
     assert bench.claude.nodes()[len(asked) :] == [
-        "critique", "diagnose", "propose", "lead", "engineer", "diff_check", "critique", "reflect",
+        "critique", "diagnose", "manifest", "propose", "lead", "engineer", "diff_check",
+        "critique", "reflect",
     ]  # fmt: skip
     assert bench.outcomes() == ["rejected", "infrastructure_failed", "accepted", "rejected"]
     rows = bench.query("SELECT * FROM experiments ORDER BY number")

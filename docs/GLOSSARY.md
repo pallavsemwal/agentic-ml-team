@@ -56,7 +56,7 @@
 
 **Cause** — Why a try lost: `idea`, `recipe` (training settings), `harness` (a fault, or a change beyond the idea), `compute`, `measurement` or `unknown`. Plain code settles it where the records do; otherwise it is the diagnostician's guess. A loss that no one looked at is `unknown`, until the next campaign on the data does so before its first proposals (`reflection.py`).
 
-**Status of an idea** — `supported` (accepted), `refuted` (it lost because of the idea), `confounded` (it lost for another cause, or an unknown one) or `untested`. Only a refuted idea needs a reason to come back.
+**Status of an idea** — `supported` (accepted), `refuted` (it lost because of the idea), `confounded` (it lost for another cause, or an unknown one) or `untested`. Only a refuted idea needs a reason to come back; one whose build failed needs a new method (see Refusal).
 
 **Slice** — A fixed group of development queries, such as the longest, with its size and average scores. A proposal for an embedding model names one and predicts whether it goes up or down, and code checks that after scoring (`slices.py`).
 
@@ -78,7 +78,7 @@
 
 **Near-repeat** — The idea of an earlier proposal with another number (a feature's bins, a time limit within 10%) or in other words (nearly the same words, or the same named technique, such as calibration, for the same columns). Code compares it with what was tried or is queued for the same champion, and with changes in words that were accepted (`near_repeats.py`). A change in words gives its columns in a field of its own, as a column's name can be an everyday word; the very same words are a repeat whatever columns it gives.
 
-**Refusal** — A proposal turned down because it repeats an earlier one of the run, exactly or nearly. The notebook names the earlier one. It is not evaluated and uses no proposal slot. 3 in a row end the round without progress; 10 in all end the campaign (config). An idea that an earlier campaign on the same data refuted is refused too, unless the proposal says what is different this time. A confounded idea may be proposed again, and so may one whose experiment failed for technical reasons.
+**Refusal** — A proposal turned down because it repeats an earlier one of the run, exactly or nearly. The notebook names the earlier one. It is not evaluated and uses no proposal slot. 3 in a row end the round without progress; 10 in all end the campaign (config). An idea that an earlier campaign on the same data refuted is refused too, unless the proposal says what is different this time. A confounded idea may be proposed again, and so may one whose experiment failed for technical reasons. The exception is a failed build, in campaigns that began with this rule: on the same champion, the idea returns only with a method that differs from the recorded failure, and not at all if a second check confirmed that the champion does it already.
 
 **Approval gate** — A step that pauses for the user: a full GPU run, dropping a column, changing the split, opening the test set. An approval covers one exact action, known by a hash; if anything in it changes, the user is asked again.
 

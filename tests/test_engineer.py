@@ -7,6 +7,7 @@ from collections.abc import Callable
 from decimal import Decimal
 from importlib.metadata import packages_distributions
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -122,6 +123,19 @@ BREAKS = reply(
     summary="Uses the name",
 )
 BAD_PREDICTIONS = reply(edited("predict.py", "[1 - p for p in ones]", "ones"))
+
+
+# An operation of TRAIN, and a second check that finds it there.
+RATES = 'rates = table.groupby(key)[settings["target"]].mean()'
+CONFIRMED = {
+    "complete_evidence": {
+        "file": "train.py",
+        "start_line": TRAIN.splitlines().index(RATES) + 1,
+        "end_line": TRAIN.splitlines().index(RATES) + 1,
+        "behavior": "Averages the target for each group",
+        "assumption": None,
+    }
+}
 
 
 # The reply.
@@ -332,9 +346,12 @@ class Bench:
         )  # fmt: skip
         self.evaluator = Evaluator(self.worker, root / "work", LIMITS, packages.resolve)
 
-    def propose(self, change: dict[str, Any], turn: int = 1) -> proposals.Proposal:
+    def propose(
+        self, change: dict[str, Any], turn: int = 1, new_method: bool = True, **extra: Any
+    ) -> proposals.Proposal:
         draft = ProposalDraft.model_validate(
             {
+                **extra,
                 "hypothesis": "Relatives matter",
                 "change": change,
                 "competing_explanation": "c",
@@ -351,7 +368,7 @@ class Bench:
         with Session(self.db) as session, session.begin():
             [made] = proposals.record(
                 session, self.run.id, [draft], round=1, turn=turn, rules=rules,
-                price=lambda _: Decimal(0),
+                price=lambda _: Decimal(0), new_method=new_method,
             )  # fmt: skip
         return made
 
@@ -543,9 +560,29 @@ def test_code_that_cannot_be_repaired_is_a_failed_implementation(
     # It has ended: building it again changes nothing.
     assert bench.build(proposal) == made
     assert len(claude.requests) == 3
-    # The idea was never tested, so it may come back.
+    # The idea is untested, but its implementation must change.
     row = bench.query("SELECT draft FROM proposals WHERE number = 2")[0]["draft"]
-    assert bench.propose(row["change"], turn=3).repeats is None
+    assert bench.propose(row["change"], turn=3).repeats == "P2"
+    retry = {
+        "proposal": "P2",
+        "failed_method": "Convert names to floats",
+        "replacement": "Calculate row sums from the numeric columns",
+    }
+    assert (
+        bench.propose(row["change"], turn=4, retry=retry | {"replacement": "Try again"}).repeats
+        == "P2"
+    )
+    assert bench.propose(row["change"], turn=5, retry=retry | {"proposal": "P1"}).repeats == "P2"
+    # It is compared with what was recorded, whatever the proposer says had failed.
+    made_up = {"failed_method": "Train a neural network", "replacement": "Uses the name astype"}
+    assert bench.propose(row["change"], turn=7, retry=retry | made_up).repeats == "P2"
+    allowed = bench.propose(row["change"], turn=6, retry=retry)
+    assert allowed.repeats is None
+    claude.script("engineer", Reply(BREAKS), Reply(WORKS))
+    assert bench.build(allowed).package is not None
+    messages = json.dumps(claude.requests[-1][1]["messages"])
+    assert retry["replacement"] in messages
+    assert "repeats a failed implementation" in messages
 
 
 def test_no_valid_reply_is_a_failed_implementation(bench: Bench, claude: FakeClaude) -> None:
@@ -613,6 +650,8 @@ def test_vanished_job_is_not_the_agents_failure(
     assert len(claude.requests) == 1
     [entry] = bench.query("SELECT * FROM notebook_entries WHERE status IS NOT NULL")
     assert entry["status"] == "infrastructure_failed"
+    assert entry["details"]["execution"] == "infrastructure_failed"
+    assert bench.propose(OTHER, turn=2).repeats is None
 
 
 def test_killed_command_goes_on_with_the_same_job(
@@ -795,3 +834,204 @@ def test_docker_build_of_the_real_baseline(
     finally:
         if made.package is not None:
             subprocess.run(["docker", "image", "rm", "--force", made.package], capture_output=True)
+
+
+@pytest.mark.parametrize(
+    ("response", "execution"),
+    [
+        (reply() | {"already_implemented": RATES}, "already_implemented"),
+        (reply({"name": "train.py", "content": TRAIN}), "no_effective_change"),
+        (reply({"name": "train.py", "content": "# comment only\n" + TRAIN}), "no_effective_change"),
+        (
+            reply({"name": "train.py", "content": TRAIN.replace("rates", "means")}),
+            "no_effective_change",
+        ),
+    ],
+)
+def test_execution_stop_is_not_scientific_evidence(
+    bench: Bench, claude: FakeClaude, response: dict[str, Any], execution: str
+) -> None:
+    # A claim of existing behavior takes one reply and a second check of it.
+    existing = execution == "already_implemented"
+    claude.script("engineer", *[Reply(response) for _ in range(1 if existing else 3)])
+    claude.script("verify", Reply(CONFIRMED))
+    attempts = 2 if existing else 3
+    first = bench.propose(OTHER)
+    made = bench.build(first)
+    assert made.status == Outcome.IMPLEMENTATION_FAILED and made.package is None
+    assert bench.build(first) == made
+    assert len(claude.requests) == attempts
+    assert bench.query("SELECT * FROM builds") == []
+    [entry] = bench.query("SELECT * FROM notebook_entries WHERE status IS NOT NULL")
+    assert entry["details"]["execution"] == execution
+    assert response["reason"] in entry["summary"]
+    with Session(bench.db) as session:
+        rendered = notebook.render(notebook.compact_view(session, bench.run.id))
+        assert execution in rendered and "untested" in rendered
+    retry = {
+        "proposal": "P1",
+        "failed_method": "Convert names to floats",
+        "replacement": "Calculate row sums from numeric columns",
+    }
+    assert bench.propose(OTHER, turn=2, retry=retry).repeats == ("P1" if existing else None)
+    # A campaign from before the rule takes it back as it was.
+    old = bench.propose(OTHER, turn=3, new_method=False)
+    assert old.repeats == (None if existing else "P2")
+
+
+def test_confirmed_behavior_stays_blocked_in_other_words(bench: Bench, claude: FakeClaude) -> None:
+    def idea(description: str) -> dict[str, Any]:
+        return OTHER | {"description": description}
+
+    claude.script("engineer", Reply(reply() | {"already_implemented": RATES}))
+    claude.script("verify", Reply(CONFIRMED))
+    text = "Smooth the survival rates of each group of x and z towards the mean with weight 5"
+    bench.build(bench.propose(idea(text)))
+    retry = {
+        "proposal": "P1",
+        "failed_method": "Groups with pandas",
+        "replacement": "Solve a ridge regression in numpy",
+    }
+    reworded = text.replace("Smooth", "Shrink")
+    for turn, same in enumerate((text, reworded, text.replace(" with weight 5", "")), 2):
+        assert bench.propose(idea(same), turn=turn, retry=retry).repeats == "P1"
+    # What the champion does with one value says nothing about another.
+    other = bench.propose(idea(text.replace("5", "50")), turn=9, retry=retry)
+    assert other.repeats is None
+
+
+def test_second_check_sees_the_values_that_the_champion_uses(
+    bench: Bench, claude: FakeClaude, scripts: Path
+) -> None:
+    """Without them it would confirm any learning rate from ``lr = settings[...]``."""
+    source = TRAIN + 'fit(settings["time_limit_s"], rate=3e-05, by="private text")  # A note.\n'
+    given = {"time_limit_s": 60, "target": "survived", "drop_columns": [], "password": "hunter2"}
+    asked: dict[str, Any] = {}
+
+    class Asked:
+        def ask(self, *args: Any, **_: Any) -> Any:
+            asked["prompt"] = args[3]
+            return engineer.Coverage(complete_evidence=None)
+
+    work: Any = SimpleNamespace(
+        champion={"train.py": source, "settings.json": json.dumps(given)},
+        draft=SimpleNamespace(change=proposals.OtherChange.model_validate(OTHER)),
+        run=SimpleNamespace(id=uuid4()),
+    )
+    with pytest.raises(ValueError, match="not corroborated"):
+        engineer._verify(Asked(), MODEL, work, "x")  # type: ignore[arg-type]
+    instructions, facts = asked["prompt"].split("\n", 1)
+    shown = json.loads(facts)
+    assert "return null if they differ" in instructions
+    assert shown["settings"]["time_limit_s"] == 60
+    assert "target" in shown["hidden_settings"] and shown["source_is_complete"]
+    line = shown["source"]["train.py"][str(len(source.splitlines()))]
+    assert '"time_limit_s"' in line and "3e-05" in line
+    for private in ("private text", "A note", "hunter2", "password", "survived"):
+        assert private not in asked["prompt"]
+
+
+FUNCTION = "import numpy as np\nfrom extra import scale\n\ndef f(rows):\n    total = rows.sum()\n"
+FUNCTION += "    return [scale(np.log(r)) / total for r in rows]\n"
+
+
+def test_renaming_is_no_new_code() -> None:
+    before = {"train.py": FUNCTION, "extra.py": "def scale(x):\n    return 2 * x\n"}
+    renamed = before | {
+        "train.py": FUNCTION.replace("total", "s").replace("for r in", "for q in")
+        .replace("log(r)", "log(q)").replace("rows", "table").replace("def f", "def g")
+        .replace("as np", "as num").replace("np.", "num.").replace("scale", "grow"),
+        "extra.py": "def grow(value):\n    return 2 * value\n",
+    }  # fmt: skip
+    assert engineer._same_but_names(before, renamed)
+    for old, new in (
+        ("/ total", "/ r"),  # Another variable.
+        ("np.log", "np.exp"),
+        ("rows.sum", "rows.max"),
+        ("(np.log(r))", "(rows)"),
+    ):
+        assert old in FUNCTION
+        assert not engineer._same_but_names(
+            before, before | {"train.py": FUNCTION.replace(old, new)}
+        )
+    assert not engineer._same_but_names(before, {"train.py": FUNCTION})
+    # A method's name matters to whoever calls it.
+    model = "class M(Base):\n    def forward(self, x):\n        return x\n"
+    assert not engineer._same_but_names(
+        {"a.py": model}, {"a.py": model.replace("forward", "backward")}
+    )
+
+
+def test_a_repair_may_rename_what_was_wrong() -> None:
+    wrong = CODE | {"extra.py": "def on_step(m):\n    return m\n"}
+    fixed = {"name": "extra.py", "content": "def on_step(model):\n    return model\n"}
+    check_reply(wrong, champion=CODE)(EngineerReply.model_validate(reply(fixed)))
+
+
+def test_a_failed_implementation_with_other_names_is_sent_back(
+    bench: Bench, claude: FakeClaude
+) -> None:
+    claude.script("engineer", *[Reply(BREAKS)] * 3)
+    bench.build(bench.propose(OTHER))
+    retry = {"proposal": "P1", "failed_method": "f", "replacement": "Sum the numeric columns"}
+    again = bench.propose(OTHER, turn=2, retry=retry)
+    assert again.repeats is None
+    [file] = BREAKS["files"]
+    renamed = {"name": file["name"], "content": file["content"].replace("rates", "means")}
+    claude.script("engineer", Reply(reply(renamed)), Reply(WORKS))
+    assert bench.build(again).package is not None
+    assert "repeats a failed implementation" in json.dumps(claude.requests[-1][1]["messages"])
+
+
+def test_unrelated_operation_gets_corrected(bench: Bench, claude: FakeClaude) -> None:
+    claim = reply() | {"already_implemented": "table = pd.read_parquet(data)"}
+    claude.script("engineer", Reply(claim), Reply(WORKS))
+    claude.script("verify", Reply({"complete_evidence": None}))
+    assert bench.build(bench.propose(OTHER)).package
+    [request] = [body for node, body in claude.requests if node == "verify"]
+    assert str(OTHER["description"]) in str(request)
+
+
+def test_correct_unchanged(bench: Bench, claude: FakeClaude) -> None:
+    same = reply({"name": "train.py", "content": TRAIN})
+    claude.script("engineer", Reply(same), Reply(WORKS))
+    assert bench.build(bench.propose(OTHER)).package
+    assert len(claude.requests) == 2
+
+
+def test_existing_behavior_requires_source_and_missing_is_not_lost() -> None:
+    check = check_reply(CODE)
+    for line in ("import json", "unrelated = 1", 'key = table["x"]'):
+        with pytest.raises(ValueError, match="unique executable"):
+            check_reply({"train.py": line})(
+                EngineerReply.model_validate(reply() | {"already_implemented": line})
+            )
+    with pytest.raises(ValueError, match="exact code line"):
+        check(EngineerReply.model_validate(reply() | {"already_implemented": "invented()"}))
+    with pytest.raises(ValueError, match="empty files"):
+        check(EngineerReply.model_validate(WORKS | {"already_implemented": 'key = table["x"]'}))
+    for response in (reply(), reply({"name": "train.py", "content": TRAIN})):
+        with pytest.raises(ValueError, match="Needs a second input"):
+            check(EngineerReply.model_validate(response | {"missing": "Needs a second input"}))
+
+
+def test_legacy_claim_allows_new_strategy() -> None:
+    from unittest.mock import Mock
+
+    session = Mock()
+    session.scalar.return_value = {"execution": "already_implemented"}
+    experiment = Experiment(status=Outcome.IMPLEMENTATION_FAILED)
+    assert notebook.execution(session, experiment) == notebook.Execution.IMPLEMENTATION_FAILED
+
+
+def test_retry_text_cannot_change_an_identical_fixed_recipe(bench: Bench) -> None:
+    first = bench.propose(FASTER)
+    made = bench.build(first)
+    with Session(bench.db) as session, session.begin():
+        session.get_one(Experiment, made.experiment_id).status = Outcome.IMPLEMENTATION_FAILED
+    retry = {
+        "proposal": "P1",
+        "failed_method": "Fit one tree at a time",
+        "replacement": "Parallelize training across multiple workers",
+    }
+    assert bench.propose(FASTER, turn=2, retry=retry).repeats == "P1"

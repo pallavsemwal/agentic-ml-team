@@ -265,7 +265,7 @@ def _ended(past: PastTry, reason: str | None, *, own: bool) -> str:
         return f"a live try: {said}. {past.experiment.status_reason or ''}".rstrip(". ")
     if status in (Outcome.PENDING, Outcome.RUNNING, Outcome.FINISHED) and not own:
         return "never finished: its campaign stopped before"
-    return ": ".join(part for part in (notebook.MEANING[status], reason) if part)
+    return ": ".join(part for part in (notebook.meaning(status, reason), reason) if part)
 
 
 # The digest.
@@ -510,6 +510,7 @@ def for_proposer(
     slices: Report | None = None,
     *,
     recipe_characters: int = 0,
+    new_method: bool = False,
 ) -> Learned:
     """The part of the proposer's prompt on what was learned so far. Without a digest, the campaign
     began before there was one, and it gets only the general lessons.
@@ -523,8 +524,13 @@ def for_proposer(
         "- different, for each proposal: null, unless it is an idea that an earlier campaign "
         "refuted, in the same or nearly the same form. Such a proposal is refused unless different "
         "says what is new about it this time, in one or two short sentences: what makes it another "
-        "test, and not only that it deserves another chance. A confounded or untested idea may "
-        "come back as it was."
+        "test, and not only that it deserves another chance. "
+        + (
+            "A confounded idea may come back as it was. So may an untested one, unless the rule "
+            "for retry says otherwise."
+            if new_method
+            else "A confounded or untested idea may come back as it was."
+        )
     ]
     if names:
         asked.append(

@@ -214,6 +214,8 @@ class Settings(BaseSettings):
     audit_model: str | None = None
     # The diff check's, which looks for changes outside the idea. Unset: the critic's.
     diff_check_model: str | None = None
+    # A single source interpretation per implementation. Defaults to the engineer's model.
+    manifest_model: str | None = None
     # Prices by model name, as JSON. They add to the built-in ones, or replace them.
     model_prices: dict[str, Price] = {}
 

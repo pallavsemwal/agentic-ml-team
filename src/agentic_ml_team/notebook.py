@@ -26,6 +26,7 @@ agent may read the notebook at all is up to whoever builds its input: the critic
 (planning doc 9.2).
 """
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -58,6 +59,14 @@ from agentic_ml_team.store import (
 )
 
 
+class Execution(StrEnum):
+    """Why a build ended without scientific evidence."""
+
+    ALREADY_IMPLEMENTED = "already_implemented"
+    NO_EFFECTIVE_CHANGE = "no_effective_change"
+    IMPLEMENTATION_FAILED = "implementation_failed"
+
+
 class EntryKind(StrEnum):
     HYPOTHESIS = "hypothesis"
     RESULT = "result"
@@ -80,6 +89,49 @@ MEANING = {
     Outcome.CANCELLED: "untested: cancelled",
     Outcome.STOPPED: "untested: stopped at a spend cap",
 }
+
+
+def execution(session: Session, experiment: Experiment) -> Execution | None:
+    """Read the structured disposition. Legacy failures cannot prove existing behavior."""
+    if experiment.status != Outcome.IMPLEMENTATION_FAILED:
+        return None
+    details = session.scalar(
+        select(NotebookEntry.details)
+        .where(
+            NotebookEntry.experiment_id == experiment.id, NotebookEntry.status == experiment.status
+        )
+        .order_by(NotebookEntry.id.desc())
+        .limit(1)
+    )
+    if details and details.get("execution") in Execution:
+        kind = Execution(details["execution"])
+        if kind == Execution.ALREADY_IMPLEMENTED and details.get("verified") is not True:
+            return Execution.IMPLEMENTATION_FAILED
+        return kind
+    # Only recognize the old validator's exact messages on an initial submission.
+    # An unchanged repair could instead have repeated a broken candidate.
+    if re.fullmatch(
+        r"the ML engineer gave no valid reply in \d+ (?:try|tries): files changes nothing"
+        r"(?:: the code is the same as before| but comments: the code does the same as before)",
+        experiment.status_reason or "",
+    ) and not session.scalar(
+        select(LogicalJob.id)
+        .where(LogicalJob.experiment_id == experiment.id, LogicalJob.split == JobSplit.BUILD)
+        .limit(1)
+    ):
+        return Execution.NO_EFFECTIVE_CHANGE
+    return Execution.IMPLEMENTATION_FAILED
+
+
+def meaning(status: Outcome, reason: str | None) -> str:
+    """Keep technical stops out of the scientific verdict in agent history."""
+    if status == Outcome.IMPLEMENTATION_FAILED and reason:
+        if reason.startswith(f"{Execution.ALREADY_IMPLEMENTED}: "):
+            return "untested: the engineer reports existing behavior"
+        if reason.startswith(f"{Execution.NO_EFFECTIVE_CHANGE}: "):
+            return "untested: no effective code change"
+    return MEANING[status]
+
 
 # How Postgres splits text into words and matches their forms.
 _ENGLISH: ColumnElement[Any] = literal_column("'english'::regconfig")
@@ -218,7 +270,7 @@ def render(entries: Sequence[CompactEntry]) -> str:
     lines = []
     for entry in entries:
         lines.append(f"Experiment {entry.experiment} ({entry.proposal_type}): {entry.hypothesis}")
-        lines.append(f"  Status: {entry.status} ({MEANING[entry.status]})")
+        lines.append(f"  Status: {entry.status} ({meaning(entry.status, entry.reason)})")
         if entry.key_result is not None:
             lines.append(f"  Result: {entry.key_result}")
         if entry.reason is not None:

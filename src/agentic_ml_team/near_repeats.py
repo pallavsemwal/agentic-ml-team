@@ -144,6 +144,66 @@ def _same_words(one: str, other: str, share: float = SAME_WORDS) -> bool:
     return 2 * len(mine & theirs) / (len(mine) + len(theirs)) >= share
 
 
+# They say that another attempt is made, or how carefully, but not what it does.
+_NO_METHOD = frozenset(
+    {
+        "try", "again", "different", "another", "new", "strategy", "approach", "retry", "way",
+        "method", "instead", "use", "uses", "used", "implementation", "fix", "better", "code",
+        "this", "time",
+        "change", "do", "something", "else", "solution", "alternative", "improve", "more", "other",
+        "please", "just", "modify", "attempt", "rework", "reimplement", "rewrite", "make", "sure",
+        "care", "careful", "correct", "proper", "robust", "clean", "simple", "error", "bug", "work",
+        "idea", "should", "will", "must", "i", "we", "very", "much", "all", "same",
+    }
+)  # fmt: skip
+# They end like "carefully", but can name a method.
+_NO_ADVERBS = frozenset(
+    ("anomaly", "apply", "assembly", "family", "multiply", "poly", "reply", "supply")
+)
+
+
+def _stem(word: str) -> str:
+    return re.sub(r"(?:ings?|ed|es|s|e)$", "", word) if len(word) > 4 else word
+
+
+_NO_METHOD_STEMS = frozenset(_stem(word) for word in _NO_METHOD)
+
+
+def _method_words(text: str) -> set[str]:
+    return {
+        _stem(word)
+        for word in _words(text)
+        if word not in _FILLER
+        and not word.isdigit()
+        and _stem(word) not in _NO_METHOD_STEMS
+        and (word in _NO_ADVERBS or not re.fullmatch(r"\w{2,}ly", word))
+    }
+
+
+def new_method(replacement: str, recorded: Sequence[str]) -> bool:
+    """Whether a replacement names a method, and one that is in none of the recorded texts on what
+    failed. It needs two words that say what it does, or one that only code has, such as float32.
+    New numbers and restatements are no method. The code is checked separately (``engineer``).
+    """
+    terms = _method_words(replacement)
+    if len(terms) < 2 and not any(re.search(r"[a-z]+\d|[a-z]_[a-z]", term) for term in terms):
+        return False
+    return all(
+        not _same_words(replacement, old) and bool(terms - _method_words(old)) for old in recorded
+    )
+
+
+def same_values(one: str, other: str) -> bool:
+    """Whether two descriptions name the same numbers, or one of them names none. What the code does
+    with one value says nothing about another.
+    """
+    mine, theirs = (
+        {float(number) for number in re.findall(r"(?<![\w.])\d+(?:\.\d+)?(?:e[+-]?\d+)?", text)}
+        for text in (one.lower(), other.lower())
+    )
+    return not mine or not theirs or mine == theirs
+
+
 def _without_numbers(value: Any) -> Any:
     """In normal form, only the options of an operation are numbers."""
     if isinstance(value, Mapping):
